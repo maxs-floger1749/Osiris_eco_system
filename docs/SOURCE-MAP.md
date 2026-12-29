@@ -1,6 +1,6 @@
 # Source map
 
-Original repositories remain authoritative until a reviewed migration is complete. The target currently contains **322 tracked files** (including repository documentation and configuration). This is a partial source import, not a complete mirror.
+Original repositories remain authoritative until a reviewed migration is complete. The target currently contains **327 tracked files** (including repository documentation and configuration). This is a partial source import, not a complete mirror.
 
 | Project | Source | Destination | Import status |
 |---|---|---|---|
