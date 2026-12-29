@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="Theme.OSIRIS" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">#101820</item>
+        <item name="colorPrimaryVariant">#080D12</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondary">#8FAFC5</item>
+        <item name="colorSecondaryVariant">#607D91</item>
+        <item name="colorOnSecondary">#000000</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">#05080B</item>
+        <item name="android:navigationBarColor">#05080B</item>
+        <item name="android:windowBackground">#05080B</item>
+    </style>
+
+</resources>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="osiris_bg">#030914</color>
+    <color name="osiris_panel">#07172B</color>
+    <color name="osiris_panel_active">#0D2B4D</color>
+    <color name="osiris_border">#1D78A8</color>
+    <color name="osiris_cyan">#38F2FF</color>
+    <color name="osiris_text">#D9F6FF</color>
+    <color name="osiris_muted">#7FAAC2</color>
+    <color name="osiris_ok">#22E584</color>
+</resources>
