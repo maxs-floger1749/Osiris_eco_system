@@ -1,0 +1,75 @@
+name: OSIRIS Ecosystem CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      osiris: ${{ steps.filter.outputs.osiris }}
+      autoearn: ${{ steps.filter.outputs.autoearn }}
+      autonomous_dev: ${{ steps.filter.outputs.autonomous_dev }}
+      all_source: ${{ steps.filter.outputs.all_source }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            osiris:
+              - 'apps/osiris/**'
+            autoearn:
+              - 'apps/autoearn/**'
+            autonomous_dev:
+              - 'platform/autonomous-developer/**'
+            all_source:
+              - 'apps/all-source/**'
+
+  test-osiris:
+    needs: changes
+    if: ${{ needs.changes.outputs.osiris == 'true' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/osiris
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci || npm install
+      - run: npm test --if-present
+
+  test-autoearn:
+    needs: changes
+    if: ${{ needs.changes.outputs.autoearn == 'true' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/autoearn
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pytest
+      - run: pytest
+
+  test-autonomous-dev:
+    needs: changes
+    if: ${{ needs.changes.outputs.autonomous_dev == 'true' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: platform/autonomous-developer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -e ".[dev]" || pip install pytest
+      - run: pytest
