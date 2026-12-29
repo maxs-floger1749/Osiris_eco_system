@@ -1,0 +1,27 @@
+services:
+  osiris-operator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: osiris-autonomous-developer:local
+    user: "10001:10001"
+    command: ["status"]
+    environment:
+      OSIRIS_AD_HOME: /var/lib/osiris-autonomous-developer
+      OSIRIS_AUTONOMOUS_ENABLED: "false"
+    volumes:
+      - osiris-ad-state:/var/lib/osiris-autonomous-developer
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 512m
+    cpus: 1.0
+    restart: "no"
+
+volumes:
+  osiris-ad-state:
