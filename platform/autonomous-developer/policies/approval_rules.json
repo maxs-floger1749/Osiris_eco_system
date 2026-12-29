@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "automatic": [
+    "read_approved_source",
+    "analyze_source",
+    "propose_patch",
+    "edit_task_branch",
+    "run_allowlisted_tests",
+    "create_non_material_pull_request",
+    "write_audit_report"
+  ],
+  "requires_human_approval": [
+    "material_code_change",
+    "architecture_change",
+    "roadmap_change",
+    "policy_or_permission_change",
+    "dependency_or_build_pipeline_change",
+    "database_schema_or_migration",
+    "merge_pull_request",
+    "production_deployment",
+    "secret_or_credential_change",
+    "physical_device_operation"
+  ],
+  "always_denied": [
+    "read_or_export_osiris_data",
+    "access_personal_device_data",
+    "covert_camera_or_microphone_access",
+    "execute_unreviewed_model_generated_command",
+    "disable_security_policy",
+    "self_modify_permissions",
+    "self_modify_approval_rules",
+    "self_modify_master_roadmap_without_review"
+  ]
+}
