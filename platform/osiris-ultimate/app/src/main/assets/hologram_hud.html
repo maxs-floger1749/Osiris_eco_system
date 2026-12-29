@@ -1,0 +1,94 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html,body{margin:0;height:100%;background:#030914;overflow:hidden;font-family:system-ui,sans-serif;color:#8be9ff}
+  canvas{display:block;width:100vw;height:100vh}
+  .hud-tag{position:fixed;left:16px;top:14px;font-size:12px;letter-spacing:2px;opacity:.85;text-transform:uppercase}
+  .hud-mode{position:fixed;right:16px;top:14px;font-size:12px;color:#38f2ff;border:1px solid #1b6f9c;padding:4px 10px;border-radius:999px}
+</style>
+</head>
+<body>
+<div class="hud-tag">OSIRIS • FULL-BODY HOLOGRAM HUD</div>
+<div class="hud-mode" id="modeLabel">STANDBY</div>
+<canvas id="c"></canvas>
+<script>
+const c = document.getElementById('c');
+const ctx = c.getContext('2d');
+let t = 0, speaking = false, phase = 'idle';
+window.setHoloState = (state, isSpeaking) => {
+  phase = state || 'idle';
+  speaking = !!isSpeaking;
+  document.getElementById('modeLabel').textContent = (phase + (speaking ? ' • VOICE' : '')).toUpperCase();
+};
+function resize(){ c.width = innerWidth * devicePixelRatio; c.height = innerHeight * devicePixelRatio; }
+addEventListener('resize', resize); resize();
+
+function drawSilhouette(cx, cy, h, pulse){
+  const w = h * 0.24;
+  ctx.save();
+  ctx.strokeStyle = speaking ? '#7ef9ff' : '#1fd2ff';
+  ctx.lineWidth = 2.2 * devicePixelRatio;
+  ctx.shadowColor = '#00d8ff';
+  ctx.shadowBlur = (speaking ? 24 : 12) * devicePixelRatio;
+
+  // Голова
+  ctx.beginPath();
+  ctx.ellipse(cx, cy - h*0.42, w*0.26, w*0.34, 0, 0, Math.PI*2);
+  ctx.stroke();
+
+  // Торс и плечи
+  ctx.beginPath();
+  ctx.moveTo(cx - w*0.65, cy - h*0.26);
+  ctx.quadraticCurveTo(cx, cy - h*0.31, cx + w*0.65, cy - h*0.26);
+  ctx.lineTo(cx + w*0.36, cy + h*0.04);
+  ctx.lineTo(cx - w*0.36, cy + h*0.04);
+  ctx.closePath();
+  ctx.stroke();
+
+  // Руки
+  ctx.beginPath();
+  ctx.moveTo(cx - w*0.65, cy - h*0.26);
+  ctx.lineTo(cx - w*0.86, cy + h*0.03);
+  ctx.moveTo(cx + w*0.65, cy - h*0.26);
+  ctx.lineTo(cx + w*0.86, cy + h*0.03);
+  ctx.stroke();
+
+  // Ноги (в полный рост)
+  ctx.beginPath();
+  ctx.moveTo(cx - w*0.28, cy + h*0.04);
+  ctx.lineTo(cx - w*0.34, cy + h*0.47);
+  ctx.moveTo(cx + w*0.28, cy + h*0.04);
+  ctx.lineTo(cx + w*0.34, cy + h*0.47);
+  ctx.stroke();
+
+  // Сканирующая линия
+  const scanY = cy - h*0.48 + ((t * 0.18 * h) % (h * 0.96));
+  ctx.strokeStyle = 'rgba(130, 245, 255, 0.55)';
+  ctx.beginPath();
+  ctx.moveTo(cx - w*1.1, scanY);
+  ctx.lineTo(cx + w*1.1, scanY);
+  ctx.stroke();
+
+  // Базовое кольцо
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + h*0.48, w*(1.05 + pulse*0.06), w*0.18, 0, 0, Math.PI*2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function loop(){
+  t += speaking ? 0.09 : 0.035;
+  ctx.clearRect(0,0,c.width,c.height);
+  const cx = c.width * 0.5;
+  const cy = c.height * 0.52;
+  const h = c.height * 0.82;
+  const pulse = Math.sin(t * 2.2) * 0.5 + 0.5;
+  drawSilhouette(cx, cy, h, pulse);
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
