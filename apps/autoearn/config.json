@@ -1,0 +1,9 @@
+{
+  "country": "Russia",
+  "currency": "RUB",
+  "host": "127.0.0.1",
+  "port": 8765,
+  "scan_interval_hours": 6,
+  "hh_pages": 2,
+  "rss_feeds": []
+}
