@@ -1,0 +1,112 @@
+name: osiris-ecosystem
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: osiris-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-osiris}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme_strong_password}
+      POSTGRES_DB: ${POSTGRES_DB:-osiris_ecosystem}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-osiris} -d ${POSTGRES_DB:-osiris_ecosystem}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - ecosystem_net
+
+  osiris:
+    build:
+      context: ../apps/osiris
+      dockerfile: Dockerfile
+    container_name: osiris-web
+    restart: unless-stopped
+    ports:
+      - "${OSIRIS_PORT:-3000}:3000"
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-osiris}:${POSTGRES_PASSWORD:-changeme_strong_password}@postgres:5432/${POSTGRES_DB:-osiris_ecosystem}
+      INTEL_SERVICE_URL: http://osiris-intel:4000
+      AUTOEARN_API_URL: http://autoearn:8000
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - ecosystem_net
+
+  osiris-intel:
+    build:
+      context: ../apps/osiris/intel
+      dockerfile: Dockerfile
+    container_name: osiris-intel
+    restart: unless-stopped
+    env_file:
+      - .env
+    networks:
+      - ecosystem_net
+
+  autoearn:
+    build:
+      context: ../apps/autoearn
+      dockerfile: Dockerfile
+    container_name: osiris-autoearn
+    restart: unless-stopped
+    ports:
+      - "${AUTOEARN_PORT:-8000}:8000"
+    env_file:
+      - .env
+    environment:
+      AUTOEARN_DB_PATH: /app/data/autoearn.db
+      OSIRIS_BRIDGE_DIR: /bridge
+    volumes:
+      - autoearn_data:/app/data
+      - ../platform/osiris-bridge:/bridge
+    networks:
+      - ecosystem_net
+
+  all-source-backend:
+    build:
+      context: ../apps/all-source/backend
+      dockerfile: Dockerfile
+    container_name: allsource-backend
+    restart: unless-stopped
+    ports:
+      - "${ALLSOURCE_API_PORT:-8080}:8000"
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-osiris}:${POSTGRES_PASSWORD:-changeme_strong_password}@postgres:5432/${POSTGRES_DB:-osiris_ecosystem}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - ecosystem_net
+
+  all-source-frontend:
+    build:
+      context: ../apps/all-source/frontend
+      dockerfile: Dockerfile
+    container_name: allsource-frontend
+    restart: unless-stopped
+    ports:
+      - "${ALLSOURCE_WEB_PORT:-3001}:3000"
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:${ALLSOURCE_API_PORT:-8080}
+    depends_on:
+      - all-source-backend
+    networks:
+      - ecosystem_net
+
+volumes:
+  postgres_data:
+  autoearn_data:
+
+networks:
+  ecosystem_net:
+    driver: bridge
