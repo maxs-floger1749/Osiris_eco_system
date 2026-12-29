@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "milestones": [
+    {"id": "M0", "name": "Safe foundation", "status": "in_progress"},
+    {"id": "M1", "name": "Read-only GitHub integration", "status": "planned"},
+    {"id": "M2", "name": "AI planning and patch proposals", "status": "planned"},
+    {"id": "M3", "name": "Isolated verification", "status": "planned"},
+    {"id": "M4", "name": "Pull request automation", "status": "planned"},
+    {"id": "M5", "name": "Continuous autonomous operation", "status": "planned"}
+  ]
+}
