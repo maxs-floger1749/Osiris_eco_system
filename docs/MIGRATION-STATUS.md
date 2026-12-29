@@ -2,6 +2,8 @@
 
 Updated: 2026-12-29
 
+The target repository currently contains **327 tracked files** across the imported modules and migration documentation.
+
 ## Imported source files
 
 The following source files have been copied from the original repositories into this repository. Files were fetched from the source default branches and written as individual commits. Original Git histories, tags, and branches have not been transferred.
