@@ -1,23 +1,34 @@
 # Source map
 
-All entries below are original repositories. Their contents remain authoritative until a reviewed migration is completed.
+Original repositories remain authoritative until a reviewed migration is complete. The target currently contains **322 tracked files** (including repository documentation and configuration). This is a partial source import, not a complete mirror.
 
-| Project | Source | Planned destination | Notes |
+| Project | Source | Destination | Import status |
 |---|---|---|---|
-| OSIRIS | https://github.com/maxs-floger1749/OSIRIS | `apps/osiris/` | Next.js / TypeScript OSINT dashboard |
-| OSIRIS-Ultimate | https://github.com/maxs-floger1749/OSIRIS-Ultimate | `platform/osiris-ultimate/` | Inspect before transfer |
-| OSIRIS-BRIDGE | https://github.com/maxs-floger1749/OSIRIS-BRIDGE | `platform/osiris-bridge/` | Exclude private device data and `.osiris_data/` |
-| OSIRIS-AUTONOMOUS-DEVELOPER | https://github.com/maxs-floger1749/OSIRIS-AUTONOMOUS-DEVELOPER | `platform/autonomous-developer/` | Preserve approval gates and safety boundaries |
-| Autoearn | https://github.com/maxs-floger1749/Autoearn | `apps/autoearn/` | Exclude local SQLite database and secrets |
-| All_source | https://github.com/maxs-floger1749/All_source | `apps/all-source/` | Authentication hardening required before public deployment |
-| RSLN | https://github.com/maxs-floger1749/RSLN | `platform/rsln/` | Inspect before transfer |
-| TitanOS | https://github.com/maxs-floger1749/TitanOS | `platform/titan-os/` | Inspect before transfer |
-| Osirisa | https://github.com/maxs-floger1749/Osirisa | `platform/osirisa/` | Inspect before transfer |
-| OSIRIS-CORE | https://github.com/maxs-floger1749/OSIRIS-CORE | External link only | Do not download or unpack archives |
+| OSIRIS | https://github.com/maxs-floger1749/OSIRIS | `apps/osiris/` | Partial: main UI, selected components/libraries/API routes, assistant core, Intel service and docs |
+| OSIRIS-Ultimate | https://github.com/maxs-floger1749/OSIRIS-Ultimate | `platform/osiris-ultimate/` | Partial: Gradle config, manifest, selected Kotlin files, HUD asset and test |
+| OSIRIS-BRIDGE | https://github.com/maxs-floger1749/OSIRIS-BRIDGE | `platform/osiris-bridge/` | Docs only; private inbox/outbox excluded |
+| OSIRIS-AUTONOMOUS-DEVELOPER | https://github.com/maxs-floger1749/OSIRIS-AUTONOMOUS-DEVELOPER | `platform/autonomous-developer/` | Partial: Python package, tests, policies, roadmap and operations docs |
+| Autoearn | https://github.com/maxs-floger1749/Autoearn | `apps/autoearn/` | Partial: app, CRM, AI/core/agent modules and tests |
+| All_source | https://github.com/maxs-floger1749/All_source | `apps/all-source/` | Partial: FastAPI backend, React/Vite frontend, Docker, Alembic and docs |
+| RSLN | https://github.com/maxs-floger1749/RSLN | `platform/rsln/` | Partial: assistant, GUI, command strategy, configuration and utility modules |
+| TitanOS | https://github.com/maxs-floger1749/TitanOS | `platform/titan-os/` | Partial: RSL v6 web client and Node server |
+| Osirisa | https://github.com/maxs-floger1749/Osirisa | `platform/osirisa/` | Partial: training scripts, requirements, docs and launcher |
+| OSIRIS-CORE | https://github.com/maxs-floger1749/OSIRIS-CORE | External link only | Blocked by source-project safety boundary; no archives downloaded or unpacked |
 
 ## Status vocabulary
 
 - **Pending** — not yet transferred.
-- **Transferred** — approved tracked files copied and source commit recorded.
+- **Partial** — selected tracked files copied; remaining source tree is not mirrored.
+- **Transferred** — all approved tracked files copied and source commit recorded.
 - **Validated** — tests and security checks completed.
 - **Blocked** — requires owner approval or has a safety/technical blocker.
+
+## Migration invariants
+
+- Preserve each project in its own directory until dependency and runtime boundaries are reviewed.
+- Never access, enumerate, copy, stage, upload or modify `.osiris_data/` or anything beneath it.
+- Do not copy private bridge inbox/outbox contents, secrets, credentials, personal/device data, private logs, runtime databases or generated local state.
+- Do not download or unpack OSIRIS-CORE archives.
+- No deployment, unattended autonomous execution, database migration, secret rotation, destructive operation or production action is part of this source import.
+
+See [Migration status](MIGRATION-STATUS.md) for the imported file families and remaining work.
