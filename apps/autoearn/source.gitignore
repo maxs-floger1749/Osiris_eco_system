@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+secrets/
+credentials/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+backups/
+logs/
+*.log
+data/
+requirements-installed.txt
+.DS_Store
