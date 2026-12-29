@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "deny_exact": [".osiris_data"],
+  "deny_path_segments": [".osiris_data", ".git", ".env", "secrets", "credentials"],
+  "deny_globs": ["**/.osiris_data/**", "**/.env", "**/*secret*", "**/*credential*"],
+  "notes": [
+    "The .osiris_data prohibition applies to every read, listing, copy, checkout, staging, upload, and modification operation.",
+    "Apply filtering before filesystem access, not only before upload.",
+    "Do not use broad repository exports or archive downloads for OSIRIS."
+  ]
+}
