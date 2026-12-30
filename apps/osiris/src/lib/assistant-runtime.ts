@@ -9,11 +9,15 @@ import type { SyncEvent, SyncEventInput } from '../assistant/sync/sync-types';
 import type { MemoryQuery, MemoryRecord } from '../assistant/memory/memory-contract';
 import type { DevSandboxRunner } from '../assistant/self/improvement-engine';
 
-class InMemoryTaskStore implements TaskStore {
+export class InMemoryTaskStore implements TaskStore {
   private readonly tasks = new Map<string, AssistantTask>();
   private readonly approvals = new Map<string, ApprovalRequest>();
 
   async save(task: AssistantTask): Promise<void> {
+    const current = this.tasks.get(task.taskId);
+    if (current && task.version <= current.version) {
+      throw new Error(`Task ${task.taskId} was not saved: stale task version`);
+    }
     this.tasks.set(task.taskId, structuredClone(task));
   }
   async get(taskId: string): Promise<AssistantTask | undefined> {
