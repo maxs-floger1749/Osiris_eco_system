@@ -62,6 +62,17 @@ export class IntelligenceOrchestrator {
   ) {}
 
   async submitTask(input: CreateTaskInput): Promise<AssistantTask> {
+    const budget = { ...DEFAULT_BUDGET, ...input.budget };
+    for (const [name, value] of Object.entries(budget)) {
+      if (!Number.isSafeInteger(value) || value <= 0) {
+        throw new Error(`Invalid execution budget ${name}: expected a positive safe integer`);
+      }
+    }
+    if (budget.maxSteps > 100 || budget.maxToolCallsPerStep > 100 ||
+        budget.maxTotalTokens > 10_000_000 || budget.timeoutMs > 30 * 60_000 ||
+        budget.maxExternalRequests > 10_000) {
+      throw new Error('Execution budget exceeds the configured safety ceiling');
+    }
     const now = new Date().toISOString();
     const task: AssistantTask = {
       taskId: randomUUID(),
@@ -72,7 +83,7 @@ export class IntelligenceOrchestrator {
       inputMode: input.inputMode,
       prompt: input.prompt,
       status: 'queued',
-      budget: { ...DEFAULT_BUDGET, ...input.budget },
+      budget,
       grantedScopes: [...input.grantedScopes],
       steps: [],
       createdAt: now,
