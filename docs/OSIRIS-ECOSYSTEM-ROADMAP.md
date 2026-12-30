@@ -35,7 +35,7 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 - [ ] NOT STARTED — Select or adapt one canonical memory interface; prevent duplicate competing memory stores.
 - [ ] NOT STARTED — Implement project memory: goals, requirements, decisions, rejected options, constraints, task state, artifacts, and provenance.
 - [ ] NOT STARTED — Add context retrieval, retention controls, export, and user-directed deletion workflows.
-- [~] IN PROGRESS — Add tests for memory consistency, access control, and recovery. **Partial (2026-12-30):** provenance filtering, legacy-schema migration, and explicit review-promotion tests added; authorization and recovery tests remain.
+- [~] IN PROGRESS — Add tests for memory consistency, access control, and recovery. **Partial (2026-12-30):** provenance filtering, legacy-schema migration, explicit review-promotion, scoped approval records, one-time approval decisions, expiry handling, and legacy approval migration tests added. Authenticated approval API, authorization enforcement, and recovery tests remain. Tests are committed but execution has not yet been observed.
 
 ### B. Model Router and model independence
 - [ ] NOT STARTED — Remove mandatory dependency on a single LLaMA server from the system architecture.
@@ -409,3 +409,15 @@ The GitHub search is a rolling discovery process, not a literal exhaustive scan 
 - **Evidence commits:** `8a9caea`, `d7b2a87`, `38ea5ee`, `2e3383c`.
 - **Verification:** tests have been added but have not yet been executed in this environment. No feature is marked complete.
 - **Remaining:** execute tests, add authorization/recovery coverage, and review how imported or tool-derived facts receive their trust labels.
+
+
+### 2026-12-30 — Brain approval lifecycle hardening (working branch)
+
+- **Branch:** `osiris/research-integration-phase-1`.
+- **Memory trust default:** new memory entries now default to `untrusted`; callers must explicitly label a fact trusted or auto-validated before it can enter default recall.
+- **Approval records:** added action scope, requester, expiry, decision actor, decision timestamp, and decision reason fields, including in-place migration of existing SQLite approval tables.
+- **Approval lifecycle:** added atomic pending-to-approved/rejected decision recording; expired requests transition to `expired` and cannot be approved; repeated decisions are rejected.
+- **Tests added:** trust-by-default, scoped approval decision, single-use decision, expiry rejection, invalid decision/actor, and legacy approval schema migration.
+- **Evidence commits:** `0e4634d`, `e557b10`, `91858a1`.
+- **Verification:** no GitHub Actions run was returned for the latest branch commit; tests have not been executed. Do not treat this as passing.
+- **Security limitation:** this is a persistence/state-machine layer only. The FastAPI approval listing endpoint is not an authenticated approval interface; no approval mutation endpoint or action executor was added. A future authenticated service must verify identity, scope, expiry, and current state at execution time. Keyword detection still only creates a request and is not an enforcement boundary.
