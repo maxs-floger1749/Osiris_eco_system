@@ -86,7 +86,10 @@ function ipv6InBlocked(ip: string): boolean {
 export function parseIPv4(s: string): string | null {
   // Strict dotted-quad first — fast path
   if (/^(\d{1,3}\.){3}\d{1,3}$/.test(s)) {
-    const parts = s.split('.').map(Number);
+    const octets = s.split('.');
+    // Leading zeroes are ambiguous across URL parsers (octal vs decimal).
+    if (octets.some(part => part.length > 1 && part.startsWith('0'))) return null;
+    const parts = octets.map(Number);
     if (parts.some(p => p < 0 || p > 255)) return null;
     return parts.join('.');
   }
