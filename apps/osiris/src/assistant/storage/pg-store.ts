@@ -35,7 +35,8 @@ export class PostgresTaskStore implements TaskStore {
            artifact_urls = EXCLUDED.artifact_urls,
            version = EXCLUDED.version,
            updated_at = EXCLUDED.updated_at,
-           granted_scopes = EXCLUDED.granted_scopes
+           granted_scopes = EXCLUDED.granted_scopes,
+           budget = EXCLUDED.budget
          WHERE assistant_tasks.version < EXCLUDED.version
          RETURNING task_id
        ), saved_steps AS (
