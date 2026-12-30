@@ -23,18 +23,43 @@ export async function POST(
     return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
   }
 
-  let body: Record<string, unknown>;
+  let body: unknown;
   try {
-    const raw = await req.text();
-    if (Buffer.byteLength(raw, 'utf8') > MAX_BODY_BYTES) {
-      return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
+    if (!req.body) {
+      return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
     }
-    body = JSON.parse(raw) as Record<string, unknown>;
+    const reader = req.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > MAX_BODY_BYTES) {
+          await reader.cancel();
+          return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    body = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
   } catch {
     return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
   }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
+  }
 
-  const decision = body.decision;
+  const decision = (body as Record<string, unknown>).decision;
   if (decision !== 'approved' && decision !== 'rejected') {
     return NextResponse.json({ error: 'Invalid decision' }, { status: 400 });
   }
