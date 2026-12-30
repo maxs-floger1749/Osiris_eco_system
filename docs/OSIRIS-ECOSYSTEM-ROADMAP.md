@@ -525,3 +525,12 @@ The GitHub search is a rolling discovery process, not a literal exhaustive scan 
 - **Tool-call budget semantics:** the current planner produces one `PlannedAction` per task step and the orchestrator invokes one registered tool per step. `maxToolCallsPerStep` therefore has no meaningful multi-call execution path today. It should either be removed/deferred or given an explicit multi-call step model before implementation; do not claim it is enforced.
 - **No runtime changes in this audit:** no provider response schema, planner interface, task persistence schema, or production configuration was changed. This avoids introducing a partial token counter that could be mistaken for a complete budget guard.
 - **Next engineering slice:** design a backwards-compatible normalized planner usage contract and task-level usage persistence, then add provider fixture tests for Gemini, Ollama, and OpenAI-compatible responses before wiring enforcement. Separately inventory outbound HTTP calls in registered tools before implementing a shared external-request meter.
+
+
+### Учёт usage планировщика (2026-12-30)
+
+- Gemini и Ollama планировщики возвращают нормализованный usage вместе с действиями и идентификатором провайдера.
+- Оркестратор валидирует счётчики как безопасные неотрицательные целые, сохраняет usage/provider в задаче до выполнения инструментов и отклоняет план, если известный total превышает `maxTotalTokens`.
+- Usage хранится в существующем JSONB поле `assistant_tasks.budget` под внутренними ключами `_osirisLlmUsage` и `_osirisLlmProvider`; при чтении эти ключи отделяются от публичного ExecutionBudget. Новая миграция не требуется, но обновление поля budget в upsert обязательно.
+- Тесты покрывают извлечение usage из обоих провайдеров, отказ при превышении лимита и сериализацию данных в SQL параметр.
+- Ограничение: пока измеряется один планировочный LLM-вызов на задачу. Нет общего счётчика для повторных/последующих LLM-вызовов или внешних HTTP-запросов внутри инструментов. Если провайдер не прислал usage, токенный лимит не может быть подтверждён. Это не полный usage/budget enforcement.
