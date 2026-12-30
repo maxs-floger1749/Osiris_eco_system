@@ -16,7 +16,7 @@ import type { Series } from './quant';
 import type { Odds } from './types';
 import type { Fetcher } from './web';
 
-const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+const OSIRIS_UA = 'OSIRIS-OI/1.0 (+https://github.com/maxs-floger1749/Osiris_eco_system)';
 
 /** Kept answers, by key, each for `ms`. */
 function memo<T>(ms: number, max = 64) {
@@ -84,7 +84,7 @@ export async function fetchSeries(symbol: string, api: Fetcher, signal: AbortSig
   const kept = seriesCache.get(key);
   if (kept !== undefined) return kept;
   const res = await api(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=5y&interval=1d&includeAdjustedClose=true`, {
-    headers: { 'user-agent': BROWSER_UA, accept: 'application/json' },
+    headers: { 'user-agent': OSIRIS_UA, accept: 'application/json' },
     signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
   }).catch(() => null);
   if (!res) return null;
@@ -231,7 +231,7 @@ export async function searchMarkets(q: string, api: Fetcher, signal: AbortSignal
   const kept = oddsCache.get(key);
   if (kept) return kept;
   const get = (url: string) => api(url, {
-    headers: { 'user-agent': BROWSER_UA, accept: 'application/json' },
+    headers: { 'user-agent': OSIRIS_UA, accept: 'application/json' },
     signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
   }).then(r => (r.ok ? r.text() : '')).catch(() => '');
   const [poly, mani] = await Promise.all([
@@ -286,7 +286,7 @@ export async function trending(api: Fetcher, signal: AbortSignal, now = Date.now
   // run to some 30 MB, most of it games and this week's bets.
   const after = new Date(now + 14 * 86_400_000).toISOString();
   const res = await api(`https://gamma-api.polymarket.com/events?active=true&closed=false&order=volume24hr&ascending=false&limit=50&end_date_min=${after}`, {
-    headers: { 'user-agent': BROWSER_UA, accept: 'application/json' },
+    headers: { 'user-agent': OSIRIS_UA, accept: 'application/json' },
     signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
   }).catch(() => null);
   const items = res?.ok ? parseTrending(await res.text().catch(() => ''), now).slice(0, 8) : [];
