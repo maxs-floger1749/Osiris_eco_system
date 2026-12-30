@@ -73,6 +73,11 @@ describe('OllamaTaskPlanner', () => {
 
   it('returns normalized Ollama usage metadata with the plan', async () => {
     const registry = new ToolRegistry();
+    registry.register({
+      name: 'memory.search', domain: 'memory', description: 'Search',
+      riskLevel: 'read', requiredScopes: [], timeoutMs: 1000,
+      async execute() { return { ok: true, untrustedExternalData: false, data: [] }; },
+    });
     const response = {
       message: { content: JSON.stringify([{ title: 'Search', toolName: 'memory.search', input: {} }]) },
       prompt_eval_count: 21,
