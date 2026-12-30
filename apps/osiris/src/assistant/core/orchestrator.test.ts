@@ -137,6 +137,50 @@ describe('IntelligenceOrchestrator', () => {
     expect(executedInput).toEqual({ text: 'durable payload' });
   });
 
+  it('persists task failure when an approval expires', async () => {
+    const { store, sync } = createMemoryDeps();
+    const registry = new ToolRegistry();
+    let executions = 0;
+    registry.register({
+      name: 'external.publish',
+      domain: 'release',
+      description: 'Publish release',
+      riskLevel: 'external_action',
+      requiredScopes: ['release:publish'],
+      timeoutMs: 2000,
+      async execute() {
+        executions += 1;
+        return { ok: true, untrustedExternalData: false, data: {} };
+      },
+    });
+    const planner: TaskPlanner = {
+      async plan() {
+        return [{ title: 'Publish release', toolName: 'external.publish', input: {} }];
+      },
+    };
+    const runtime = new IntelligenceOrchestrator(store, registry, planner, sync);
+    const created = await runtime.submitTask({
+      userId: 'u-expired',
+      originDeviceId: 'd-owner',
+      originPlatform: 'web',
+      inputMode: 'text',
+      prompt: 'Publish release',
+      grantedScopes: ['release:publish'],
+    });
+    const paused = await runtime.runTask(created.taskId);
+    const approval = paused.pendingApproval!;
+    await store.saveApproval({
+      ...approval,
+      expiresAt: '2000-01-01T00:00:00.000Z',
+    });
+
+    await expect(runtime.resolveApproval(approval.approvalId, 'approved', 'd-owner')).rejects.toThrow(/expired/);
+    const stored = await store.get(created.taskId);
+    expect(stored?.status).toBe('failed');
+    expect(stored?.pendingApproval?.status).toBe('expired');
+    expect(executions).toBe(0);
+  });
+
   it('allows only one concurrent approval decision', async () => {
     const { store, sync } = createMemoryDeps();
     const registry = new ToolRegistry();
