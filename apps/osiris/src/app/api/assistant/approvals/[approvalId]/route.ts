@@ -69,9 +69,17 @@ export async function POST(
     const task = await rt.orchestrator.resolveApproval(approvalId, decision, OWNER_DEVICE_ID);
     return NextResponse.json({ task });
   } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to resolve approval';
+    const status = /expired/i.test(message)
+      ? 410
+      : /already resolved|no longer pending|does not match/i.test(message)
+        ? 409
+        : /not found/i.test(message)
+          ? 404
+          : 500;
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Failed to resolve approval' },
-      { status: 404 },
+      { error: status === 500 ? 'Failed to resolve approval' : message },
+      { status },
     );
   }
 }
