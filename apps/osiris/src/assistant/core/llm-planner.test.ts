@@ -45,6 +45,20 @@ describe('LlmTaskPlanner output validation', () => {
     await expect(planner.plan(task)).rejects.toThrow('missing title or toolName');
   });
 
+
+  it('passes the task cancellation signal to the Gemini request', async () => {
+    const planner = setup([]);
+    const controller = new AbortController();
+    controller.abort();
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockImplementation(async (_input, init) => {
+      expect(init?.signal?.aborted).toBe(true);
+      throw new Error('aborted');
+    });
+    await expect(planner.plan(task, controller.signal)).rejects.toThrow('aborted');
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it('rejects array input and plans above the task step budget', async () => {
     const malformed = setup([{ title: 'Bad input', toolName: 'memory.search', input: [] }]);
     await expect(malformed.plan(task)).rejects.toThrow('input for step 0 must be an object');
