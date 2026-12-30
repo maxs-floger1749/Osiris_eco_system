@@ -71,6 +71,21 @@ describe('OllamaTaskPlanner', () => {
   });
 
 
+  it('returns normalized Ollama usage metadata with the plan', async () => {
+    const registry = new ToolRegistry();
+    const response = {
+      message: { content: JSON.stringify([{ title: 'Search', toolName: 'memory.search', input: {} }]) },
+      prompt_eval_count: 21,
+      eval_count: 7,
+    };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(response), { status: 200 })));
+    const local = new OllamaTaskPlanner(registry);
+    await expect(local.plan(task)).resolves.toMatchObject({
+      usage: { promptTokens: 21, completionTokens: 7, totalTokens: 28 },
+      provider: 'ollama',
+    });
+  });
+
   it('forwards parent cancellation to the Ollama request', async () => {
     const registry = new ToolRegistry();
     const controller = new AbortController();
