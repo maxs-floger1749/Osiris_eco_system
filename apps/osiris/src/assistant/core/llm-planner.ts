@@ -2,13 +2,14 @@ import type { PlannedAction, TaskPlanner } from './orchestrator';
 import type { AssistantTask } from './task-types';
 import type { ToolRegistry } from './tool-registry';
 import type { FreelanceJob, FreelanceWorker, FreelanceWorkResult } from '../automation/freelance-agent';
+import { normalizeGeminiUsage } from './llm-usage';
 
 export interface GeminiClientConfig {
   apiKey: string;
   model?: string;
 }
 
-async function callGeminiJson(config: GeminiClientConfig, systemPrompt: string, userPrompt: string, signal?: AbortSignal): Promise<string> {
+async function callGeminiJson(config: GeminiClientConfig, systemPrompt: string, userPrompt: string, signal?: AbortSignal): Promise<{ text: string; usage?: ReturnType<typeof normalizeGeminiUsage> }> {
   const model = config.model ?? 'gemini-2.5-flash';
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
@@ -34,7 +35,7 @@ async function callGeminiJson(config: GeminiClientConfig, systemPrompt: string, 
   if (typeof text !== 'string' || !text.trim()) {
     throw new Error('Empty Gemini response');
   }
-  return text;
+  return { text, usage: normalizeGeminiUsage(data?.usageMetadata) };
 }
 
 export class LlmTaskPlanner implements TaskPlanner {
@@ -43,7 +44,7 @@ export class LlmTaskPlanner implements TaskPlanner {
     private readonly config: GeminiClientConfig,
   ) {}
 
-  async plan(task: AssistantTask, signal?: AbortSignal): Promise<PlannedAction[]> {
+  async plan(task: AssistantTask, signal?: AbortSignal): Promise<{ actions: PlannedAction[]; usage?: ReturnType<typeof normalizeGeminiUsage>; provider: string }> {
     const tools = this.registry.list();
     const systemPrompt = [
       'Ты планировщик задач OSIRIS. Верни JSON-массив шагов: [{"title":"...","toolName":"...","input":{}}].',
@@ -51,8 +52,8 @@ export class LlmTaskPlanner implements TaskPlanner {
       `Доступные инструменты: ${JSON.stringify(tools)}`,
     ].join('\n');
 
-    const raw = await callGeminiJson(this.config, systemPrompt, `Задача пользователя: ${task.prompt}`, signal);
-    const parsed = JSON.parse(raw) as unknown;
+    const response = await callGeminiJson(this.config, systemPrompt, `Задача пользователя: ${task.prompt}`, signal);
+    const parsed = JSON.parse(response.text) as unknown;
     if (!Array.isArray(parsed)) {
       throw new Error('Planner returned non-array JSON');
     }
@@ -61,7 +62,7 @@ export class LlmTaskPlanner implements TaskPlanner {
       throw new Error(`Planner exceeded the task step budget (${parsed.length} > ${maxSteps})`);
     }
     const available = new Set(tools.map((tool) => tool.name));
-    return parsed.map((item, index): PlannedAction => {
+    const actions = parsed.map((item, index): PlannedAction => {
       if (!item || typeof item !== 'object' || Array.isArray(item)) {
         throw new Error(`Invalid planner step at index ${index}`);
       }
@@ -83,6 +84,7 @@ export class LlmTaskPlanner implements TaskPlanner {
         input: (candidate.input ?? {}) as Record<string, unknown>,
       };
     });
+    return { actions, usage: response.usage, provider: 'gemini' };
   }
 }
 
@@ -97,12 +99,12 @@ export class LlmFreelanceWorker implements FreelanceWorker {
     ].join('\n');
 
     try {
-      const raw = await callGeminiJson(
+      const response = await callGeminiJson(
         this.config,
         systemPrompt,
         `Заказ: ${job.title}\nНавыки: ${job.requiredSkills.join(', ')}\nОписание: ${job.description}`,
       );
-      const parsed = JSON.parse(raw) as Partial<FreelanceWorkResult>;
+      const parsed = JSON.parse(response.text) as Partial<FreelanceWorkResult>;
       return {
         jobId: job.jobId,
         ok: Boolean(parsed.ok),
