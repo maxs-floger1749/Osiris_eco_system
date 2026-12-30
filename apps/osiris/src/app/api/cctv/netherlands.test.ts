@@ -14,7 +14,7 @@ const AMERSFOORT = {
 };
 
 describe('parseRwsCameras', () => {
-  it('maps a record, proxying the hotlink-protected frame', () => {
+  it('maps a record and links the provider page without proxying its protected frame', () => {
     expect(parseRwsCameras([AMERSFOORT])).toEqual([{
       id: 'nl-rws-4',
       lat: 52.185241,
@@ -22,7 +22,7 @@ describe('parseRwsCameras', () => {
       name: 'A1 — Amersfoort',
       city: 'Amersfoort',
       country: 'Netherlands',
-      feed_url: '/api/cctv/proxy?url=https%3A%2F%2Fstream.inmoves.nl%2F62',
+      external_url: 'https://stream.inmoves.nl/62/embed',
       external_url: 'https://stream.inmoves.nl/62/embed',
       source: 'Rijkswaterstaat',
     }]);
@@ -80,7 +80,8 @@ describe('fetchNetherlandsCameras', () => {
       expect(c.lng).toBeLessThan(7.3);
       expect(c.country).toBe('Netherlands');
       expect(c.source).toBe('Rijkswaterstaat');
-      expect(c.feed_url).toMatch(/^\/api\/cctv\/proxy\?url=/);
+      expect(c.feed_url).toBeUndefined();
+      expect(c.external_url).toBeTruthy();
     }
   }, 60_000);
 });
