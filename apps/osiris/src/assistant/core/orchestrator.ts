@@ -111,7 +111,10 @@ export class IntelligenceOrchestrator {
   private async runTaskInternal(taskId: string): Promise<AssistantTask> {
     const task = await this.store.get(taskId);
     if (!task) throw new Error(`Task not found: ${taskId}`);
-    if (task.status === 'cancelled' || task.status === 'completed') return task;
+    // Terminal and approval-waiting tasks require an explicit state transition;
+    // replaying them here could create duplicate approvals or repeat side effects.
+    if (task.status === 'cancelled' || task.status === 'completed' ||
+        task.status === 'failed' || task.status === 'awaiting_approval') return task;
 
     const abortController = new AbortController();
     this.activeAbortControllers.set(taskId, abortController);
