@@ -60,7 +60,7 @@ describe('OllamaTaskPlanner', () => {
     }), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
 
-    const routed = new OllamaTaskPlanner(registry, { baseUrl: 'http://127.0.0.1:11434/', model: 'test-model' });
+    const routed = new OllamaTaskPlanner(registry, { baseUrl: 'http://127.0.0.1:11434///', model: 'test-model' });
     await expect(routed.plan(task)).resolves.toEqual([
       { title: 'Search notes', toolName: 'memory.search', input: { text: 'project' } },
     ]);
