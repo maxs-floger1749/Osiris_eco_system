@@ -55,7 +55,9 @@ export class OllamaTaskPlanner implements TaskPlanner {
 
       const parsed = JSON.parse(raw) as unknown;
       if (!Array.isArray(parsed)) throw new Error('Ollama planner returned non-array JSON');
-      if (parsed.length > task.budget.maxSteps) throw new Error(`Ollama planner exceeded the task step budget (${parsed.length} > ${task.budget.maxSteps})`);
+      // Older persisted tasks may predate execution budgets; retain the orchestrator default.
+      const maxSteps = task.budget?.maxSteps ?? 10;
+      if (parsed.length > maxSteps) throw new Error(`Ollama planner exceeded the task step budget (${parsed.length} > ${maxSteps})`);
 
       const available = new Set(tools.map((tool) => tool.name));
       return parsed.map((item, index) => {
