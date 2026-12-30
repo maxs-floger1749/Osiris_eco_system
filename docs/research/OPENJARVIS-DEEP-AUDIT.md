@@ -139,3 +139,26 @@ Changes made in the working branch:
 **Not implemented:** authenticated identity and authorization; API endpoint for approval decisions; execution-time scope revalidation; binding approval to immutable action payload/hash; actual action executor enforcement; retention/recovery and concurrency integration tests.
 
 **Verification:** tests are committed but have not been run. GitHub returned no workflow run for the latest branch commit. Treat this work as unverified until CI or an equivalent controlled test run reports results.
+
+
+## OSIRIS TypeScript assistant runtime audit — 2026-12-30
+
+A source-level pass over `apps/osiris/src/assistant/` and `src/lib/assistant-runtime.ts` found a separate TypeScript task orchestrator alongside the Python `core/brain`. The TypeScript runtime already has task planning, a tool registry, durable Postgres task/approval stores, sync events, memory interfaces, and risk-based approval pauses. It is not yet reconciled with the Python Brain, so there are still two orchestration/memory paths.
+
+### Implemented in this pass
+
+- Added the missing `apps/osiris/src/assistant/tools/tool-contract.ts` imported by the tool registry and bootstrap. It defines shared tool context, result, and contract types.
+- Fixed `ToolRegistry.executeWithTimeout()`: previously the timer only aborted a signal and still awaited tools that ignored cancellation, so a tool could hang indefinitely. Execution now races the tool against hard timeout and parent cancellation; timeout configuration is validated at registration.
+- Added tests for hard timeout of a non-cooperative tool, parent cancellation, required-scope enforcement, and invalid timeout configuration.
+
+### Findings still open
+
+- Python `core/brain` and TypeScript `apps/osiris/src/assistant` remain competing Brain/orchestration paths; no canonical selection has been made.
+- `apps/osiris/src/lib/assistant-runtime.ts` falls back to in-memory task, approval, memory, and sync stores when `DATABASE_URL` is absent. Those stores are process-local and not durable across restart.
+- The TypeScript `PostgresTaskStore.save()` performs multiple statements without an explicit transaction in the shown abstraction. Partial persistence after a mid-save failure needs review.
+- `resolveApproval()` reads then writes approval status without an atomic compare-and-set store operation; concurrent approvals may race. It also records device ID but does not itself establish that the device belongs to the task owner. Authenticated route-level authorization must be verified before exposure.
+- Tool timeout/cancellation now stops the orchestrator waiting, but a tool that ignores AbortSignal may continue its external side effect in the background. Tool implementations must be cooperative and idempotent; external side effects need independent safeguards.
+- Execution budget fields such as `maxToolCallsPerStep`, `maxTotalTokens`, and `maxExternalRequests` are declared but not all are enforced in the inspected orchestrator path.
+- CI test runs were not returned for the branch commits. No test/build pass is claimed.
+
+This is a targeted source audit, not a complete audit of every route, migration, tool implementation, or app integration.
