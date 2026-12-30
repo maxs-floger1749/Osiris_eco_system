@@ -65,11 +65,18 @@ Explore a background system that discovers suitable freelance opportunities, eva
 ### 4.9 Voice and cross-device experience
 Provide a consistent OSIRIS voice identity across desktop and Android, with natural speech recognition and synthesis, interruption, conversational turn-taking, and accessible text fallback. Prefer an original licensed voice rather than imitating a specific actor or protected character. Synchronize authorized sessions, project state, and memory through a secure central service.
 
-## 5. Modularity and resilience
+## 5. Platform exclusions and reuse-first engineering
+
+- TitanOS / Titan is not part of OSIRIS. It must not be integrated, referenced as a platform, or introduced as a runtime, dependency, product identity, or architecture component. The original TitanOS source repository remains untouched; any Titan files previously imported into this destination are excluded.
+- OSIRIS is the ecosystem/platform; task-execution agents are replaceable capabilities within it, not the platform itself.
+- Prefer proven open-source components and mature projects over unnecessary greenfield rewrites. Evaluate fit, maintenance, security, license compatibility, dependency footprint, performance, and integration cost before adoption.
+- Preserve license notices and attribution. Do not disguise copied code through superficial renaming or attempt to evade license obligations. Keep upstream provenance, version/commit, local modifications, and required notices.
+
+## 6. Modularity and resilience
 
 Each subsystem must have documented contracts and optional dependencies. Failure or absence of one module (for example, local inference, voice, robotics, or fitness) must not disable unrelated capabilities. Prefer capability discovery, health checks, graceful degradation, explicit dependency declarations, and replaceable adapters.
 
-## 6. Security, privacy, and approval boundaries
+## 7. Security, privacy, and approval boundaries
 
 - Treat model output, web pages, downloaded content, and tool results as untrusted input.
 - Use least privilege, sandboxing, audit logs, secrets management, and explicit approval gates.
@@ -79,7 +86,7 @@ Each subsystem must have documented contracts and optional dependencies. Failure
 - Exclude credentials, private keys, personal/device data, private logs, runtime databases, and private inbox/outbox contents from migration.
 - Keep unattended operation disabled until sandboxing, approval gates, monitoring, and recovery procedures are demonstrated.
 
-## 7. Definition of done
+## 8. Definition of done
 
 A feature is not complete because a file exists or an agent says it is done. Completion requires:
 1. implementation in the intended destination;
@@ -90,7 +97,7 @@ A feature is not complete because a file exists or an agent says it is done. Com
 6. updated roadmap status and links to commits/PRs;
 7. known limitations and follow-up work recorded.
 
-## 8. Canonical project records
+## 9. Canonical project records
 
 - Main roadmap: [OSIRIS Ecosystems Roadmap](../OSIRIS-ECOSYSTEM-ROADMAP.md)
 - Agent collaboration protocol: [AGENTS.md](../../AGENTS.md)
