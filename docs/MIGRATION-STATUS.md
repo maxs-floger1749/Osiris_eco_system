@@ -16,7 +16,6 @@ The destination repository contains a partial selection of files from several so
 | OSIRIS-Ultimate | `platform/osiris-ultimate/` | Partial selected-file import; binary Gradle wrapper not imported |
 | RSLN | `platform/rsln/` | Partial selected-file import |
 | OSIRIS-AUTONOMOUS-DEVELOPER | `platform/autonomous-developer/` | Partial selected-file import |
-| TitanOS | `platform/titan-os/` | Selected source files imported; verify against current source tree |
 | OSIRIS-BRIDGE | `platform/osiris-bridge/` | Documentation/protocol files imported; private inbox/outbox excluded |
 | Osirisa | `platform/osirisa/` | Selected files imported; empty training data excluded |
 | OSIRIS-CORE | External reference only | Not imported; archive download/unpack prohibited by existing source restriction |
