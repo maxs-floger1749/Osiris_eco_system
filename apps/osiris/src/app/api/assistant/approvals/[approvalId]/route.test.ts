@@ -69,6 +69,24 @@ describe('assistant approval API', () => {
     expect(mocks.resolveApproval).not.toHaveBeenCalled();
   });
 
+  it('returns 410 when an approval has expired', async () => {
+    mocks.resolveApproval.mockRejectedValue(new Error('Approval has expired'));
+    const response = await POST(new Request('http://localhost/api/assistant/approvals/approval_123', {
+      method: 'POST',
+      body: JSON.stringify({ decision: 'approved' }),
+    }), context);
+    expect(response.status).toBe(410);
+  });
+
+  it('returns 409 when an approval was already resolved', async () => {
+    mocks.resolveApproval.mockRejectedValue(new Error('Approval already resolved: approved'));
+    const response = await POST(new Request('http://localhost/api/assistant/approvals/approval_123', {
+      method: 'POST',
+      body: JSON.stringify({ decision: 'rejected' }),
+    }), context);
+    expect(response.status).toBe(409);
+  });
+
   it('passes a valid decision to the orchestrator', async () => {
     const response = await POST(new Request('http://localhost/api/assistant/approvals/approval_123', {
       method: 'POST',
