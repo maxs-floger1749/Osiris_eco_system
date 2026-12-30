@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { TelegramControlBot } from './automation/telegram-control-bot';
 import { MultiModelRouter } from './core/multi-model-router';
+import { SelfImprovementEngine } from './self/improvement-engine';
 import type { IntelligenceOrchestrator } from './core/orchestrator';
 
 describe('TelegramControlBot', () => {
@@ -39,5 +40,22 @@ describe('MultiModelRouter', () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+});
+
+
+describe('SelfImprovementEngine path policy', () => {
+  it('blocks protected paths even when reached through traversal segments', () => {
+    const engine = new SelfImprovementEngine();
+    expect(engine.isPathProtected('src/assistant/security/policy.ts')).toBe(true);
+    expect(engine.isPathProtected('src/assistant/tmp/../security/policy.ts')).toBe(true);
+    expect(engine.isPathProtected('.osiris_data/private.json')).toBe(true);
+    expect(engine.isPathProtected('reports/audit.txt')).toBe(true);
+  });
+
+  it('blocks absolute and parent-relative paths', () => {
+    const engine = new SelfImprovementEngine();
+    expect(engine.isPathProtected('/tmp/patch.ts')).toBe(true);
+    expect(engine.isPathProtected('../../outside.ts')).toBe(true);
   });
 });
