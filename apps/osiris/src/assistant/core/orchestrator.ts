@@ -118,7 +118,7 @@ export class IntelligenceOrchestrator {
 
     const abortController = new AbortController();
     this.activeAbortControllers.set(taskId, abortController);
-    const globalTimer = setTimeout(() => abortController.abort(), task.budget.timeoutMs);
+    const globalTimer = this.startTaskDeadline(task, abortController);
 
     try {
       if (task.steps.some((step) => step.status === 'running')) {
@@ -226,7 +226,7 @@ export class IntelligenceOrchestrator {
 
     const abortController = new AbortController();
     this.activeAbortControllers.set(task.taskId, abortController);
-    const globalTimer = setTimeout(() => abortController.abort(), task.budget.timeoutMs);
+    const globalTimer = this.startTaskDeadline(task, abortController);
     try {
       return await this.executeRemainingSteps(task, abortController.signal, true);
     } finally {
@@ -245,6 +245,13 @@ export class IntelligenceOrchestrator {
     task.resultSummary = reason;
     await this.persistAndNotify(task);
     return task;
+  }
+
+  private startTaskDeadline(task: AssistantTask, controller: AbortController): ReturnType<typeof setTimeout> {
+    const createdAt = Date.parse(task.createdAt);
+    const elapsedMs = Number.isFinite(createdAt) ? Math.max(0, Date.now() - createdAt) : 0;
+    const remainingMs = Math.max(0, task.budget.timeoutMs - elapsedMs);
+    return setTimeout(() => controller.abort(), remainingMs);
   }
 
   private async executeRemainingSteps(
