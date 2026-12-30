@@ -4,12 +4,12 @@
  * The Recon panel runs one OSINT lookup per tool against the site's own API
  * routes (and one public one). This names those tools for the model, builds
  * each lookup's request, and turns any result JSON into a few readable fields.
- * OI reaches them through the `recon` tool in tools.ts; `self_track` (the
- * reader's own public-IP location, via /api/geo) is handled by the caller.
+ * OI reaches them through the `recon` tool in tools.ts. Reader location is
+ * deliberately excluded by the OSIRIS privacy policy.
  */
 
 export const RECON_TOOLS = [
-  'self_track', 'shodan', 'dns', 'whois', 'certs', 'ssl', 'subdomains', 'headers',
+  'shodan', 'dns', 'whois', 'certs', 'ssl', 'subdomains', 'headers',
   'tech', 'bgp', 'mac', 'phone', 'username', 'github', 'threats', 'leaks', 'crypto', 'vuln',
 ] as const;
 export type ReconTool = typeof RECON_TOOLS[number];
@@ -39,7 +39,7 @@ export const RECON_GEOLOCATABLE: ReconTool[] = ['shodan', 'dns', 'whois', 'certs
 
 /**
  * The request a lookup makes. `external` is fetched with no-store (a public API,
- * not our own route). `self_track` has no request here: the caller uses /api/geo.
+ * not our own route). Location lookups are not part of this tool set.
  */
 export function reconRequest(tool: ReconTool, target: string): { url: string; external?: boolean } | null {
   const t = encodeURIComponent(target);
