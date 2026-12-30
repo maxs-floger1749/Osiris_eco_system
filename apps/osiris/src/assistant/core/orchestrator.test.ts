@@ -332,6 +332,36 @@ describe('IntelligenceOrchestrator', () => {
     expect(result.steps[0].error).toMatch(/aborted|cancel/i);
   });
 
+  it('does not reset the overall task deadline while waiting for approval', async () => {
+    const { store, sync } = createMemoryDeps();
+    const registry = new ToolRegistry();
+    let executions = 0;
+    registry.register({
+      name: 'notes.write', domain: 'documents', description: 'Write note',
+      riskLevel: 'write', requiredScopes: ['notes:write'], timeoutMs: 2000,
+      async execute() {
+        executions += 1;
+        return { ok: true, untrustedExternalData: false, data: {} };
+      },
+    });
+    const runtime = new IntelligenceOrchestrator(
+      store, registry,
+      { async plan() { return [{ title: 'Write note', toolName: 'notes.write', input: {} }]; } },
+      sync,
+    );
+    const created = await runtime.submitTask({
+      userId: 'u-global-deadline', originDeviceId: 'd-owner', originPlatform: 'web',
+      inputMode: 'text', prompt: 'Write note', grantedScopes: ['notes:write'],
+      budget: { timeoutMs: 50 },
+    });
+    const paused = await runtime.runTask(created.taskId);
+    await store.save({ ...paused, createdAt: '2000-01-01T00:00:00.000Z' });
+
+    const result = await runtime.resolveApproval(paused.pendingApproval!.approvalId, 'approved', 'd-owner');
+    expect(result.status).toBe('cancelled');
+    expect(executions).toBe(0);
+  });
+
   it('persists task failure when an approval expires', async () => {
     const { store, sync } = createMemoryDeps();
     const registry = new ToolRegistry();
