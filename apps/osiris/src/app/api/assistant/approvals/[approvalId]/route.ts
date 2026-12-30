@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { getOsirisRuntime } from '../../../../../lib/assistant-runtime';
 import { isAssistantApiAuthorized } from '../../../../../lib/assistant-api-auth';
 
-const OWNER_DEVICE_ID = 'authenticated-owner-client';\nconst MAX_BODY_BYTES = 8 * 1024;
+const OWNER_DEVICE_ID = 'authenticated-owner-client';
+const MAX_BODY_BYTES = 8 * 1024;
 
 export async function POST(
   req: Request,
@@ -13,9 +14,22 @@ export async function POST(
   }
 
   const { approvalId } = await context.params;
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(approvalId)) {
+    return NextResponse.json({ error: 'Invalid approval ID' }, { status: 400 });
+  }
+
+  const declaredLength = Number(req.headers.get('content-length') || 0);
+  if (declaredLength > MAX_BODY_BYTES) {
+    return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
+  }
+
   let body: Record<string, unknown>;
   try {
-    body = (await req.json()) as Record<string, unknown>;
+    const raw = await req.text();
+    if (Buffer.byteLength(raw, 'utf8') > MAX_BODY_BYTES) {
+      return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
+    }
+    body = JSON.parse(raw) as Record<string, unknown>;
   } catch {
     return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
   }
