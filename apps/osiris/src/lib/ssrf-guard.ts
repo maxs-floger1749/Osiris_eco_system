@@ -143,6 +143,13 @@ export async function validateHost(host: string): Promise<ValidationResult> {
 
   // Literal IP path
   const ipFamily = isIP(bracketed);
+  if (ipFamily === 0 && (
+    /^\d+(?:\.\d+){0,3}$/.test(bracketed) ||
+    /^0x[0-9a-f]+$/i.test(bracketed) ||
+    /^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){1,3}$/i.test(bracketed)
+  )) {
+    return { ok: false, reason: 'non-canonical IPv4 form rejected' };
+  }
   if (ipFamily === 4) {
     const canonical = parseIPv4(bracketed);
     if (!canonical) return { ok: false, reason: 'non-canonical IPv4 form rejected' };
