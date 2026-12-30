@@ -57,7 +57,7 @@ describe('PostgresTaskStore', () => {
     const mockDb: PgQueryable = {
       async query<T = Record<string, unknown>>(sql: string, params?: unknown[]) {
         calls.push({ sql, params });
-        return { rows: [] as T[] };
+        return { rows: [{ task_id: 't-1' } as T] };
       },
     };
     const store = new PostgresTaskStore(mockDb);
@@ -78,10 +78,36 @@ describe('PostgresTaskStore', () => {
     });
     expect(calls).toHaveLength(1);
     expect(calls[0].sql).toContain('INSERT INTO assistant_tasks');
+    expect(calls[0].sql).toContain('WHERE assistant_tasks.version < EXCLUDED.version');
+    expect(calls[0].sql).toContain('SELECT task_id FROM saved_task');
     expect(calls[0].sql).toContain('jsonb_to_recordset');
     expect(JSON.parse(String(calls[0].params?.[15]))).toEqual([{
       step_id: 's-1', step_order: 1, title: 'step', tool_name: 'memory.search',
       status: 'pending', started_at: null, finished_at: null, error: null, action_input: { text: 'safe' },
     }]);
+  });
+
+  it('rejects stale task versions instead of overwriting newer persisted state', async () => {
+    const mockDb: PgQueryable = {
+      async query<T = Record<string, unknown>>() {
+        return { rows: [] as T[] };
+      },
+    };
+    const store = new PostgresTaskStore(mockDb);
+    await expect(store.save({
+      taskId: 'stale-task',
+      userId: 'u-1',
+      originDeviceId: 'd-1',
+      originPlatform: 'web',
+      inputMode: 'text',
+      prompt: 'stale update',
+      status: 'running',
+      budget: { maxSteps: 2, maxToolCallsPerStep: 1, maxTotalTokens: 1000, timeoutMs: 10000, maxExternalRequests: 2 },
+      grantedScopes: [],
+      steps: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      version: 2,
+    })).rejects.toThrow(/stale task version/);
   });
 });
