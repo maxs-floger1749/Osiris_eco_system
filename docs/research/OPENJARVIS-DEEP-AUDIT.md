@@ -156,9 +156,20 @@ A source-level pass over `apps/osiris/src/assistant/` and `src/lib/assistant-run
 - Python `core/brain` and TypeScript `apps/osiris/src/assistant` remain competing Brain/orchestration paths; no canonical selection has been made.
 - `apps/osiris/src/lib/assistant-runtime.ts` falls back to in-memory task, approval, memory, and sync stores when `DATABASE_URL` is absent. Those stores are process-local and not durable across restart.
 - The TypeScript `PostgresTaskStore.save()` performs multiple statements without an explicit transaction in the shown abstraction. Partial persistence after a mid-save failure needs review.
-- `resolveApproval()` reads then writes approval status without an atomic compare-and-set store operation; concurrent approvals may race. It also records device ID but does not itself establish that the device belongs to the task owner. Authenticated route-level authorization must be verified before exposure.
+- **Updated in the 2026-12-30 follow-up below:** approval resolution now uses an atomic pending-state transition in both PostgreSQL and in-memory stores. It still records a device ID without proving device ownership; authenticated route-level authorization must be verified before exposure.
 - Tool timeout/cancellation now stops the orchestrator waiting, but a tool that ignores AbortSignal may continue its external side effect in the background. Tool implementations must be cooperative and idempotent; external side effects need independent safeguards.
 - Execution budget fields such as `maxToolCallsPerStep`, `maxTotalTokens`, and `maxExternalRequests` are declared but not all are enforced in the inspected orchestrator path.
-- CI test runs were not returned for the branch commits. No test/build pass is claimed.
+- At the time of this initial audit note, CI test runs had not been returned. Later queued runs and the added typecheck job are recorded in the follow-up below; no pass is claimed until completion is observed.
 
 This is a targeted source audit, not a complete audit of every route, migration, tool implementation, or app integration.
+
+
+## OSIRIS approval atomicity and typecheck follow-up — 2026-12-30
+
+- Added `TaskStore.resolveApprovalAtomic()` and changed the orchestrator to use it instead of a read-then-write approval update.
+- PostgreSQL performs a single conditional update restricted to `status = 'pending'`; expiry is checked in the same statement and the resulting status is returned. The in-memory implementation follows the same single-use transition.
+- Added a concurrent approval test: one of two competing decisions must win and the other must be rejected.
+- Added a Postgres-store test asserting the conditional update and bound parameters.
+- Added `typecheck: tsc --noEmit` to the OSIRIS package scripts and CI.
+- GitHub Actions runs for commits `e65b960` and `9d4f3e6` were observed queued during this pass. Completion was not yet confirmed; no test/typecheck pass is claimed.
+- Remaining: authenticated device ownership, route-level authorization, binding approval to immutable action payload/hash, execution-time revalidation, and verification of all API routes and tool adapters.
