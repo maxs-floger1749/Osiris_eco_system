@@ -122,3 +122,20 @@ A focused provenance-aware memory slice was implemented in the OSIRIS Brain, usi
 - CI: Brain test job added for changes under `core/brain/**`.
 
 **Current status:** implementation and tests are committed to the working branch; tests have not yet been executed. This is partial progress, not a production-ready memory security system. The implementation does not yet provide a complete authenticated review API, scanner-backed automatic trust assignment, cross-process concurrency guarantees, retention/deletion controls, or recovery tests. Model/tool-derived facts must remain untrusted until a validated ingestion path is implemented.
+
+
+## OSIRIS Brain approval follow-up — 2026-12-30
+
+Further review of the existing Brain found that `requires_approval()` is keyword-based and `BrainCore.think()` only writes an approval request; it does not gate a tool executor. The FastAPI service exposes read endpoints for memory and pending approvals but has no authenticated approval decision endpoint. Therefore the current system must not claim consequential-action enforcement.
+
+Changes made in the working branch:
+
+- New memory writes now default to `untrusted`, requiring explicit trust classification for default recall.
+- Approval records now include `action_scope`, `requester`, `expires_at`, `decided_by`, `decided_at`, and `decision_reason`.
+- Existing SQLite approval tables are migrated in place while preserving existing pending records.
+- Added a one-time pending-to-approved/rejected decision method. Expired requests are marked expired and cannot be approved.
+- Added tests for trust-by-default, decision single-use, expiry, invalid actor/decision, and legacy approval migration.
+
+**Not implemented:** authenticated identity and authorization; API endpoint for approval decisions; execution-time scope revalidation; binding approval to immutable action payload/hash; actual action executor enforcement; retention/recovery and concurrency integration tests.
+
+**Verification:** tests are committed but have not been run. GitHub returned no workflow run for the latest branch commit. Treat this work as unverified until CI or an equivalent controlled test run reports results.
