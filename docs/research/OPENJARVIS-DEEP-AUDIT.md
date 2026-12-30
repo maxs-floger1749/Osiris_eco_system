@@ -205,3 +205,12 @@ This is a targeted source audit, not a complete audit of every route, migration,
 - The original `stealthFetch` IP-spoofing behavior was not migrated. The compatibility wrapper uses honest OSIRIS identity headers. Camera proxying that replayed Referer to bypass provider hotlink controls is disabled; provider URLs are opened directly instead.
 - OI self-location was removed from the recon tool set. The OI MCP backend was not migrated: source audit found paid model execution without a per-call approval gate, public run-ID read access to event streams, and forwarded-host trust in public origin generation. The source service is enabled unless explicitly disabled. These are blockers until default-off behavior, per-run spend consent, capability-token read authorization, and fixed-origin validation are implemented.
 - No production build/deployment or unattended execution was performed. A package lockfile remains absent; CI currently installs with legacy peer dependency resolution.
+
+
+## Approval API request-body hardening — 2026-12-30
+
+- The approval route previously called `req.text()` before checking the actual body size, allowing an unbounded allocation when `Content-Length` was absent or misleading.
+- Replaced it with streamed byte counting and an 8 KiB cap; non-object JSON is rejected.
+- Added route tests for authentication rejection, malformed JSON, oversized streamed requests, invalid decisions, and valid decision dispatch.
+- The API uses a shared bearer token and fixed owner-client ID. This is a single-owner gate, not per-device authentication. Do not treat the device ID string as proof of device possession.
+- CI run `52709624094` passed OSIRIS Vitest/typecheck and Brain pytest before this route change. New route tests are pending run `52711028538`.
