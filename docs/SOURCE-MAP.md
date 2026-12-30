@@ -15,7 +15,7 @@ Original repositories remain authoritative until a reviewed migration is complet
 | Osirisa | https://github.com/maxs-floger1749/Osirisa | `platform/osirisa/` | Partial: training scripts, requirements, docs and launcher |
 | OSIRIS-CORE | https://github.com/maxs-floger1749/OSIRIS-CORE | External link only | Blocked by source-project safety boundary; no archives downloaded or unpacked |
 
-## Status vocabulary
+TitanOS is explicitly excluded from OSIRIS. Its previously imported files were removed from this destination after the owner's direction; the original `maxs-floger1749/TitanOS` repository remains untouched and is not an OSIRIS dependency.\n\n## Status vocabulary
 
 - **Pending** — not yet transferred.
 - **Partial** — selected tracked files copied; remaining source tree is not mirrored.
