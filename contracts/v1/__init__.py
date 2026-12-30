@@ -14,6 +14,7 @@ from .schema import (
     new_id,
     utc_now_iso,
 )
+from .sqlite_store import SqliteApprovalStore, SqliteTaskQueue
 from .task_queue import IdempotentTaskQueue
 
 __all__ = [
@@ -28,6 +29,8 @@ __all__ = [
     "MemoryRecord",
     "ModelCallSpec",
     "ProjectSpec",
+    "SqliteApprovalStore",
+    "SqliteTaskQueue",
     "TaskEnvelope",
     "TaskState",
     "ToolDescriptor",
