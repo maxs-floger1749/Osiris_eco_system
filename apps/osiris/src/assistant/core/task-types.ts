@@ -1,3 +1,5 @@
+import type { LlmUsage } from './llm-usage';
+
 export type TaskStatus =
   | 'queued'
   | 'planning'
@@ -55,6 +57,8 @@ export interface AssistantTask {
   prompt: string;
   status: TaskStatus;
   budget: ExecutionBudget;
+  llmUsage?: LlmUsage;
+  llmProvider?: string;
   grantedScopes: string[];
   steps: TaskStep[];
   pendingApproval?: ApprovalRequest;
