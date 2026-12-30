@@ -18,11 +18,10 @@ function normalizeUsage(
   const promptTokens = finiteTokenCount(prompt);
   const completionTokens = finiteTokenCount(completion);
   const reportedTotal = finiteTokenCount(total);
-  const totalTokens = reportedTotal ?? (
-    promptTokens !== undefined && completionTokens !== undefined
-      ? promptTokens + completionTokens
-      : undefined
-  );
+  const derivedTotal = promptTokens !== undefined && completionTokens !== undefined
+    ? promptTokens + completionTokens
+    : undefined;
+  const totalTokens = reportedTotal ?? finiteTokenCount(derivedTotal);
   if (promptTokens === undefined && completionTokens === undefined && totalTokens === undefined) {
     return undefined;
   }
