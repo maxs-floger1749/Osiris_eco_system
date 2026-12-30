@@ -93,4 +93,53 @@ describe('ToolRegistry', () => {
     expect(called).toBe(false);
     if (!result.ok) expect(result.errorCode).toBe('INSUFFICIENT_SCOPE');
   });
+  it('lets a tool consume one shared reservation per outbound request', async () => {
+    const registry = new ToolRegistry();
+    let used = 0;
+    let observedUsed = -1;
+    registry.register({
+      name: 'network.tool', domain: 'network', description: 'metered request test',
+      riskLevel: 'read', requiredScopes: [], timeoutMs: 100,
+      async execute(_input, ctx) {
+        expect(ctx.externalRequestBudget.tryConsume()).toBe(true);
+        expect(ctx.externalRequestBudget.tryConsume()).toBe(true);
+        observedUsed = ctx.externalRequestBudget.used;
+        return { ok: true, untrustedExternalData: false, data: null };
+      },
+    });
+    const result = await registry.executeWithTimeout('network.tool', {}, {
+      ...context(),
+      externalRequestBudget: {
+        tryConsume() { if (used >= 2) return false; used += 1; return true; },
+        get used() { return used; },
+        get remaining() { return 2 - used; },
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(observedUsed).toBe(2);
+  });
+
+  it('can reject an outbound request before it starts when the budget is exhausted', async () => {
+    const registry = new ToolRegistry();
+    let requestStarted = false;
+    registry.register({
+      name: 'network.tool', domain: 'network', description: 'exhausted budget test',
+      riskLevel: 'read', requiredScopes: [], timeoutMs: 100,
+      async execute(_input, ctx) {
+        if (!ctx.externalRequestBudget.tryConsume()) {
+          return { ok: false, untrustedExternalData: false, errorCode: 'EXTERNAL_REQUEST_BUDGET_EXCEEDED', errorMessage: 'Request budget exhausted' };
+        }
+        requestStarted = true;
+        return { ok: true, untrustedExternalData: false, data: null };
+      },
+    });
+    const result = await registry.executeWithTimeout('network.tool', {}, {
+      ...context(),
+      externalRequestBudget: { used: 2, remaining: 0, tryConsume: () => false },
+    });
+    expect(result.ok).toBe(false);
+    expect(requestStarted).toBe(false);
+    if (!result.ok) expect(result.errorCode).toBe('EXTERNAL_REQUEST_BUDGET_EXCEEDED');
+  });
+
 });
