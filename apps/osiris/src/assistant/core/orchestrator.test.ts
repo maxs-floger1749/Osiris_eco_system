@@ -65,6 +65,38 @@ describe('IntelligenceOrchestrator', () => {
     expect(task.budget.timeoutMs).toBe(30_000);
     expect(task.budget.maxTotalTokens).toBe(120_000);
   });
+  it('shares one in-flight run for concurrent calls on the same orchestrator', async () => {
+    const { store, sync } = createMemoryDeps();
+    let plannerCalls = 0;
+    let releasePlanner!: () => void;
+    const plannerGate = new Promise<void>((resolve) => { releasePlanner = resolve; });
+    const planner: TaskPlanner = {
+      async plan() {
+        plannerCalls += 1;
+        await plannerGate;
+        return [];
+      },
+    };
+    const runtime = new IntelligenceOrchestrator(store, new ToolRegistry(), planner, sync);
+    const task = await runtime.submitTask({
+      userId: 'u-singleflight',
+      originDeviceId: 'd-owner',
+      originPlatform: 'web',
+      inputMode: 'text',
+      prompt: 'Run once',
+      grantedScopes: [],
+    });
+
+    const first = runtime.runTask(task.taskId);
+    const second = runtime.runTask(task.taskId);
+    expect(second).toBe(first);
+    releasePlanner();
+    const [a, b] = await Promise.all([first, second]);
+    expect(plannerCalls).toBe(1);
+    expect(a.status).toBe('completed');
+    expect(b.status).toBe('completed');
+  });
+
   it('executes read-only tools automatically and pauses on write tools for approval', async () => {
     const { store, sync } = createMemoryDeps();
     const registry = new ToolRegistry();
