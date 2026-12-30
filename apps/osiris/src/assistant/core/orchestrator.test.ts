@@ -8,6 +8,7 @@ import {
 import { ToolRegistry } from './tool-registry';
 import { SelfImprovementEngine } from '../self/improvement-engine';
 import type { ApprovalRequest, AssistantTask } from './task-types';
+import type { ToolResult } from '../tools/tool-contract';
 
 function createMemoryDeps() {
   const tasks = new Map<string, AssistantTask>();
@@ -308,7 +309,7 @@ describe('IntelligenceOrchestrator', () => {
       requiredScopes: ['notes:write'],
       timeoutMs: 2_000,
       async execute() {
-        return await new Promise((resolve) => setTimeout(
+        return await new Promise<ToolResult<Record<string, unknown>>>((resolve) => setTimeout(
           () => resolve({ ok: true, untrustedExternalData: false, data: {} }),
           250,
         ));
