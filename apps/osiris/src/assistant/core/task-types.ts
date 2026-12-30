@@ -59,6 +59,7 @@ export interface AssistantTask {
   budget: ExecutionBudget;
   llmUsage?: LlmUsage;
   llmProvider?: string;
+  externalRequestsUsed?: number;
   grantedScopes: string[];
   steps: TaskStep[];
   pendingApproval?: ApprovalRequest;
