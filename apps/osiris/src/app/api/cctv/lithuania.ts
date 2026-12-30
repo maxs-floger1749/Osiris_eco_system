@@ -127,12 +127,6 @@ export function parseLithuania(
       name: roadName && roadNr ? `${name} (${roadNr} ${roadName})` : name,
       city: placeFrom(name, roadNr),
       country: 'Lithuania',
-      // Proxied: eismoinfo 403s any request carrying a foreign Referer, which
-      // every browser <img> sends. The proxy re-issues it with an on-site
-      // Referer. Built from the id rather than echoed from upstream, since the
-      // URL reaches the client and the `?id=` must survive intact
-      // (normalizeFeedUrl would strip it, breaking every frame).
-      feed_url: `/api/cctv/proxy?url=${encodeURIComponent(`${IMAGE_BASE}?id=${id}`)}`,
       stream_type: 'jpg',
       external_url: `${VIEW_BASE}/${encodeURIComponent(id)}`,
       source: 'Via Lietuva',
