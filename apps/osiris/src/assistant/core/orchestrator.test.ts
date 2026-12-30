@@ -97,6 +97,78 @@ describe('IntelligenceOrchestrator', () => {
     expect(b.status).toBe('completed');
   });
 
+  it('does not create duplicate approvals when an approval-waiting task is invoked again', async () => {
+    const { store, sync, events } = createMemoryDeps();
+    const registry = new ToolRegistry();
+    registry.register({
+      name: 'notes.write',
+      domain: 'documents',
+      description: 'Write note',
+      riskLevel: 'write',
+      requiredScopes: ['notes:write'],
+      timeoutMs: 2000,
+      async execute() { return { ok: true, untrustedExternalData: false, data: {} }; },
+    });
+    const planner: TaskPlanner = {
+      async plan() {
+        return [{ title: 'Save note', toolName: 'notes.write', input: {} }];
+      },
+    };
+    const runtime = new IntelligenceOrchestrator(store, registry, planner, sync);
+    const task = await runtime.submitTask({
+      userId: 'u-awaiting', originDeviceId: 'd-owner', originPlatform: 'web',
+      inputMode: 'text', prompt: 'Save note', grantedScopes: ['notes:write'],
+    });
+
+    const paused = await runtime.runTask(task.taskId);
+    const approvalId = paused.pendingApproval?.approvalId;
+    const repeated = await runtime.runTask(task.taskId);
+
+    expect(repeated.status).toBe('awaiting_approval');
+    expect(repeated.pendingApproval?.approvalId).toBe(approvalId);
+    expect(events.filter((event) => (event as { type?: string }).type === 'approval.required')).toHaveLength(1);
+  });
+
+  it('does not automatically replay a failed task', async () => {
+    const { store, sync } = createMemoryDeps();
+    const registry = new ToolRegistry();
+    let executions = 0;
+    registry.register({
+      name: 'notes.write',
+      domain: 'documents',
+      description: 'Write note',
+      riskLevel: 'read',
+      requiredScopes: [],
+      timeoutMs: 2000,
+      async execute() {
+        executions += 1;
+        return { ok: true, untrustedExternalData: false, data: {} };
+      },
+    });
+    const task: AssistantTask = {
+      taskId: 'failed-task', userId: 'u-failed', originDeviceId: 'd-owner',
+      originPlatform: 'web', inputMode: 'text', prompt: 'Possibly already applied',
+      status: 'failed',
+      budget: { maxSteps: 2, maxToolCallsPerStep: 1, maxTotalTokens: 1000, timeoutMs: 10000, maxExternalRequests: 2 },
+      grantedScopes: [],
+      steps: [{
+        stepId: 'failed-step', order: 1, title: 'Possibly applied',
+        toolName: 'notes.write', actionInput: {}, status: 'failed',
+        error: 'Previous execution failed after an uncertain external result',
+      }],
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), version: 2,
+    };
+    await store.save(task);
+    const runtime = new IntelligenceOrchestrator(
+      store, registry, { async plan() { return []; } }, sync,
+    );
+
+    const result = await runtime.runTask(task.taskId);
+    expect(result.status).toBe('failed');
+    expect(executions).toBe(0);
+    expect(result.steps[0].status).toBe('failed');
+  });
+
   it('executes read-only tools automatically and pauses on write tools for approval', async () => {
     const { store, sync } = createMemoryDeps();
     const registry = new ToolRegistry();
