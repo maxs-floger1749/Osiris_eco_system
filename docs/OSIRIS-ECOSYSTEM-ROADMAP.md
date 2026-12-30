@@ -459,3 +459,13 @@ The GitHub search is a rolling discovery process, not a literal exhaustive scan 
 - **Correction committed:** replaced the ambiguous `npm ci || npm install` step with `npm install --legacy-peer-deps --no-audit --no-fund` to avoid the current peer-dependency resolution failure. This is a pragmatic temporary install path, not a reproducible lockfile solution.
 - **Evidence:** CI run `52703063561`; corrective commit `447cf72`.
 - **Remaining:** generate and commit a reviewed lockfile in a controlled environment; confirm the new CI install, Vitest, and TypeScript typecheck results. Do not treat the OSIRIS job as passing yet.
+
+
+### 2026-12-30 — Vitest runtime dependencies and Node engine alignment
+
+- **CI evidence:** run `52703235421` installed dependencies successfully after the previous workflow change, then failed at Vitest startup with `ERR_MODULE_NOT_FOUND: Cannot find package 'vite'`. The TypeScript check was skipped because tests run first.
+- **Root cause:** `vitest@5.1.2` requires Vite as a peer dependency (`^6.4.0 || ^7.0.0 || ^8.0.0`) and requires Node `^22.12.0 || ^24.0.0 || >=26`. The app's package manifest omitted Vite; CI was pinned to Node 20 despite several dependencies declaring Node 22/24 minimums.
+- **Changes:** added Vite `^8.0.0` to OSIRIS devDependencies and moved the CI Node runtime to 24.
+- **Evidence commits:** `62ddf68` (Vite dependency), `7f0a6f0` (Node 24 workflow).
+- **Verification:** the run triggered by the Vite dependency commit began before the Node 24 workflow update was present. A run evaluating both changes together is still required; no OSIRIS tests/typecheck pass is claimed.
+- **Next:** verify dependency install under Node 24, then resolve the first actual Vitest/typecheck errors. A committed npm lockfile remains necessary for reproducible CI.
