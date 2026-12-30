@@ -163,6 +163,12 @@ export class IntelligenceOrchestrator {
     }
     if (resolved === 'expired') {
       approval.status = 'expired';
+      approval.decidedByDeviceId = deviceId;
+      approval.decidedAt = decidedAt;
+      task.pendingApproval = approval;
+      task.status = 'failed';
+      task.resultSummary = 'Approval expired; the protected action was not executed.';
+      await this.persistAndNotify(task);
       throw new Error('Approval has expired; request a fresh approval before continuing.');
     }
     approval.status = resolved;
