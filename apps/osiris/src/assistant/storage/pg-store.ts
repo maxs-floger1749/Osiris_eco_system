@@ -168,7 +168,7 @@ export class PostgresTaskStore implements TaskStore {
     const result = await this.db.query<{ status: 'approved' | 'rejected' | 'expired' }>(
       `UPDATE approval_requests
        SET status = CASE
-             WHEN expires_at <= $4::timestamptz THEN 'expired'
+             WHEN expires_at IS NULL OR expires_at <= $4::timestamptz THEN 'expired'
              ELSE $2
            END,
            decided_by_device_id = $3,
