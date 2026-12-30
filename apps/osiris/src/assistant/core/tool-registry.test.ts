@@ -9,6 +9,11 @@ function context(signal = new AbortController().signal): ToolContext {
     deviceId: 'device-1',
     abortSignal: signal,
     grantedScopes: ['notes:write'],
+    externalRequestBudget: {
+      used: 0,
+      remaining: 5,
+      tryConsume: () => true,
+    },
   };
 }
 
