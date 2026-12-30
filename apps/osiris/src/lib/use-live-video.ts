@@ -26,5 +26,5 @@ export function useLiveVideoId(url: string | null | undefined): string | null | 
   }, [page]);
 
   if (!page) return null;
-  return answer?.page === page ? answer.videoId : undefined;
+  return answer && answer.page === page ? answer.videoId : undefined;
 }
