@@ -223,3 +223,101 @@ For each workstream, report:
 - [Migration Status](MIGRATION-STATUS.md)
 - [Source Map](SOURCE-MAP.md)
 - [Migration Plan](MIGRATION-PLAN.md)
+
+
+### 2026-12-30 — Maximum ecosystem scope and all-workstream priority confirmed
+
+The owner confirmed the target level as **maximum**, the priority as **all workstreams**, and the operating model as **collaborative autonomy**. This confirms the existing ecosystem scope; it does not mark any capability complete.
+
+Implementation must proceed in dependency-aware phases rather than attempting all subsystems at once. All workstreams remain in scope and should be developed through shared contracts.
+
+## 9. Repository audit snapshot and implementation sequence
+
+### 9.1 Evidence-based repository snapshot (2026-12-30)
+
+Inspected on the `main` branch:
+- The repository contains `apps/osiris/`, `apps/autoearn/`, `apps/all-source/`, `platform/`, `core/brain/`, `infrastructure/`, and the governance documents.
+- `apps/osiris/` is a Next.js 16 / TypeScript application whose README describes an OSINT intelligence dashboard and whose package manifest defines build, lint, and Vitest scripts. This is a substantial application base, but it is not by itself the complete OSIRIS collaborative ecosystem.
+- `core/brain/` contains Python modules for configuration, orchestration, a provider cascade router, SQLite memory, a keyword-based approval-request guard, and a FastAPI server. This is a meaningful prototype foundation, not yet proof of a production-ready shared brain, task scheduler, provider-neutral capability router, secure approval workflow, or cross-device memory service.
+- `apps/osiris/src/assistant/` and `src/lib/assistant-runtime.ts` indicate a separate assistant implementation. It must be audited and reconciled with `core/brain/` before either is expanded as the canonical brain.
+- `apps/osiris/intel/` contains a separate service and test file. Its role and integration contract need verification.
+- `infrastructure/docker-compose.yml` describes Postgres, OSIRIS, Intel, Autoearn, and All-source services. The repository-level CI workflow currently defines conditional tests for OSIRIS, Autoearn, autonomous-developer, and All-source; it does not establish full ecosystem build, integration, security, or deployment validation.
+- The Compose file references `infrastructure/.env` and All-source backend/frontend build contexts. The expected environment template and those exact build paths were not confirmed in the inspected directory listings. Validate these paths before treating the Compose stack as runnable.
+- The inspected root has no top-level `shared/` or `tests/` directory, despite their mention in the README. Do not assume those paths exist.
+- No feature is marked complete by this snapshot. No build, test, deployment, or runtime command was executed as part of this read-only audit.
+
+### 9.2 Dependency-aware delivery phases
+
+#### Phase 0 — Baseline audit and reproducible builds
+- [ ] NOT STARTED — Inventory allowed files and modules without accessing prohibited paths.
+- [ ] NOT STARTED — Audit `core/brain/`, `apps/osiris/src/assistant/`, `assistant-runtime.ts`, model integrations, memory stores, and approval code.
+- [ ] NOT STARTED — Reconcile Compose build contexts, environment templates, service ports, and health checks.
+- [ ] NOT STARTED — Run and record per-module lint, unit tests, type checks, and builds in a safe environment.
+- [ ] NOT STARTED — Establish module ownership, dependency map, source provenance, and baseline CI coverage.
+- [ ] NOT STARTED — Produce a gap report with verified, partial, missing, and blocked capabilities.
+
+#### Phase 1 — Secure OSIRIS foundation
+- [ ] NOT STARTED — Define versioned contracts for identity/session, projects, tasks, events, memory, model calls, tools, and approvals.
+- [ ] NOT STARTED — Select the canonical Brain and memory implementation after the Phase 0 comparison.
+- [ ] NOT STARTED — Implement authenticated API boundaries, authorization, audit events, secret handling, and least-privilege service identities.
+- [ ] NOT STARTED — Implement durable task state, idempotency, retries, cancellation, and recovery.
+- [ ] NOT STARTED — Implement explicit approval records with action scope, requester, expiry, decision, and execution-time revalidation; keyword detection alone is insufficient.
+- [ ] NOT STARTED — Add sandboxed execution boundaries and untrusted-input handling.
+
+#### Phase 2 — Model and tool independence
+- [ ] NOT STARTED — Define provider-neutral adapters and capability descriptors.
+- [ ] NOT STARTED — Implement health-aware task routing, timeout budgets, fallback, quotas, privacy and cost policies.
+- [ ] NOT STARTED — Add local and permitted remote provider adapters, beginning with a small testable set.
+- [ ] NOT STARTED — Add tool registry and permission scopes distinct from model providers.
+- [ ] NOT STARTED — Benchmark and verify providers; test graceful operation when every remote model is unavailable.
+
+#### Phase 3 — Collaborative project operations
+- [ ] NOT STARTED — Implement project intake, living specification, milestones, dependency graph, acceptance criteria, and decision log.
+- [ ] NOT STARTED — Add multi-agent task delegation, result reconciliation, conflict avoidance, and evidence-based progress reporting.
+- [ ] NOT STARTED — Add resumable bounded background jobs with pause, stop, and recovery controls.
+- [ ] NOT STARTED — Connect voice and text to the same project/session state.
+
+#### Phase 4 — Cross-device and voice
+- [ ] NOT STARTED — Implement secure desktop/Android session and project synchronization.
+- [ ] NOT STARTED — Add offline queueing, conflict resolution, device revocation, and encrypted transport/storage.
+- [ ] NOT STARTED — Implement speech recognition, licensed TTS, interruption, turn-taking, and text fallback.
+- [ ] NOT STARTED — Verify that voice or mobile-client failure does not interrupt core task processing.
+
+#### Phase 5 — Research, science, and simulation
+- [ ] NOT STARTED — Implement source-grounded research with provenance and confidence.
+- [ ] NOT STARTED — Add reproducible numerical computation and dimensional validation.
+- [ ] NOT STARTED — Introduce simulation adapters behind a common run/result contract.
+- [ ] NOT STARTED — Start with software/project scenarios, then add physics, robotics, materials, and economic domains.
+- [ ] NOT STARTED — Validate model assumptions and clearly label simulation limits.
+
+#### Phase 6 — Domain applications
+- [ ] NOT STARTED — Integrate Fitness Intelligence as an opt-in private module.
+- [ ] NOT STARTED — Integrate Autoearn opportunity evaluation and bounded internal workspaces.
+- [ ] NOT STARTED — Add human review and approval before any marketplace bid, client commitment, submission, payment, or purchase.
+- [ ] NOT STARTED — Add domain-specific observability, data retention, and export/deletion controls.
+
+#### Phase 7 — Robotics and physical systems
+- [ ] NOT STARTED — Design and simulate the first low-cost robotic arm and safety envelope.
+- [ ] NOT STARTED — Implement authenticated command protocol, telemetry, safe-loss-of-link behavior, and emergency stop.
+- [ ] NOT STARTED — Validate digital-twin assumptions and bench-test procedures before supervised physical trials.
+- [ ] NOT STARTED — Expand to mobile base and coordinated robots only after earlier safety acceptance criteria pass.
+
+#### Phase 8 — Monitored operations and continuous improvement
+- [ ] NOT STARTED — Add monitoring, backups, restore drills, incident handling, cost budgets, and operator controls.
+- [ ] NOT STARTED — Run end-to-end failure-injection and permission-boundary tests.
+- [ ] NOT STARTED — Enable unattended execution only for explicitly approved bounded task classes after sandbox, monitoring, stop, and recovery evidence is accepted.
+- [ ] NOT STARTED — Establish recurring model/tool discovery and evaluation with human-approved activation.
+
+### 9.3 Initial priority recommendation
+
+The first implementation milestone should be **Phase 0 plus the design work for Phase 1**. Do not start by building voice, robotics, or autonomous earning in isolation: they all depend on secure identity, task state, project memory, tool contracts, and approvals.
+
+The first demonstrable vertical slice should be:
+1. A user creates a project by text.
+2. OSIRIS stores its specification, decisions, tasks, and evidence.
+3. The Brain routes a bounded task to an available model/tool.
+4. A sandboxed worker produces an artifact and test report.
+5. OSIRIS resumes the project and reports progress.
+6. A consequential action is blocked pending explicit approval.
+
+Acceptance of this slice proves the collaborative operating loop; it does not imply completion of the wider ecosystem.
