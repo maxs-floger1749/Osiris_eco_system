@@ -152,7 +152,7 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 - [ ] NOT STARTED — Maintain source-to-destination file map and source commit provenance.
 - [ ] NOT STARTED — Inventory all allowed source files, dependencies, licenses, workflows, and branches.
 - [ ] NOT STARTED — Integrate OSIRIS application and its remaining approved source modules.
-- [ ] NOT STARTED — Integrate Autoearn, All_source, OSIRIS-Ultimate, OSIRIS-BRIDGE, autonomous developer, Osirisa, RSLN, and TitanOS according to documented boundaries.
+- [ ] NOT STARTED — Integrate and reconcile OSIRIS, Autoearn, All_source, OSIRIS-Ultimate, OSIRIS-BRIDGE, autonomous developer, Osirisa, and RSLN according to documented boundaries; TitanOS is explicitly excluded and must not be reintroduced.
 - [ ] NOT STARTED — Keep OSIRIS-CORE as an external source while the existing no-download/no-unpack restriction applies; document integration contracts and dependency status.
 - [ ] NOT STARTED — Reconcile duplicate Brain/Memory implementations without discarding unique capabilities.
 - [ ] NOT STARTED — Add per-module build/test instructions and CI jobs.
@@ -321,3 +321,67 @@ The first demonstrable vertical slice should be:
 6. A consequential action is blocked pending explicit approval.
 
 Acceptance of this slice proves the collaborative operating loop; it does not imply completion of the wider ecosystem.
+
+
+### 2026-12-30 — Titan excluded; reuse-first strategy confirmed
+
+The owner explicitly excluded TitanOS / Titan from OSIRIS. It is not a platform, runtime, dependency, module, or future integration target. Previously imported Titan files were removed from this destination. The original `maxs-floger1749/TitanOS` source repository remains untouched. Do not restore Titan content to OSIRIS.
+
+The owner also directed that OSIRIS should not be built entirely from scratch where suitable existing open-source components can be adapted. This is a reuse-first strategy, subject to license compatibility, attribution, security review, maintenance health, and integration tests. Superficial renaming to conceal copied code or evade license obligations is prohibited.
+
+The OSIRIS ecosystem is broader than any task-execution agent. An autonomous developer is one replaceable capability; the platform itself includes its own product experience, Brain, memory, model/tool routing, project operations, research, simulations, voice, cross-device sync, domain modules, and governance.
+
+### 2026-12-30 — First-pass inventory of owner repositories
+
+A read-only first-pass inventory was performed against accessible repositories. It is not yet a full source-code audit; directory listings and selected README/package files were inspected. No tests or builds were run. Existing source restrictions remain mandatory.
+
+- `OSIRIS`: Next.js/TypeScript intelligence dashboard with MapLibre, data integrations, assistant-related dependencies and Android/Capacitor configuration. Its README positions it primarily as an OSINT intelligence product, not the complete personal AI ecosystem.
+- `Autoearn`: local Python application for public remote-job scanning (hh.ru), SQLite opportunity tracking, CRM, proposal drafts and actual payment records. Its README explicitly states that it does not guarantee income and leaves external applications and commitments under human control.
+- `OSIRIS-Ultimate`: Android/Gradle source area; README was not present at the inspected root.
+- `OSIRIS-AUTONOMOUS-DEVELOPER`: roadmap-driven engineering service with policy core, approval ledger, audit verification and bounded staging concepts. Its README states that sandboxed test execution, GitHub PR publishing and supervised scheduling are not yet complete; unattended execution must remain disabled.
+- `OSIRIS-BRIDGE`: private relay protocol documentation; private inbox/outbox contents remain excluded.
+- `All_source`: React/TypeScript + FastAPI/PostgreSQL data-source and evidence-management application; README warns that authentication/authorization and production hardening remain incomplete.
+- `RSLN`: desktop assistant source includes GUI, command strategies, facade and plugin manager; a deeper code and dependency audit remains.
+- `Osirisa`: limited root-level training/launcher structure; deeper review remains pending.
+- `OSIRIS-CORE`: remains restricted external source. Do not download, concatenate, extract, or unpack its archive parts. Do not attempt to bypass this restriction by inspecting archive contents.
+- TitanOS: excluded from OSIRIS; original source repository is preserved and untouched.
+
+Do not access, enumerate, copy, stage, upload, or modify prohibited `.osiris_data/` paths. This inventory deliberately does not assess any such data.
+
+### 2026-12-30 — Initial external open-source candidate register
+
+These are discovery leads, not approved dependencies. The descriptions below are based on public repository pages and need source-level, license, security, and maintenance review before any adoption.
+
+| Candidate | Potential OSIRIS capability to study | Initial disposition |
+|---|---|---|
+| https://github.com/open-jarvis/OpenJarvis | Personal AI runtime, local/on-device inference, agent modes, research, persistent operations, benchmarking and skills | High-priority architecture/code candidate; repository reports Apache-2.0, verify exact license and current revision before reuse |
+| https://github.com/wolfbomb/PersonalJarvis | Desktop control plane, multi-agent workspace, voice, memory, plugins/MCP, approval/risk levels | High-priority product/UX and orchestration study; verify license and implementation maturity |
+| https://github.com/SenClaw/senclaw | Local-first daemon, SQLite memory, scheduling, multi-agent DAG orchestration, channels and human approvals | High-priority architecture candidate; verify license, platform support and security posture |
+| https://github.com/atuldhull/jarvis | Local-first voice stack using speech recognition, TTS, local models and browser automation | Voice/offline architecture study; verify license and code quality |
+| https://github.com/samukbg/Jarvis-Live | Real-time voice interface and delegation to coding agents / local models | Voice and agent-handoff study; verify license, resource requirements and dependencies |
+| https://github.com/Kishorrevp/Mark-LII | Voice-first desktop assistant, memory, computer control and plugins | Secondary feature study; inspect actual implementation and license |
+| https://github.com/jaggercao0-lab/agentbounty | Agent task discovery, bidding, execution and verifiable outcomes | Economy/work-market concept study only; public README says real-money escrow/payouts are not enabled |
+| https://github.com/appmeee/ClawFreelance | Agent-centric freelance workflow and reputation concepts | Low-confidence lead; README states bounties are not currently offered |
+
+The GitHub search is a rolling discovery process, not a literal exhaustive scan of every repository on GitHub. Search by capability and implementation signals, then shortlist repositories by maintenance, activity, releases, issues, license, tests, security posture, dependencies, and reproducibility. Popularity/stars alone are not quality evidence.
+
+### 2026-12-30 — Reuse-first research and integration workstream
+
+- [ ] NOT STARTED — Create a structured candidate register covering all OSIRIS capabilities and adjacent domains.
+- [ ] NOT STARTED — Search GitHub by capability, not only by the name "Jarvis": personal assistant, agent runtime, memory, voice, model gateway, browser/computer use, project orchestration, simulation, robotics, fitness, research and earning automation.
+- [ ] NOT STARTED — For every candidate, record upstream URL, exact commit/release, license and obligations, last activity, maintainers, tests, security advisories, dependencies, hardware needs, deployment model and known limitations.
+- [ ] NOT STARTED — Inspect selected repositories' source code and tests; distinguish implemented features from README promises and demo-only features.
+- [ ] NOT STARTED — Map candidate capabilities to existing OSIRIS/Autoearn/RSLN/All_source code and identify duplicate or conflicting implementations.
+- [ ] NOT STARTED — Classify each component: adopt as dependency, vendor with license compliance, adapt behind an OSIRIS interface, use as reference only, or reject.
+- [ ] NOT STARTED — Build a compatibility and integration matrix; avoid merging entire repositories when a focused component or adapter is safer.
+- [ ] NOT STARTED — Produce a proposed component stack and migration plan before implementation begins.
+- [ ] NOT STARTED — Keep TitanOS excluded from all discovery, architecture, dependency and integration plans.
+
+### 2026-12-30 — Updated immediate execution order
+
+1. [ ] NOT STARTED — Complete a source-code-level audit of the owner's allowed OSIRIS, Autoearn, RSLN, OSIRIS-Ultimate, OSIRIS-AUTONOMOUS-DEVELOPER, OSIRIS-BRIDGE, All_source and Osirisa repositories, respecting all source restrictions.
+2. [ ] NOT STARTED — Expand the open-source candidate register and perform due diligence on the strongest candidates.
+3. [ ] NOT STARTED — Produce a feature-by-feature reuse matrix: existing owner code vs external candidate vs gap vs recommended approach.
+4. [ ] NOT STARTED — Decide canonical architecture and integration boundaries, explicitly excluding Titan.
+5. [ ] NOT STARTED — Implement the smallest end-to-end collaborative OSIRIS slice using selected existing components rather than unnecessary rewrites.
+6. [ ] NOT STARTED — Expand the remaining ecosystem workstreams using the same evidence and reuse process.
