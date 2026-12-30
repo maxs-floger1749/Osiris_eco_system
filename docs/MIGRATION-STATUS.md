@@ -21,7 +21,7 @@ The destination repository contains a partial selection of files from several so
 | Osirisa | `platform/osirisa/` | Selected files imported; empty training data excluded |
 | OSIRIS-CORE | External reference only | Not imported; archive download/unpack prohibited by existing source restriction |
 
-## Explicit exclusions and safety boundaries
+TitanOS is explicitly excluded from OSIRIS. Its previously imported destination files were removed; the original source repository was not modified.\n\n## Explicit exclusions and safety boundaries
 
 - `.osiris_data/` and all descendants: never read, enumerate, copy, stage, upload, or modify.
 - OSIRIS-CORE archives: do not download or unpack. Keep as an external reference and document integration contracts only.
