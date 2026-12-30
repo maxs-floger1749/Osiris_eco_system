@@ -103,12 +103,19 @@ describe('PostgresTaskStore', () => {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       version: 1,
+      llmUsage: { promptTokens: 12, completionTokens: 8, totalTokens: 20 },
+      llmProvider: 'gemini',
     });
     expect(calls).toHaveLength(1);
     expect(calls[0].sql).toContain('INSERT INTO assistant_tasks');
     expect(calls[0].sql).toContain('WHERE assistant_tasks.version < EXCLUDED.version');
     expect(calls[0].sql).toContain('SELECT task_id FROM saved_task');
     expect(calls[0].sql).toContain('jsonb_to_recordset');
+    expect(JSON.parse(String(calls[0].params?.[8]))).toMatchObject({
+      maxTotalTokens: 10000,
+      _osirisLlmUsage: { promptTokens: 12, completionTokens: 8, totalTokens: 20 },
+      _osirisLlmProvider: 'gemini',
+    });
     expect(JSON.parse(String(calls[0].params?.[15]))).toEqual([{
       step_id: 's-1', step_order: 1, title: 'step', tool_name: 'memory.search',
       status: 'pending', started_at: null, finished_at: null, error: null, action_input: { text: 'safe' },
