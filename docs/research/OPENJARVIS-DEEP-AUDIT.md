@@ -194,3 +194,14 @@ This is a targeted source audit, not a complete audit of every route, migration,
 - **CI evidence:** the last completed TypeScript run (before this restoration batch) failed with many unresolved imports and strict typing errors; Vitest also failed. The earlier Brain pytest job passed. The new source modules and tests have not yet been confirmed by a completed CI run.
 - **CI changes:** Node 24, Vite peer dependency, pretest MapLibre worker preparation, and branch-scoped cancellation of superseded runs are configured. A lockfile is still absent; dependency installation remains non-reproducible.
 - **Remaining:** finish the 501-file audit selectively; verify current Vitest/typecheck results; audit restored provider adapters for redirects, host validation and source terms; resolve remaining UI/type errors; add route-level ownership and action-payload binding to approvals; do not enable unattended execution or production deployment.
+
+
+## OSIRIS integration verification and OI security gate — 2026-12-30
+
+- GitHub Actions run `52709279615` passed Brain pytest, OSIRIS Vitest, and TypeScript typecheck. Autonomous-developer and Autoearn jobs were skipped by path filters.
+- Destination inventory at commit `2cf449e`: 667 tracked files overall; 404 in `apps/osiris/`, 359 under `apps/osiris/src/`. The OSIRIS source tree has 811 `src/` files; 456 remain untransferred.
+- Approval storage now uses a pending-only atomic transition. Null, malformed, and elapsed expiry values are rejected as expired; PostgreSQL and in-memory stores align. Concurrent-decision and invalid-expiry tests were added.
+- Assistant task API reads bounded request streams, filters by configured owner user ID, caps returned tasks, and catches background task errors. RSS feed bodies are bounded while streaming.
+- The original `stealthFetch` IP-spoofing behavior was not migrated. The compatibility wrapper uses honest OSIRIS identity headers. Camera proxying that replayed Referer to bypass provider hotlink controls is disabled; provider URLs are opened directly instead.
+- OI self-location was removed from the recon tool set. The OI MCP backend was not migrated: source audit found paid model execution without a per-call approval gate, public run-ID read access to event streams, and forwarded-host trust in public origin generation. The source service is enabled unless explicitly disabled. These are blockers until default-off behavior, per-run spend consent, capability-token read authorization, and fixed-origin validation are implemented.
+- No production build/deployment or unattended execution was performed. A package lockfile remains absent; CI currently installs with legacy peer dependency resolution.
