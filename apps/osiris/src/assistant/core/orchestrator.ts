@@ -250,7 +250,11 @@ export class IntelligenceOrchestrator {
   private startTaskDeadline(task: AssistantTask, controller: AbortController): ReturnType<typeof setTimeout> {
     const createdAt = Date.parse(task.createdAt);
     const elapsedMs = Number.isFinite(createdAt) ? Math.max(0, Date.now() - createdAt) : 0;
-    const remainingMs = Math.max(0, task.budget.timeoutMs - elapsedMs);
+    const remainingMs = task.budget.timeoutMs - elapsedMs;
+    if (remainingMs <= 0) {
+      controller.abort();
+      return setTimeout(() => undefined, 0);
+    }
     return setTimeout(() => controller.abort(), remainingMs);
   }
 
