@@ -39,7 +39,7 @@ async function readBoundedBody(req: Request): Promise<string | null> {
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder().decode(bytes);
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 
 export async function GET(req: Request) {
@@ -80,12 +80,16 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
   }
 
-  let body: Record<string, unknown>;
+  let parsed: unknown;
   try {
-    body = JSON.parse(raw) as Record<string, unknown>;
+    parsed = JSON.parse(raw) as unknown;
   } catch {
     return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
+  }
+  const body = parsed as Record<string, unknown>;
 
   const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
   const platform = body.platform === 'android' || body.platform === 'desktop' ? body.platform : 'web';
