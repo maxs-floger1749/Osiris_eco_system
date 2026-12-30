@@ -173,3 +173,11 @@ This is a targeted source audit, not a complete audit of every route, migration,
 - Added `typecheck: tsc --noEmit` to the OSIRIS package scripts and CI.
 - GitHub Actions runs for commits `e65b960` and `9d4f3e6` were observed queued during this pass. Completion was not yet confirmed; no test/typecheck pass is claimed.
 - Remaining: authenticated device ownership, route-level authorization, binding approval to immutable action payload/hash, execution-time revalidation, and verification of all API routes and tool adapters.
+
+
+## CI evidence — 2026-12-30
+
+- GitHub Actions run `52703063561`: Brain pytest job passed. The job executed `python -m pytest core/brain/tests -q`.
+- In the same run, the OSIRIS job failed during dependency installation before tests. The repository has no `package-lock.json`, so `npm ci` could not run; fallback `npm install` failed with npm Arborist error `Cannot read properties of null (reading 'edgesOut')`.
+- Workflow correction committed as `447cf72`: use `npm install --legacy-peer-deps --no-audit --no-fund`. This remains non-reproducible until a lockfile is generated and committed.
+- OSIRIS Vitest and `tsc --noEmit` have not yet been observed to run successfully. No TypeScript test/build pass is claimed.
