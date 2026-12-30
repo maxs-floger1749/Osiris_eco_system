@@ -129,6 +129,34 @@ describe('IntelligenceOrchestrator', () => {
     expect(events.filter((event) => (event as { type?: string }).type === 'approval.required')).toHaveLength(1);
   });
 
+  it('does not overwrite a newer task after a stale-version persistence conflict', async () => {
+    const { store, sync } = createMemoryDeps();
+    const guardedStore: TaskStore = {
+      ...store,
+      async save(task) {
+        if (task.status === 'planning') {
+          throw new Error('Task task-cas was not saved: stale task version');
+        }
+        await store.save(task);
+      },
+    };
+    const runtime = new IntelligenceOrchestrator(
+      guardedStore,
+      new ToolRegistry(),
+      { async plan() { return []; } },
+      sync,
+    );
+    const task = await runtime.submitTask({
+      userId: 'u-cas', originDeviceId: 'd-owner', originPlatform: 'web',
+      inputMode: 'text', prompt: 'Concurrent task', grantedScopes: [],
+    });
+
+    await expect(runtime.runTask(task.taskId)).rejects.toThrow(/stale task version/);
+    const persisted = await store.get(task.taskId);
+    expect(persisted?.status).toBe('queued');
+    expect(persisted?.version).toBe(1);
+  });
+
   it('does not automatically replay a failed task', async () => {
     const { store, sync } = createMemoryDeps();
     const registry = new ToolRegistry();
