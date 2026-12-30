@@ -78,6 +78,30 @@ describe('IntelligenceOrchestrator', () => {
     expect(executions).toBe(0);
   });
 
+  it('persists normalized planner usage on the task before tool execution', async () => {
+    const { store, sync } = createMemoryDeps();
+    const registry = new ToolRegistry();
+    registry.register({
+      name: 'memory.search', domain: 'memory', description: 'Search',
+      riskLevel: 'read', requiredScopes: [], timeoutMs: 1000,
+      async execute() { return { ok: true, untrustedExternalData: false, data: {} }; },
+    });
+    const runtime = new IntelligenceOrchestrator(store, registry, {
+      async plan() {
+        return { actions: [{ title: 'Search', toolName: 'memory.search', input: {} }], usage: { promptTokens: 20, completionTokens: 10, totalTokens: 30 }, provider: 'gemini' };
+      },
+    }, sync);
+    const task = await runtime.submitTask({
+      userId: 'u-usage-record', originDeviceId: 'd-owner', originPlatform: 'web',
+      inputMode: 'text', prompt: 'Search', grantedScopes: [],
+    });
+    const result = await runtime.runTask(task.taskId);
+    expect(result.status).toBe('completed');
+    expect(result.llmUsage).toEqual({ promptTokens: 20, completionTokens: 10, totalTokens: 30 });
+    expect(result.llmProvider).toBe('gemini');
+    expect((await store.get(task.taskId))?.llmUsage?.totalTokens).toBe(30);
+  });
+
   it('accepts a valid bounded execution budget override', async () => {
     const { store, sync } = createMemoryDeps();
     const runtime = new IntelligenceOrchestrator(store, new ToolRegistry(), { async plan() { return []; } }, sync);
