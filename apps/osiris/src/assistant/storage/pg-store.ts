@@ -38,12 +38,12 @@ export class PostgresTaskStore implements TaskStore {
            granted_scopes = EXCLUDED.granted_scopes
          WHERE assistant_tasks.version < EXCLUDED.version
          RETURNING task_id
-       )
-       INSERT INTO task_steps (step_id, task_id, step_order, title, tool_name, status, started_at, finished_at, error, action_input)
-       SELECT step.step_id, saved_task.task_id, step.step_order, step.title, step.tool_name, step.status,
-              step.started_at, step.finished_at, step.error, step.action_input
-       FROM saved_task
-       CROSS JOIN jsonb_to_recordset($16::jsonb) AS step(
+       ), saved_steps AS (
+         INSERT INTO task_steps (step_id, task_id, step_order, title, tool_name, status, started_at, finished_at, error, action_input)
+         SELECT step.step_id, saved_task.task_id, step.step_order, step.title, step.tool_name, step.status,
+                step.started_at, step.finished_at, step.error, step.action_input
+         FROM saved_task
+         CROSS JOIN jsonb_to_recordset($16::jsonb) AS step(
          step_id text, step_order integer, title text, tool_name text, status text,
          started_at timestamptz, finished_at timestamptz, error text, action_input jsonb
        )
@@ -53,7 +53,9 @@ export class PostgresTaskStore implements TaskStore {
          finished_at = EXCLUDED.finished_at,
          error = EXCLUDED.error,
          action_input = EXCLUDED.action_input
-       RETURNING task_id`,
+         RETURNING task_id
+       )
+       SELECT task_id FROM saved_task`,
       [
         task.taskId,
         task.projectId ?? null,
@@ -73,7 +75,7 @@ export class PostgresTaskStore implements TaskStore {
         JSON.stringify(steps),
       ],
     );
-    if (steps.length > 0 && !result.rows.length) {
+    if (!result.rows.length) {
       throw new Error(`Task ${task.taskId} was not saved: stale task version`);
     }
   }
