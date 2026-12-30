@@ -61,9 +61,10 @@ describe('OllamaTaskPlanner', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const routed = new OllamaTaskPlanner(registry, { baseUrl: 'http://127.0.0.1:11434///', model: 'test-model' });
-    await expect(routed.plan(task)).resolves.toEqual([
-      { title: 'Search notes', toolName: 'memory.search', input: { text: 'project' } },
-    ]);
+    await expect(routed.plan(task)).resolves.toMatchObject({
+      actions: [{ title: 'Search notes', toolName: 'memory.search', input: { text: 'project' } }],
+      provider: 'ollama',
+    });
     expect(fetchMock).toHaveBeenCalledWith('http://127.0.0.1:11434/api/chat', expect.objectContaining({
       method: 'POST',
     }));
