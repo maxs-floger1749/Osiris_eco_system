@@ -16,7 +16,7 @@ export class OllamaTaskPlanner implements TaskPlanner {
     private readonly config: OllamaPlannerConfig = {},
   ) {}
 
-  async plan(task: AssistantTask): Promise<PlannedAction[]> {
+  async plan(task: AssistantTask, signal?: AbortSignal): Promise<PlannedAction[]> {
     const baseUrl = (this.config.baseUrl ?? process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434').replace(/\/+$/, '');
     const model = this.config.model ?? process.env.OLLAMA_MODEL ?? 'qwen2.5:3b';
     const tools = this.registry.list();
@@ -24,7 +24,11 @@ export class OllamaTaskPlanner implements TaskPlanner {
     const timer = setTimeout(() => controller.abort(), this.config.timeoutMs ?? 60_000);
 
     try {
-      const response = await fetch(`${baseUrl}/api/chat`, {
+      const onParentAbort = () => controller.abort();
+    if (signal?.aborted) controller.abort();
+    else signal?.addEventListener('abort', onParentAbort, { once: true });
+
+    const responsePromise = fetch(`${baseUrl}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
@@ -49,6 +53,7 @@ export class OllamaTaskPlanner implements TaskPlanner {
       });
 
       if (!response.ok) throw new Error(`Ollama planner HTTP ${response.status}`);
+      const response = await responsePromise;
       const payload = (await response.json()) as { message?: { content?: string } };
       const raw = payload.message?.content;
       if (typeof raw !== 'string' || !raw.trim()) throw new Error('Ollama planner returned an empty response');
@@ -78,6 +83,7 @@ export class OllamaTaskPlanner implements TaskPlanner {
       });
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onParentAbort);
     }
   }
 }
@@ -92,15 +98,15 @@ export class RoutedTaskPlanner implements TaskPlanner {
   async plan(task: AssistantTask): Promise<PlannedAction[]> {
     if (this.mode === 'api') {
       if (!this.cloud) throw new Error('API planner mode requires a configured cloud planner');
-      return this.cloud.plan(task);
+      return this.cloud.plan(task, signal);
     }
     if (this.mode === 'coop' && this.cloud) {
       try {
-        return await this.local.plan(task);
+        return await this.local.plan(task, signal);
       } catch {
         return this.cloud.plan(task);
       }
     }
-    return this.local.plan(task);
+    return this.local.plan(task, signal);
   }
 }
