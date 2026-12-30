@@ -30,9 +30,10 @@ afterEach(() => vi.unstubAllGlobals());
 describe('LlmTaskPlanner output validation', () => {
   it('accepts a valid plan using a registered tool', async () => {
     const planner = setup([{ title: 'Search notes', toolName: 'memory.search', input: { query: 'OSIRIS' } }]);
-    await expect(planner.plan(task)).resolves.toEqual([
-      { title: 'Search notes', toolName: 'memory.search', input: { query: 'OSIRIS' } },
-    ]);
+    await expect(planner.plan(task)).resolves.toMatchObject({
+      actions: [{ title: 'Search notes', toolName: 'memory.search', input: { query: 'OSIRIS' } }],
+      provider: 'gemini',
+    });
   });
 
   it('rejects unknown tools instead of silently forwarding a partial plan', async () => {
