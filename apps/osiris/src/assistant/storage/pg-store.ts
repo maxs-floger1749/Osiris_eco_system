@@ -8,6 +8,22 @@ export interface PgQueryable {
   query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function decodeStoredUsage(value: unknown): AssistantTask['llmUsage'] {
+  if (!isRecord(value)) return undefined;
+  const usage: NonNullable<AssistantTask['llmUsage']> = {};
+  for (const key of ['promptTokens', 'completionTokens', 'totalTokens'] as const) {
+    const count = value[key];
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
+      usage[key] = count;
+    }
+  }
+  return Object.keys(usage).length ? usage : undefined;
+}
+
 export class PostgresTaskStore implements TaskStore {
   constructor(private readonly db: PgQueryable) {}
 
@@ -102,8 +118,13 @@ export class PostgresTaskStore implements TaskStore {
     );
     const pending = approvalRes.rows[0];
 
-    const storedBudget = typeof row.budget === 'string' ? JSON.parse(row.budget) : (row.budget ?? {});
+    const parsedBudget: unknown = typeof row.budget === 'string' ? JSON.parse(row.budget) : row.budget;
+    const storedBudget = isRecord(parsedBudget) ? parsedBudget : {};
     const { _osirisLlmUsage, _osirisLlmProvider, ...budget } = storedBudget;
+    const llmUsage = decodeStoredUsage(_osirisLlmUsage);
+    const llmProvider = typeof _osirisLlmProvider === 'string' && _osirisLlmProvider.trim()
+      ? _osirisLlmProvider
+      : undefined;
 
     return {
       taskId: row.task_id,
@@ -115,8 +136,8 @@ export class PostgresTaskStore implements TaskStore {
       prompt: row.prompt,
       status: row.status,
       budget,
-      llmUsage: _osirisLlmUsage ?? undefined,
-      llmProvider: _osirisLlmProvider ?? undefined,
+      llmUsage,
+      llmProvider,
       grantedScopes: row.granted_scopes ?? [],
       pendingApproval: pending ? {
         approvalId: pending.approval_id,
