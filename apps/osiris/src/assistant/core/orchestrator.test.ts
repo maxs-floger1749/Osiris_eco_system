@@ -355,7 +355,7 @@ describe('IntelligenceOrchestrator', () => {
       budget: { timeoutMs: 50 },
     });
     const paused = await runtime.runTask(created.taskId);
-    await store.save({ ...paused, createdAt: '2000-01-01T00:00:00.000Z' });
+    await new Promise((resolve) => setTimeout(resolve, 60));
 
     const result = await runtime.resolveApproval(paused.pendingApproval!.approvalId, 'approved', 'd-owner');
     expect(result.status).toBe('cancelled');
