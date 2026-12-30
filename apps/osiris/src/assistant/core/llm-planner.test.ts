@@ -36,6 +36,18 @@ describe('LlmTaskPlanner output validation', () => {
     });
   });
 
+  it('returns normalized Gemini usage metadata with the plan', async () => {
+    const planner = setup([{ title: 'Search', toolName: 'memory.search', input: {} }]);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ text: JSON.stringify([{ title: 'Search', toolName: 'memory.search', input: {} }]) }] } }],
+      usageMetadata: { promptTokenCount: 17, candidatesTokenCount: 9, totalTokenCount: 26 },
+    }), { status: 200 }));
+    await expect(planner.plan(task)).resolves.toMatchObject({
+      usage: { promptTokens: 17, completionTokens: 9, totalTokens: 26 },
+      provider: 'gemini',
+    });
+  });
+
   it('rejects unknown tools instead of silently forwarding a partial plan', async () => {
     const planner = setup([{ title: 'Run shell', toolName: 'shell.exec', input: {} }]);
     await expect(planner.plan(task)).rejects.toThrow('unavailable tool: shell.exec');
