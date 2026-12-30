@@ -39,6 +39,32 @@ function createMemoryDeps() {
 }
 
 describe('IntelligenceOrchestrator', () => {
+  it.each([
+    { timeoutMs: 0 },
+    { maxSteps: -1 },
+    { maxTotalTokens: 1.5 },
+    { maxExternalRequests: Number.MAX_SAFE_INTEGER },
+  ])('rejects invalid or unsafe execution budget overrides: %o', async (budget) => {
+    const { store, sync } = createMemoryDeps();
+    const runtime = new IntelligenceOrchestrator(store, new ToolRegistry(), { async plan() { return []; } }, sync);
+    await expect(runtime.submitTask({
+      userId: 'budget-user', originDeviceId: 'device', originPlatform: 'web',
+      inputMode: 'text', prompt: 'test', grantedScopes: [], budget,
+    })).rejects.toThrow(/budget/i);
+  });
+
+  it('accepts a valid bounded execution budget override', async () => {
+    const { store, sync } = createMemoryDeps();
+    const runtime = new IntelligenceOrchestrator(store, new ToolRegistry(), { async plan() { return []; } }, sync);
+    const task = await runtime.submitTask({
+      userId: 'budget-user', originDeviceId: 'device', originPlatform: 'web',
+      inputMode: 'text', prompt: 'test', grantedScopes: [],
+      budget: { maxSteps: 3, timeoutMs: 30_000 },
+    });
+    expect(task.budget.maxSteps).toBe(3);
+    expect(task.budget.timeoutMs).toBe(30_000);
+    expect(task.budget.maxTotalTokens).toBe(120_000);
+  });
   it('executes read-only tools automatically and pauses on write tools for approval', async () => {
     const { store, sync } = createMemoryDeps();
     const registry = new ToolRegistry();
