@@ -503,3 +503,15 @@ The GitHub search is a rolling discovery process, not a literal exhaustive scan 
 - **Tests added:** unauthenticated request rejection, malformed JSON, streamed oversized body, invalid decision, and valid decision dispatch.
 - **Security boundary remains:** API authorization is a shared bearer-token gate, and the route supplies a fixed owner-client device identifier. This is owner-only protection, not cryptographic per-device identity or multi-user authentication. No broader device trust claim is made.
 - **Verification:** new route tests await CI run `52711028538`; no pass is claimed for this new commit yet.
+
+
+
+### 2026-12-30 — Task execution concurrency and persistence review
+
+- **Branch head reviewed:** `a3fa8d08bc3d4b2027dc696e1a1c08a1cb2ccfa6`.
+- **Implemented in the assistant runtime:** in-process singleflight for concurrent calls to the same task; terminal and approval-waiting tasks are not automatically replayed; a task containing a persisted `running` step is marked failed for manual reconciliation rather than replaying an uncertain external side effect.
+- **PostgreSQL persistence:** task and step writes share one data-modifying CTE statement. The task upsert uses a monotonic version compare-and-set (`WHERE assistant_tasks.version < EXCLUDED.version`) and reports a stale-version conflict instead of overwriting newer task state. This prevents two writers based on the same task version from both committing that version.
+- **Tests:** added/updated regression coverage for in-process singleflight, repeated approval-waiting invocation, failed-task replay prevention, stale-version conflict handling, and atomic task/step persistence.
+- **CI evidence:** GitHub Actions run `52728673229` completed successfully for the branch head. The `test-osiris` job passed Vitest and TypeScript typecheck; `test-brain` passed pytest. `test-autonomous-dev` and `test-autoearn` were skipped by path filters.
+- **Important limitation:** the in-process singleflight map is not a distributed lock. Version CAS prevents stale writes but is not a worker lease: a second process can mistake a still-running step for an abandoned one and mark the task failed. No claim/lease migration or production database migration has been added or run. A lease design needs ownership token, expiry, heartbeat, safe takeover rules, and tests for a slow live worker versus a crashed worker.
+- **Remaining:** implement a persistent worker lease/CAS protocol with explicit migration documentation; add cross-worker concurrency tests; make in-memory task persistence enforce the same version semantics; retain manual reconciliation for uncertain external side effects. Token and external-request budgets are still not metered.
