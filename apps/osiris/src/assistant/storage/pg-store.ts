@@ -65,7 +65,7 @@ export class PostgresTaskStore implements TaskStore {
         task.inputMode,
         task.prompt,
         task.status,
-        JSON.stringify(task.budget),
+        JSON.stringify({ ...task.budget, _osirisLlmUsage: task.llmUsage ?? null, _osirisLlmProvider: task.llmProvider ?? null }),
         JSON.stringify(task.grantedScopes ?? []),
         task.resultSummary ?? null,
         JSON.stringify(task.artifactUrls ?? []),
@@ -101,6 +101,9 @@ export class PostgresTaskStore implements TaskStore {
     );
     const pending = approvalRes.rows[0];
 
+    const storedBudget = typeof row.budget === 'string' ? JSON.parse(row.budget) : (row.budget ?? {});
+    const { _osirisLlmUsage, _osirisLlmProvider, ...budget } = storedBudget;
+
     return {
       taskId: row.task_id,
       projectId: row.project_id ?? undefined,
@@ -110,7 +113,9 @@ export class PostgresTaskStore implements TaskStore {
       inputMode: row.input_mode,
       prompt: row.prompt,
       status: row.status,
-      budget: row.budget,
+      budget,
+      llmUsage: _osirisLlmUsage ?? undefined,
+      llmProvider: _osirisLlmProvider ?? undefined,
       grantedScopes: row.granted_scopes ?? [],
       pendingApproval: pending ? {
         approvalId: pending.approval_id,
