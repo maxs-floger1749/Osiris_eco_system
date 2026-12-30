@@ -139,7 +139,7 @@ export class PostgresTaskStore implements TaskStore {
       inputMode: row.input_mode,
       prompt: row.prompt,
       status: row.status,
-      budget,
+      budget: budget as AssistantTask['budget'],
       llmUsage,
       llmProvider,
       externalRequestsUsed: decodeExternalRequestsUsed(_osirisExternalRequestsUsed),
