@@ -10,6 +10,38 @@ function unauthorized() {
   return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 }
 
+async function readBoundedBody(req: Request): Promise<string | null> {
+  const declaredLength = Number(req.headers.get('content-length') || 0);
+  if (declaredLength > MAX_BODY_BYTES) return null;
+  if (!req.body) return '';
+
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_BODY_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 export async function GET(req: Request) {
   if (!isAssistantApiAuthorized(req)) return unauthorized();
 
@@ -18,6 +50,9 @@ export async function GET(req: Request) {
   const rt = getOsirisRuntime();
 
   if (taskId) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(taskId)) {
+      return NextResponse.json({ error: 'Invalid task ID' }, { status: 400 });
+    }
     const task = await rt.taskStore.get(taskId);
     if (!task || task.userId !== OWNER_USER_ID) {
       return NextResponse.json({ error: 'Task not found' }, { status: 404 });
@@ -28,15 +63,20 @@ export async function GET(req: Request) {
   const tasks = rt.taskStore.list ? await rt.taskStore.list() : [];
   return NextResponse.json({
     mode: rt.mode,
-    tasks: tasks.filter((task) => task.userId === OWNER_USER_ID),
+    tasks: tasks.filter((task) => task.userId === OWNER_USER_ID).slice(0, 100),
   });
 }
 
 export async function POST(req: Request) {
   if (!isAssistantApiAuthorized(req)) return unauthorized();
 
-  const raw = await req.text();
-  if (Buffer.byteLength(raw, 'utf8') > MAX_BODY_BYTES) {
+  let raw: string | null;
+  try {
+    raw = await readBoundedBody(req);
+  } catch {
+    return NextResponse.json({ error: 'Could not read request body' }, { status: 400 });
+  }
+  if (raw === null) {
     return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
   }
 
@@ -67,6 +107,8 @@ export async function POST(req: Request) {
     grantedScopes: ['memory:read'],
   });
 
-  void rt.orchestrator.runTask(task.taskId);
+  void rt.orchestrator.runTask(task.taskId).catch((error: unknown) => {
+    console.error('[OSIRIS] Background task failed:', error instanceof Error ? error.message : 'unknown error');
+  });
   return NextResponse.json({ mode: rt.mode, task }, { status: 202 });
 }
