@@ -22,7 +22,9 @@ function createMemoryDeps() {
     async resolveApprovalAtomic(id, decision, deviceId, decidedAt) {
       const a = approvals.get(id);
       if (!a || a.status !== 'pending') return undefined;
-      const status = Date.parse(a.expiresAt) <= Date.parse(decidedAt) ? 'expired' : decision;
+      const expiry = Date.parse(a.expiresAt);
+      const decisionTime = Date.parse(decidedAt);
+      const status = Number.isFinite(expiry) && Number.isFinite(decisionTime) && expiry > decisionTime ? decision : 'expired';
       a.status = status;
       a.decidedByDeviceId = deviceId;
       a.decidedAt = decidedAt;
@@ -173,6 +175,47 @@ describe('IntelligenceOrchestrator', () => {
       ...approval,
       expiresAt: '2000-01-01T00:00:00.000Z',
     });
+
+    await expect(runtime.resolveApproval(approval.approvalId, 'approved', 'd-owner')).rejects.toThrow(/expired/);
+    const stored = await store.get(created.taskId);
+    expect(stored?.status).toBe('failed');
+    expect(stored?.pendingApproval?.status).toBe('expired');
+    expect(executions).toBe(0);
+  });
+
+  it('expires approvals whose expiry timestamp is missing or invalid', async () => {
+    const { store, sync } = createMemoryDeps();
+    const registry = new ToolRegistry();
+    let executions = 0;
+    registry.register({
+      name: 'external.publish',
+      domain: 'release',
+      description: 'Publish release',
+      riskLevel: 'external_action',
+      requiredScopes: ['release:publish'],
+      timeoutMs: 2000,
+      async execute() {
+        executions += 1;
+        return { ok: true, untrustedExternalData: false, data: {} };
+      },
+    });
+    const planner: TaskPlanner = {
+      async plan() {
+        return [{ title: 'Publish release', toolName: 'external.publish', input: {} }];
+      },
+    };
+    const runtime = new IntelligenceOrchestrator(store, registry, planner, sync);
+    const created = await runtime.submitTask({
+      userId: 'u-invalid-expiry',
+      originDeviceId: 'd-owner',
+      originPlatform: 'web',
+      inputMode: 'text',
+      prompt: 'Publish release',
+      grantedScopes: ['release:publish'],
+    });
+    const paused = await runtime.runTask(created.taskId);
+    const approval = paused.pendingApproval!;
+    await store.saveApproval({ ...approval, expiresAt: '' });
 
     await expect(runtime.resolveApproval(approval.approvalId, 'approved', 'd-owner')).rejects.toThrow(/expired/);
     const stored = await store.get(created.taskId);
