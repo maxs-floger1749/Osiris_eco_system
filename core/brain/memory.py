@@ -82,11 +82,31 @@ class BrainMemory:
                     domain TEXT NOT NULL DEFAULT 'general',
                     action TEXT NOT NULL,
                     details TEXT NOT NULL,
-                    status TEXT DEFAULT 'pending',
-                    created TEXT NOT NULL
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created TEXT NOT NULL,
+                    action_scope TEXT NOT NULL DEFAULT '',
+                    requester TEXT NOT NULL DEFAULT '',
+                    expires_at TEXT,
+                    decided_by TEXT,
+                    decided_at TEXT,
+                    decision_reason TEXT
                 )
                 """
             )
+            approval_columns = {
+                row["name"] for row in db.execute("PRAGMA table_info(brain_approvals)")
+            }
+            approval_migrations = {
+                "action_scope": "TEXT NOT NULL DEFAULT ''",
+                "requester": "TEXT NOT NULL DEFAULT ''",
+                "expires_at": "TEXT",
+                "decided_by": "TEXT",
+                "decided_at": "TEXT",
+                "decision_reason": "TEXT",
+            }
+            for column, sql_type in approval_migrations.items():
+                if column not in approval_columns:
+                    db.execute(f"ALTER TABLE brain_approvals ADD COLUMN {column} {sql_type}")
         self._initialized = True
 
     @staticmethod
@@ -107,7 +127,7 @@ class BrainMemory:
         domain: str = "general",
         *,
         source: str = "user",
-        trust: str = TRUST_TRUSTED,
+        trust: str = TRUST_UNTRUSTED,
     ) -> int:
         """Store a memory item with provenance; return its row ID.
 
@@ -203,14 +223,81 @@ class BrainMemory:
                 (outcome, actual_value, self._now(), int(decision_id)),
             )
 
-    def request_approval(self, action: str, details: str, domain: str = "general") -> int:
+    def request_approval(
+        self,
+        action: str,
+        details: str,
+        domain: str = "general",
+        *,
+        action_scope: str = "",
+        requester: str = "",
+        expires_at: str | None = None,
+    ) -> int:
+        """Create a durable, scoped approval request; this does not execute actions."""
         self.init()
         with self._connect() as db:
             cur = db.execute(
-                "INSERT INTO brain_approvals(domain, action, details, created) VALUES(?,?,?,?)",
-                (domain, action, details, self._now()),
+                """
+                INSERT INTO brain_approvals(
+                    domain, action, details, created, action_scope, requester, expires_at
+                ) VALUES(?,?,?,?,?,?,?)
+                """,
+                (
+                    domain, action[:200], details[:10000], self._now(),
+                    action_scope[:500], requester[:200], expires_at,
+                ),
             )
             return int(cur.lastrowid)
+
+    def decide_approval(
+        self,
+        approval_id: int,
+        decision: str,
+        decided_by: str,
+        reason: str = "",
+    ) -> bool:
+        """Atomically decide a pending request; expired requests cannot be approved.
+
+        This records a decision only. A separately authenticated executor must
+        revalidate scope and expiry immediately before any consequential action.
+        """
+        self.init()
+        normalized = decision.strip().lower()
+        if normalized not in {"approved", "rejected"}:
+            raise ValueError("Decision must be 'approved' or 'rejected'")
+        if not decided_by.strip():
+            raise ValueError("decided_by is required")
+        now = datetime.now(timezone.utc)
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT status, expires_at FROM brain_approvals WHERE id=?",
+                (int(approval_id),),
+            ).fetchone()
+            if row is None or row["status"] != "pending":
+                return False
+            expires_at = row["expires_at"]
+            if expires_at:
+                try:
+                    expiry = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+                    if expiry.tzinfo is None:
+                        expiry = expiry.replace(tzinfo=timezone.utc)
+                except ValueError as exc:
+                    raise ValueError("Invalid approval expiry timestamp") from exc
+                if expiry <= now:
+                    db.execute(
+                        "UPDATE brain_approvals SET status='expired' WHERE id=? AND status='pending'",
+                        (int(approval_id),),
+                    )
+                    return False
+            cur = db.execute(
+                """
+                UPDATE brain_approvals
+                SET status=?, decided_by=?, decided_at=?, decision_reason=?
+                WHERE id=? AND status='pending'
+                """,
+                (normalized, decided_by[:200], now.isoformat(), reason[:2000], int(approval_id)),
+            )
+            return cur.rowcount == 1
 
     def list_approvals(self, status: str = "pending", limit: int = 50) -> list[dict[str, Any]]:
         self.init()
