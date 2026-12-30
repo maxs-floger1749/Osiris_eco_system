@@ -146,10 +146,23 @@ export class IntelligenceOrchestrator {
         const planned = await this.planner.plan(task, abortController.signal);
         const actions = Array.isArray(planned) ? planned : planned.actions;
         const usage = Array.isArray(planned) ? undefined : planned.usage;
-        const totalTokens = usage?.totalTokens ?? (usage?.promptTokens !== undefined && usage?.completionTokens !== undefined
-          ? usage.promptTokens + usage.completionTokens : undefined);
-        if (totalTokens !== undefined && totalTokens > task.budget.maxTotalTokens) {
-          throw new Error(`Planner exceeded the task token budget (${totalTokens} > ${task.budget.maxTotalTokens})`);
+        const provider = Array.isArray(planned) ? undefined : planned.provider;
+        if (usage) {
+          const promptTokens = Number.isSafeInteger(usage.promptTokens) && (usage.promptTokens ?? -1) >= 0 ? usage.promptTokens : undefined;
+          const completionTokens = Number.isSafeInteger(usage.completionTokens) && (usage.completionTokens ?? -1) >= 0 ? usage.completionTokens : undefined;
+          const reportedTotal = Number.isSafeInteger(usage.totalTokens) && (usage.totalTokens ?? -1) >= 0 ? usage.totalTokens : undefined;
+          const derivedTotal = promptTokens !== undefined && completionTokens !== undefined ? promptTokens + completionTokens : undefined;
+          const totalTokens = reportedTotal ?? (derivedTotal !== undefined && Number.isSafeInteger(derivedTotal) ? derivedTotal : undefined);
+          task.llmUsage = {
+            ...(promptTokens !== undefined ? { promptTokens } : {}),
+            ...(completionTokens !== undefined ? { completionTokens } : {}),
+            ...(totalTokens !== undefined ? { totalTokens } : {}),
+          };
+          task.llmProvider = typeof provider === 'string' && provider.trim() ? provider.trim().slice(0, 80) : undefined;
+          await this.persistAndNotify(task);
+          if (totalTokens !== undefined && totalTokens > task.budget.maxTotalTokens) {
+            throw new Error(`Planner exceeded the task token budget (${totalTokens} > ${task.budget.maxTotalTokens})`);
+          }
         }
         if (actions.length > task.budget.maxSteps) {
           throw new Error(`Plan exceeds maxSteps budget (${actions.length} > ${task.budget.maxSteps})`);
