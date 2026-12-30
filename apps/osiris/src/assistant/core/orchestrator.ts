@@ -24,6 +24,7 @@ export interface TaskStore {
   get(taskId: string): Promise<AssistantTask | undefined>;
   saveApproval(approval: ApprovalRequest): Promise<void>;
   getApproval(approvalId: string): Promise<ApprovalRequest | undefined>;
+  resolveApprovalAtomic(approvalId: string, decision: 'approved' | 'rejected', deviceId: string, decidedAt: string): Promise<'approved' | 'rejected' | 'expired' | undefined>;
 }
 
 export interface SyncPublisher {
@@ -156,10 +157,23 @@ export class IntelligenceOrchestrator {
       throw new Error('Approval does not match the task current pending approval.');
     }
 
-    approval.status = decision;
+    const decidedAt = new Date().toISOString();
+    const resolved = await this.store.resolveApprovalAtomic(
+      approvalId,
+      decision,
+      deviceId,
+      decidedAt,
+    );
+    if (!resolved) {
+      throw new Error('Approval was already resolved or is no longer pending.');
+    }
+    if (resolved === 'expired') {
+      approval.status = 'expired';
+      throw new Error('Approval has expired; request a fresh approval before continuing.');
+    }
+    approval.status = resolved;
     approval.decidedByDeviceId = deviceId;
-    approval.decidedAt = new Date().toISOString();
-    await this.store.saveApproval(approval);
+    approval.decidedAt = decidedAt;
     await this.sync.publish(task.userId, {
       type: 'approval.resolved',
       approvalId: approval.approvalId,
