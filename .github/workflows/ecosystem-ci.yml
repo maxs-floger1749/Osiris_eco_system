@@ -58,6 +58,7 @@ jobs:
           node-version: '20'
       - run: npm ci || npm install
       - run: npm test --if-present
+      - run: npm run typecheck
 
   test-autoearn:
     needs: changes
