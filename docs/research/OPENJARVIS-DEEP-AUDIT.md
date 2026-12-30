@@ -81,3 +81,29 @@ These are source-level observations, not runtime test results.
 ## Limits of this audit
 
 This is a focused first-pass structural and source comparison, not a complete line-by-line audit of every OpenJarvis file. No upstream code has been copied into OSIRIS by this document. No code was executed, no tests or builds were run, and no deployment or production action was performed.
+
+
+## Deeper source inspection — implementation and security notes
+
+Additional upstream files inspected at the current `main` ref:
+
+- `memory/store.py` (blob `1dcf5056f364d0d157e0a264774a18648ac800a3`): persistent fact abstraction, provenance tiers (`auto`, `trusted`, `untrusted`), recallability checks, and cross-process locking. This is a useful design reference for separating stored facts from facts safe to inject into model context.
+- `memory/service.py` (blob `69b99cb6bc502fd9f145eb2fde9b4d8724edf259`): asynchronous extraction worker, bounded queue, lifecycle start/stop, and optional event-bus integration. Its documented best-effort queue behavior can drop exchanges when full; OSIRIS would need explicit durability/observability semantics before adopting this pattern.
+- `agents/executor.py` (blob `3468c223e2ab33d90fbc8dfe83395fd04cec9b51`): managed-agent tick execution, tool resolution, model discovery, retries and event reporting. It is tightly coupled to upstream system primitives, so it is not a drop-in module.
+- `agents/manager.py` (blob `e247bdaf91b4217428ba1b54714416bcc6235690`): SQLite-backed managed-agent lifecycle and state. Inspect full schema/migrations and concurrency tests before reuse.
+- `tools/approval_store.py` (blob `edf7f21f96f69974e8761e1ae0d5390eb910e9af`): pending actions, remembered permission patterns and tier vocabulary. This is a useful policy data-model reference, but persistent "always approve" rules must not override OSIRIS's non-delegable confirmation requirements for consequential actions.
+- `sandbox/runner.py` (blob `e7a990ea76ec726776f138861dafb50e9eaf2b53`): Docker/Podman process invocation, JSON stdin/stdout protocol, timeout and mount validation. It invokes a container runtime through subprocess; importing this code would not by itself prove isolation or safe runtime configuration.
+- `sandbox/mount_security.py` (blob `a5b703bac7096dde4b6c9444959a62fb37f575e2`): path allowlist and blocked-pattern checks. Notable behavior: an empty configured roots list means all non-blocked paths are considered under an allowed root. OSIRIS should use explicit roots and fail closed. The separate `AllowedRoot.read_only` field is present, while the inspected runner mounts validated paths read-only; exact policy semantics need end-to-end tests.
+
+### Security disposition
+
+Do **not** copy or activate the upstream sandbox or approval implementation as-is. Reuse is conditional on:
+- explicit non-empty filesystem roots and hard exclusion of `.osiris_data/` and all descendants;
+- symlink, traversal, mount-source and mount-destination tests;
+- no secrets in environment or tool payloads unless explicitly scoped and protected;
+- network disabled by default and separately approved egress;
+- independent process/container limits, resource limits, image pinning and runtime hardening;
+- policy enforcement at the execution boundary, not only at prompt or UI level;
+- tests proving that approvals cannot be replayed, widened or applied to a different action payload.
+
+These findings are static source observations. No Docker/Podman container was started and no sandbox tests were executed.
