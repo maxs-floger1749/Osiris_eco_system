@@ -5,7 +5,7 @@ from typing import Any
 
 from .config import BrainConfig
 from .guard import build_system_prompt, requires_approval
-from .memory import BrainMemory
+from .memory import BrainMemory, TRUST_UNTRUSTED
 from .router import ModelRouter
 
 
@@ -86,7 +86,14 @@ class BrainCore:
         if use_model:
             route = self.router.complete(sys_prompt, user_prompt)
             if route.ok:
-                self.memory.remember(f"Q: {question}\nA: {route.text[:1500]}", kind="thought", domain=domain)
+                # Model output is stored for audit, never trusted as a user fact.
+                self.memory.remember(
+                    f"Q: {question}\nA: {route.text[:1500]}",
+                    kind="thought",
+                    domain=domain,
+                    source="model",
+                    trust=TRUST_UNTRUSTED,
+                )
                 return BrainResult(
                     mode="model",
                     provider=route.provider,
@@ -96,7 +103,13 @@ class BrainCore:
                     approval_id=approval_id,
                 )
             fallback = self._local_fallback(question, ctx, recent)
-            self.memory.remember(f"Fallback Q: {question}", kind="fallback", domain=domain)
+            self.memory.remember(
+                f"Fallback Q: {question}",
+                kind="fallback",
+                domain=domain,
+                source="local-fallback",
+                trust=TRUST_UNTRUSTED,
+            )
             return BrainResult(
                 mode="local-fallback",
                 provider=route.provider,
