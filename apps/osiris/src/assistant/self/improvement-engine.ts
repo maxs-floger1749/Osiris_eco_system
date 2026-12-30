@@ -32,7 +32,7 @@ const PROTECTED_PATH_PREFIXES = [
 export class SelfImprovementEngine {
   isPathProtected(filePath: string): boolean {
     const raw = filePath.replace(/\\/g, '/');
-    if (!raw || raw.includes('\0') || raw.startsWith('/')) return true;
+    if (!raw || raw.includes('\0') || raw.startsWith('/') || /^[a-zA-Z]:\//.test(raw)) return true;
     const normalized = path.normalize(raw);
     if (normalized === '..' || normalized.startsWith('../')) return true;
     return PROTECTED_PATH_PREFIXES.some((prefix) =>
