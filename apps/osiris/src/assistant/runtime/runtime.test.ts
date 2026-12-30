@@ -123,6 +123,80 @@ describe('PostgresTaskStore', () => {
     }]);
   });
 
+  it('decodes planner usage defensively without leaking internal budget keys', async () => {
+    let queryIndex = 0;
+    const mockDb: PgQueryable = {
+      async query<T = Record<string, unknown>>() {
+        queryIndex += 1;
+        if (queryIndex === 1) {
+          return { rows: [{
+            task_id: 'usage-read-task',
+            project_id: null,
+            user_id: 'u-1',
+            origin_device_id: 'd-1',
+            origin_platform: 'web',
+            input_mode: 'text',
+            prompt: 'usage read',
+            status: 'completed',
+            budget: JSON.stringify({
+              maxSteps: 4,
+              _osirisLlmUsage: { promptTokens: 7, completionTokens: 5, totalTokens: 12 },
+              _osirisLlmProvider: 'ollama',
+            }),
+            granted_scopes: [],
+            result_summary: null,
+            artifact_urls: [],
+            created_at: '2026-12-30T12:00:00.000Z',
+            updated_at: '2026-12-30T12:01:00.000Z',
+            version: 2,
+          } as T] };
+        }
+        return { rows: [] as T[] };
+      },
+    };
+    const task = await new PostgresTaskStore(mockDb).get('usage-read-task');
+
+    expect(task?.budget).toEqual({ maxSteps: 4 });
+    expect(task?.llmUsage).toEqual({ promptTokens: 7, completionTokens: 5, totalTokens: 12 });
+    expect(task?.llmProvider).toBe('ollama');
+  });
+
+  it('ignores malformed persisted usage metadata', async () => {
+    let queryIndex = 0;
+    const mockDb: PgQueryable = {
+      async query<T = Record<string, unknown>>() {
+        queryIndex += 1;
+        if (queryIndex === 1) {
+          return { rows: [{
+            task_id: 'bad-usage-task',
+            user_id: 'u-1',
+            origin_device_id: 'd-1',
+            origin_platform: 'web',
+            input_mode: 'text',
+            prompt: 'bad usage',
+            status: 'completed',
+            budget: {
+              maxSteps: 3,
+              _osirisLlmUsage: { promptTokens: -1, completionTokens: Number.MAX_SAFE_INTEGER + 1 },
+              _osirisLlmProvider: '   ',
+            },
+            granted_scopes: [],
+            artifact_urls: [],
+            created_at: '2026-12-30T12:00:00.000Z',
+            updated_at: '2026-12-30T12:01:00.000Z',
+            version: 1,
+          } as T] };
+        }
+        return { rows: [] as T[] };
+      },
+    };
+    const task = await new PostgresTaskStore(mockDb).get('bad-usage-task');
+
+    expect(task?.budget).toEqual({ maxSteps: 3 });
+    expect(task?.llmUsage).toBeUndefined();
+    expect(task?.llmProvider).toBeUndefined();
+  });
+
   it('rejects stale task versions instead of overwriting newer persisted state', async () => {
     const mockDb: PgQueryable = {
       async query<T = Record<string, unknown>>() {
