@@ -4,7 +4,10 @@ import type { TaskPlanner } from './orchestrator';
 import type { AssistantTask } from './task-types';
 import { ToolRegistry } from './tool-registry';
 
-const task = { prompt: 'Найди заметки о проекте' } as AssistantTask;
+const task = {
+  prompt: 'Найди заметки о проекте',
+  budget: { maxSteps: 10, maxToolCallsPerStep: 4, maxTotalTokens: 120_000, timeoutMs: 180_000, maxExternalRequests: 25 },
+} as AssistantTask;
 
 function planner(result: string): TaskPlanner {
   return { async plan() { return [{ title: result, toolName: 'memory.search', input: {} }]; } };
