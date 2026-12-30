@@ -109,6 +109,7 @@ describe('PostgresTaskStore', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].sql).toContain('INSERT INTO assistant_tasks');
     expect(calls[0].sql).toContain('WHERE assistant_tasks.version < EXCLUDED.version');
+    expect(calls[0].sql).toContain('budget = EXCLUDED.budget');
     expect(calls[0].sql).toContain('SELECT task_id FROM saved_task');
     expect(calls[0].sql).toContain('jsonb_to_recordset');
     expect(JSON.parse(String(calls[0].params?.[8]))).toMatchObject({
