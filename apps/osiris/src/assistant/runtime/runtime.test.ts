@@ -26,10 +26,10 @@ describe('PostgresTaskStore', () => {
     let capturedSql = '';
     let capturedParams: unknown[] | undefined;
     const mockDb: PgQueryable = {
-      async query(sql, params) {
+      async query<T = Record<string, unknown>>(sql: string, params?: unknown[]) {
         capturedSql = sql;
         capturedParams = params;
-        return { rows: [{ status: 'approved' }] };
+        return { rows: [{ status: 'approved' } as T] };
       },
     };
     const store = new PostgresTaskStore(mockDb);
@@ -54,9 +54,9 @@ describe('PostgresTaskStore', () => {
   it('executes parameterized SQL on save', async () => {
     const calls: Array<{ sql: string; params?: unknown[] }> = [];
     const mockDb: PgQueryable = {
-      async query(sql, params) {
+      async query<T = Record<string, unknown>>(sql: string, params?: unknown[]) {
         calls.push({ sql, params });
-        return { rows: [] };
+        return { rows: [] as T[] };
       },
     };
     const store = new PostgresTaskStore(mockDb);
