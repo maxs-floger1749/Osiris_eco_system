@@ -52,6 +52,7 @@ const DEFAULT_BUDGET: ExecutionBudget = {
 
 export class IntelligenceOrchestrator {
   private readonly activeAbortControllers = new Map<string, AbortController>();
+  private readonly activeTaskRuns = new Map<string, Promise<AssistantTask>>();
   private readonly plannedQueues = new Map<string, PlannedAction[]>();
 
   constructor(
@@ -96,7 +97,18 @@ export class IntelligenceOrchestrator {
     return task;
   }
 
-  async runTask(taskId: string): Promise<AssistantTask> {
+  runTask(taskId: string): Promise<AssistantTask> {
+    const active = this.activeTaskRuns.get(taskId);
+    if (active) return active;
+    const run = this.runTaskInternal(taskId);
+    this.activeTaskRuns.set(taskId, run);
+    void run.finally(() => {
+      if (this.activeTaskRuns.get(taskId) === run) this.activeTaskRuns.delete(taskId);
+    }).catch(() => undefined);
+    return run;
+  }
+
+  private async runTaskInternal(taskId: string): Promise<AssistantTask> {
     const task = await this.store.get(taskId);
     if (!task) throw new Error(`Task not found: ${taskId}`);
     if (task.status === 'cancelled' || task.status === 'completed') return task;
