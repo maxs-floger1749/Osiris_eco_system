@@ -153,6 +153,9 @@ export class IntelligenceOrchestrator {
 
       return await this.executeRemainingSteps(task, abortController.signal);
     } catch (err) {
+      // A stale-version conflict means another worker has advanced this task.
+      // Do not write a locally derived "failed" state over that worker's newer state.
+      if (err instanceof Error && /stale task version/i.test(err.message)) throw err;
       task.status = abortController.signal.aborted ? 'cancelled' : 'failed';
       task.resultSummary = err instanceof Error ? err.message : String(err);
       await this.persistAndNotify(task);
