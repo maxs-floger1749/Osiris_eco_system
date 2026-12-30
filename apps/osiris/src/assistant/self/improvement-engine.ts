@@ -31,8 +31,13 @@ const PROTECTED_PATH_PREFIXES = [
 
 export class SelfImprovementEngine {
   isPathProtected(filePath: string): boolean {
-    const normalized = filePath.replace(/\\/g, '/').replace(/^\/+/, '');
-    return PROTECTED_PATH_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+    const raw = filePath.replace(/\\/g, '/');
+    if (!raw || raw.includes('\0') || raw.startsWith('/')) return true;
+    const normalized = path.normalize(raw);
+    if (normalized === '..' || normalized.startsWith('../')) return true;
+    return PROTECTED_PATH_PREFIXES.some((prefix) =>
+      prefix.endsWith('/') ? normalized.startsWith(prefix) : normalized === prefix,
+    );
   }
 
   async prepareVerifiedImprovement(
