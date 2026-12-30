@@ -54,6 +54,30 @@ describe('IntelligenceOrchestrator', () => {
     })).rejects.toThrow(/budget/i);
   });
 
+  it('rejects a planner response whose reported usage exceeds maxTotalTokens', async () => {
+    const { store, sync } = createMemoryDeps();
+    let executions = 0;
+    const registry = new ToolRegistry();
+    registry.register({
+      name: 'memory.search', domain: 'memory', description: 'Search',
+      riskLevel: 'read', requiredScopes: [], timeoutMs: 1000,
+      async execute() { executions += 1; return { ok: true, untrustedExternalData: false, data: {} }; },
+    });
+    const runtime = new IntelligenceOrchestrator(store, registry, {
+      async plan() {
+        return { actions: [{ title: 'Search', toolName: 'memory.search', input: {} }], usage: { promptTokens: 80, completionTokens: 30, totalTokens: 110 }, provider: 'gemini' };
+      },
+    }, sync);
+    const task = await runtime.submitTask({
+      userId: 'u-token-budget', originDeviceId: 'd-owner', originPlatform: 'web',
+      inputMode: 'text', prompt: 'Search', grantedScopes: [], budget: { maxTotalTokens: 100 },
+    });
+    const result = await runtime.runTask(task.taskId);
+    expect(result.status).toBe('failed');
+    expect(result.resultSummary).toContain('token budget');
+    expect(executions).toBe(0);
+  });
+
   it('accepts a valid bounded execution budget override', async () => {
     const { store, sync } = createMemoryDeps();
     const runtime = new IntelligenceOrchestrator(store, new ToolRegistry(), { async plan() { return []; } }, sync);
