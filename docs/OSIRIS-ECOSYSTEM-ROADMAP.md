@@ -494,3 +494,12 @@ The GitHub search is a rolling discovery process, not a literal exhaustive scan 
 - **OI backend audit — BLOCKED pending hardening:** the source OI service is enabled by default unless `OI_DISABLED=1`; its run API can trigger paid model calls (deep mode documents up to 132 calls); run IDs alone grant access to summaries/events, and event/ask endpoints do not require the run token. `siteOrigin()` trusts forwarded host headers. The MCP server exposes `oi_predict` without a per-call human approval gate. The OI backend, MCP route, and simulation engine were deliberately not migrated or enabled. Before integration: default-disable OI, require explicit per-run spend approval, bind reads/streams/asks to run capability tokens, fix public-origin handling, and test ownership/privacy boundaries.
 - **Reproducibility gap:** no committed `package-lock.json`; CI currently uses `npm install --legacy-peer-deps`. Tests/typecheck are green, but dependency resolution is not yet reproducible.
 - **Next:** continue selective source migration, audit remaining Vision/OI/API modules, generate a reviewed lockfile, and complete route ownership/action-binding work. No unattended execution, production deployment, or merge is authorized.
+
+
+### 2026-12-30 — API approval payload hardening
+
+- **CI evidence:** run `52709624094` completed successfully. Both `test-osiris` and `test-brain` passed; the OSIRIS job ran npm dependency installation, Vitest, and `npm run typecheck`.
+- **Approval API:** replaced unbounded `req.text()` parsing with streamed request-body enforcement capped at 8 KiB, including requests without a trustworthy `Content-Length`. Rejects non-object JSON payloads.
+- **Tests added:** unauthenticated request rejection, malformed JSON, streamed oversized body, invalid decision, and valid decision dispatch.
+- **Security boundary remains:** API authorization is a shared bearer-token gate, and the route supplies a fixed owner-client device identifier. This is owner-only protection, not cryptographic per-device identity or multi-user authentication. No broader device trust claim is made.
+- **Verification:** new route tests await CI run `52711028538`; no pass is claimed for this new commit yet.
