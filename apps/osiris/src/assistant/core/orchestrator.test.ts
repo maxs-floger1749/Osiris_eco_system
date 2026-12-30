@@ -137,6 +137,45 @@ describe('IntelligenceOrchestrator', () => {
     expect(executedInput).toEqual({ text: 'durable payload' });
   });
 
+  it('allows only one concurrent approval decision', async () => {
+    const { store, sync } = createMemoryDeps();
+    const registry = new ToolRegistry();
+    registry.register({
+      name: 'notes.write',
+      domain: 'documents',
+      description: 'Write note',
+      riskLevel: 'write',
+      requiredScopes: ['notes:write'],
+      timeoutMs: 2000,
+      async execute() { return { ok: true, untrustedExternalData: false, data: {} }; },
+    });
+    const planner: TaskPlanner = {
+      async plan() {
+        return [{ title: 'Save note', toolName: 'notes.write', input: {} }];
+      },
+    };
+    const runtime = new IntelligenceOrchestrator(store, registry, planner, sync);
+    const task = await runtime.submitTask({
+      userId: 'u-concurrent',
+      originDeviceId: 'd-owner',
+      originPlatform: 'web',
+      inputMode: 'text',
+      prompt: 'Save note',
+      grantedScopes: ['notes:write'],
+    });
+    const paused = await runtime.runTask(task.taskId);
+    const approvalId = paused.pendingApproval!.approvalId;
+
+    const decisions = await Promise.allSettled([
+      runtime.resolveApproval(approvalId, 'approved', 'd-owner'),
+      runtime.resolveApproval(approvalId, 'rejected', 'd-owner'),
+    ]);
+    expect(decisions.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(decisions.filter((result) => result.status === 'rejected')).toHaveLength(1);
+    const approval = await store.getApproval(approvalId);
+    expect(['approved', 'rejected']).toContain(approval?.status);
+  });
+
   it('does not replay a step left running after a process interruption', async () => {
     const { store, sync } = createMemoryDeps();
     const registry = new ToolRegistry();
