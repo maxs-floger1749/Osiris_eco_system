@@ -105,6 +105,7 @@ describe('PostgresTaskStore', () => {
       version: 1,
       llmUsage: { promptTokens: 12, completionTokens: 8, totalTokens: 20 },
       llmProvider: 'gemini',
+      externalRequestsUsed: 3,
     });
     expect(calls).toHaveLength(1);
     expect(calls[0].sql).toContain('INSERT INTO assistant_tasks');
@@ -116,6 +117,7 @@ describe('PostgresTaskStore', () => {
       maxTotalTokens: 10000,
       _osirisLlmUsage: { promptTokens: 12, completionTokens: 8, totalTokens: 20 },
       _osirisLlmProvider: 'gemini',
+      _osirisExternalRequestsUsed: 3,
     });
     expect(JSON.parse(String(calls[0].params?.[15]))).toEqual([{
       step_id: 's-1', step_order: 1, title: 'step', tool_name: 'memory.search',
@@ -142,6 +144,7 @@ describe('PostgresTaskStore', () => {
               maxSteps: 4,
               _osirisLlmUsage: { promptTokens: 7, completionTokens: 5, totalTokens: 12 },
               _osirisLlmProvider: 'ollama',
+              _osirisExternalRequestsUsed: 2,
             }),
             granted_scopes: [],
             result_summary: null,
@@ -159,6 +162,7 @@ describe('PostgresTaskStore', () => {
     expect(task?.budget).toEqual({ maxSteps: 4 });
     expect(task?.llmUsage).toEqual({ promptTokens: 7, completionTokens: 5, totalTokens: 12 });
     expect(task?.llmProvider).toBe('ollama');
+    expect(task?.externalRequestsUsed).toBe(2);
   });
 
   it('ignores malformed persisted usage metadata', async () => {
