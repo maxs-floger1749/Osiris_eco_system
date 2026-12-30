@@ -22,7 +22,7 @@ export const DONBOT_CHAINS = ['Solana', 'Ethereum', 'Base', 'BSC', 'Arbitrum', '
 export const MAX_QUERY_LENGTH = 128;
 
 /** The sandbox embed.js itself applies — scripts and popups, no top navigation. */
-export const DONBOT_SANDBOX = 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-forms';
+export const DONBOT_SANDBOX = 'allow-scripts allow-same-origin';
 
 /** A query fit to put in the frame URL, or null. */
 export function cleanQuery(raw: string): string | null {
