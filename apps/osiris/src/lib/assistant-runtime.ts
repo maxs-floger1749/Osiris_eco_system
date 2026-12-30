@@ -34,7 +34,9 @@ class InMemoryTaskStore implements TaskStore {
   ): Promise<'approved' | 'rejected' | 'expired' | undefined> {
     const approval = this.approvals.get(approvalId);
     if (!approval || approval.status !== 'pending') return undefined;
-    const status = Date.parse(approval.expiresAt) <= Date.parse(decidedAt) ? 'expired' : decision;
+    const expiry = Date.parse(approval.expiresAt);
+    const decisionTime = Date.parse(decidedAt);
+    const status = Number.isFinite(expiry) && Number.isFinite(decisionTime) && expiry > decisionTime ? decision : 'expired';
     approval.status = status;
     approval.decidedByDeviceId = deviceId;
     approval.decidedAt = decidedAt;
