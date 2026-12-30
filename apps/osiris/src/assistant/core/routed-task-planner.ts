@@ -55,13 +55,13 @@ export class OllamaTaskPlanner implements TaskPlanner {
 
       const parsed = JSON.parse(raw) as unknown;
       if (!Array.isArray(parsed)) throw new Error('Ollama planner returned non-array JSON');
-      if (parsed.length > 10) throw new Error('Ollama planner exceeded the 10-step limit');
+      if (parsed.length > task.budget.maxSteps) throw new Error(`Ollama planner exceeded the task step budget (${parsed.length} > ${task.budget.maxSteps})`);
 
       const available = new Set(tools.map((tool) => tool.name));
       return parsed.map((item, index) => {
         if (!item || typeof item !== 'object') throw new Error(`Invalid planner step at index ${index}`);
         const candidate = item as Record<string, unknown>;
-        if (typeof candidate.title !== 'string' || typeof candidate.toolName !== 'string') {
+        if (typeof candidate.title !== 'string' || !candidate.title.trim() || typeof candidate.toolName !== 'string' || !candidate.toolName.trim()) {
           throw new Error(`Planner step ${index} is missing title or toolName`);
         }
         if (!available.has(candidate.toolName)) throw new Error(`Planner selected unavailable tool: ${candidate.toolName}`);
