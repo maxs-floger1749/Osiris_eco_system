@@ -438,3 +438,15 @@ The GitHub search is a rolling discovery process, not a literal exhaustive scan 
 - TypeScript runtime can use process-local in-memory stores without `DATABASE_URL`; those stores are not durable across restarts.
 - Postgres task persistence, approval concurrency, device ownership authorization, and execution-time approval revalidation require further work.
 - Tool timeout now bounds how long the orchestrator waits, but cannot forcibly stop a non-cooperative external side effect. Do not equate timeout with rollback.
+
+
+### 2026-12-30 — TypeScript approval race and CI coverage improvements
+
+- **Branch:** `osiris/research-integration-phase-1`.
+- **Implemented:** approval resolution now uses a store-level atomic pending-state transition. PostgreSQL uses one conditional `UPDATE ... WHERE status = 'pending' RETURNING status`; expiry is evaluated in the same statement. The in-memory store mirrors the single-use state transition.
+- **Orchestrator:** removed the earlier separate expiry write; concurrent callers now compete for one atomic decision and only the first pending-state transition can succeed.
+- **Tests added:** concurrent approval decision test and parameterized SQL assertion for the atomic Postgres transition.
+- **CI improvements:** added `npm run typecheck` (`tsc --noEmit`) and configured the OSIRIS CI job to execute it after Vitest.
+- **Evidence commits:** `f0e5b43`, `0939076`, `7591ae1`, `d944026`, `8509e13`, `8ee1713`, `e65b960`, `9d4f3e6`, `36f53da`.
+- **Verification:** GitHub Actions runs were observed queued for commits `e65b960` and `9d4f3e6`; completion/results have not yet been confirmed. No test or typecheck pass is claimed.
+- **Remaining security gap:** atomicity prevents duplicate decisions, but does not authenticate the device or prove it belongs to the task owner. Route-level authorization and execution-time action binding remain required.
