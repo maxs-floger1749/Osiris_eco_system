@@ -1,6 +1,34 @@
+import { InMemoryTaskStore } from '../../lib/assistant-runtime';
 import { describe, expect, it } from 'vitest';
 import { parseRssJobs } from '../automation/rss-freelance-adapter';
 import { PostgresTaskStore, type PgQueryable } from '../storage/pg-store';
+
+describe('InMemoryTaskStore', () => {
+  it('rejects stale and duplicate task versions while accepting newer versions', async () => {
+    const store = new InMemoryTaskStore();
+    const task = {
+      taskId: 'memory-cas-task',
+      userId: 'u-1',
+      originDeviceId: 'd-1',
+      originPlatform: 'web' as const,
+      inputMode: 'text' as const,
+      prompt: 'CAS',
+      status: 'queued' as const,
+      budget: { maxSteps: 2, maxToolCallsPerStep: 1, maxTotalTokens: 1000, timeoutMs: 10000, maxExternalRequests: 2 },
+      grantedScopes: [],
+      steps: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      version: 1,
+    };
+    await store.save(task);
+    await expect(store.save({ ...task })).rejects.toThrow(/stale task version/);
+    await expect(store.save({ ...task, version: 0 })).rejects.toThrow(/stale task version/);
+    await store.save({ ...task, version: 2, status: 'running' });
+    expect((await store.get(task.taskId))?.version).toBe(2);
+    expect((await store.get(task.taskId))?.status).toBe('running');
+  });
+});
 
 describe('parseRssJobs', () => {
   it('parses valid HTTPS RSS items and strips HTML', () => {
