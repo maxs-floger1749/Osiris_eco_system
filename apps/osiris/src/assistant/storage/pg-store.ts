@@ -12,6 +12,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function decodeExternalRequestsUsed(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
 function decodeStoredUsage(value: unknown): AssistantTask['llmUsage'] {
   if (!isRecord(value)) return undefined;
   const usage: NonNullable<AssistantTask['llmUsage']> = {};
@@ -82,7 +86,7 @@ export class PostgresTaskStore implements TaskStore {
         task.inputMode,
         task.prompt,
         task.status,
-        JSON.stringify({ ...task.budget, _osirisLlmUsage: task.llmUsage ?? null, _osirisLlmProvider: task.llmProvider ?? null }),
+        JSON.stringify({ ...task.budget, _osirisLlmUsage: task.llmUsage ?? null, _osirisLlmProvider: task.llmProvider ?? null, _osirisExternalRequestsUsed: task.externalRequestsUsed ?? 0 }),
         JSON.stringify(task.grantedScopes ?? []),
         task.resultSummary ?? null,
         JSON.stringify(task.artifactUrls ?? []),
@@ -120,7 +124,7 @@ export class PostgresTaskStore implements TaskStore {
 
     const parsedBudget: unknown = typeof row.budget === 'string' ? JSON.parse(row.budget) : row.budget;
     const storedBudget = isRecord(parsedBudget) ? parsedBudget : {};
-    const { _osirisLlmUsage, _osirisLlmProvider, ...budget } = storedBudget;
+    const { _osirisLlmUsage, _osirisLlmProvider, _osirisExternalRequestsUsed, ...budget } = storedBudget;
     const llmUsage = decodeStoredUsage(_osirisLlmUsage);
     const llmProvider = typeof _osirisLlmProvider === 'string' && _osirisLlmProvider.trim()
       ? _osirisLlmProvider
@@ -138,6 +142,7 @@ export class PostgresTaskStore implements TaskStore {
       budget,
       llmUsage,
       llmProvider,
+      externalRequestsUsed: decodeExternalRequestsUsed(_osirisExternalRequestsUsed),
       grantedScopes: row.granted_scopes ?? [],
       pendingApproval: pending ? {
         approvalId: pending.approval_id,
