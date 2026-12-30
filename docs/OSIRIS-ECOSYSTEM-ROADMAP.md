@@ -250,7 +250,7 @@ Inspected on the `main` branch:
 
 #### Phase 0 — Baseline audit and reproducible builds
 - [ ] NOT STARTED — Inventory allowed files and modules without accessing prohibited paths.
-- [ ] NOT STARTED — Audit `core/brain/`, `apps/osiris/src/assistant/`, `assistant-runtime.ts`, model integrations, memory stores, and approval code.
+- [~] IN PROGRESS — Audit `core/brain/`, `apps/osiris/src/assistant/`, `assistant-runtime.ts`, model integrations, memory stores, and approval code. **Partial (2026-12-30):** Python Brain memory/orchestrator/server/guard and TypeScript assistant orchestrator, tool registry, runtime bootstrap, Postgres stores, and security policy inspected. Duplicate Brain paths and approval concurrency/auth gaps documented; full route/tool/migration audit remains.
 - [ ] NOT STARTED — Reconcile Compose build contexts, environment templates, service ports, and health checks.
 - [ ] NOT STARTED — Run and record per-module lint, unit tests, type checks, and builds in a safe environment.
 - [ ] NOT STARTED — Establish module ownership, dependency map, source provenance, and baseline CI coverage.
@@ -421,3 +421,20 @@ The GitHub search is a rolling discovery process, not a literal exhaustive scan 
 - **Evidence commits:** `0e4634d`, `e557b10`, `91858a1`.
 - **Verification:** no GitHub Actions run was returned for the latest branch commit; tests have not been executed. Do not treat this as passing.
 - **Security limitation:** this is a persistence/state-machine layer only. The FastAPI approval listing endpoint is not an authenticated approval interface; no approval mutation endpoint or action executor was added. A future authenticated service must verify identity, scope, expiry, and current state at execution time. Keyword detection still only creates a request and is not an enforcement boundary.
+
+
+### 2026-12-30 — TypeScript assistant hard-timeout implementation (working branch)
+
+- **Branch:** `osiris/research-integration-phase-1`.
+- **Implemented:** missing shared TypeScript tool contract; hard timeout and parent-cancellation race in `ToolRegistry`; positive finite timeout validation.
+- **Tests added:** non-cooperative tool timeout, parent cancellation, required-scope rejection, invalid timeout registration.
+- **Evidence commits:** `e121628`, `af75ece`, `5208a86`.
+- **Verification:** no GitHub Actions run was returned for the latest branch commit; tests/build not executed. No pass claimed.
+- **Remaining:** inspect all tool adapters and API routes; verify TypeScript compilation; make tool cancellation cooperative and external operations idempotent; enforce all execution budget dimensions; reconcile TypeScript runtime with Python Brain.
+
+### 2026-12-30 — Phase 0 assistant architecture findings
+
+- Python `core/brain` and TypeScript `apps/osiris/src/assistant` both implement planning/orchestration and memory-facing functionality. Canonical Brain selection remains open.
+- TypeScript runtime can use process-local in-memory stores without `DATABASE_URL`; those stores are not durable across restarts.
+- Postgres task persistence, approval concurrency, device ownership authorization, and execution-time approval revalidation require further work.
+- Tool timeout now bounds how long the orchestrator waits, but cannot forcibly stop a non-cooperative external side effect. Do not equate timeout with rollback.
