@@ -23,7 +23,6 @@ describe('parseRwsCameras', () => {
       city: 'Amersfoort',
       country: 'Netherlands',
       external_url: 'https://stream.inmoves.nl/62/embed',
-      external_url: 'https://stream.inmoves.nl/62/embed',
       source: 'Rijkswaterstaat',
     }]);
   });
