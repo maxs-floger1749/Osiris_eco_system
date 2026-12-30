@@ -16,7 +16,7 @@ export interface PlannedAction {
 }
 
 export interface TaskPlanner {
-  plan(task: AssistantTask): Promise<PlannedAction[]>;
+  plan(task: AssistantTask, signal?: AbortSignal): Promise<PlannedAction[]>;
 }
 
 export interface TaskStore {
@@ -136,7 +136,7 @@ export class IntelligenceOrchestrator {
         task.status = 'planning';
         await this.persistAndNotify(task);
 
-        const actions = await this.planner.plan(task);
+        const actions = await this.planner.plan(task, abortController.signal);
         if (actions.length > task.budget.maxSteps) {
           throw new Error(`Plan exceeds maxSteps budget (${actions.length} > ${task.budget.maxSteps})`);
         }
