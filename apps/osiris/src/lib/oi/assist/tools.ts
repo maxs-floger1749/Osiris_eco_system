@@ -498,21 +498,6 @@ export async function runCall(call: Call, site: Site, signal?: AbortSignal): Pro
       if (!id) return fail('recon', `Unknown recon tool "${str(a.tool ?? a.name)}". Tools: ${RECON_TOOLS.join(', ')}`);
       const target = str(a.target ?? a.query ?? a.ip ?? a.domain ?? a.address ?? a.number ?? a.user ?? a.email ?? a.host, 200);
 
-      // self_track: the reader's own public-IP location, via /api/geo.
-      if (id === 'self_track') {
-        let geo: Record<string, unknown>;
-        try { geo = await fetch('/api/geo', { signal }).then(r => r.json()); }
-        catch { return fail('recon', 'Could not reach the geolocation service'); }
-        const lat = numIn(geo.lat, -90, 90), lng = numIn(geo.lon ?? geo.lng, -180, 180);
-        if (geo.status !== 'success' || lat === null || lng === null) return fail('recon', 'Could not locate your connection');
-        const label = [str(geo.city), str(geo.country)].filter(Boolean).join(', ') || 'Your connection';
-        site.flyTo(lat, lng, 9);
-        site.highlight({ points: [{ lat, lng, label }], area: null });
-        return ok('recon', `Self track: ${label} (${lat.toFixed(2)}, ${lng.toFixed(2)})${geo.isp ? ` · ${str(geo.isp)}` : ''}`,
-          { tool: 'self_track', ...geo },
-          { kind: 'show', title: `Self track · ${label}`, items: [{ label, detail: [str(geo.isp), str(geo.as)].filter(Boolean).join(' · ') || undefined, lat, lng }, ...reconFields(geo).slice(0, 6)] });
-      }
-
       if (!target) return fail('recon', `The ${RECON_LABEL[id]} lookup needs a target`);
       const req = reconRequest(id, target);
       if (!req) return fail('recon', `The ${RECON_LABEL[id]} lookup is not available here`);
