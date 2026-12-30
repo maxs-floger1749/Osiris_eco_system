@@ -17,6 +17,12 @@ describe('SSRF address validation', () => {
     expect(parseIPv4('0x7f.0.0.1')).toBeNull();
   });
 
+  it('rejects ambiguous numeric IPv4 spellings before DNS resolution', async () => {
+    await expect(validateHost('0177.0.0.1')).resolves.toMatchObject({ ok: false });
+    await expect(validateHost('2130706433')).resolves.toMatchObject({ ok: false });
+    await expect(validateHost('0x7f.0.0.1')).resolves.toMatchObject({ ok: false });
+  });
+
   it('rejects private, loopback and link-local IPv4 destinations', async () => {
     for (const address of ['10.0.0.1', '172.16.0.1', '192.168.1.1', '127.0.0.1', '169.254.169.254']) {
       await expect(validateHost(address)).resolves.toMatchObject({ ok: false });
