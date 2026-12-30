@@ -1,4 +1,4 @@
-import type { PlannedAction, TaskPlanner } from './orchestrator';
+import type { PlannedAction, PlannerResult, TaskPlanner } from './orchestrator';
 import type { AssistantTask } from './task-types';
 import type { ToolRegistry } from './tool-registry';
 import { normalizeOllamaUsage } from './llm-usage';
@@ -96,7 +96,7 @@ export class RoutedTaskPlanner implements TaskPlanner {
     private readonly cloud?: TaskPlanner,
   ) {}
 
-  async plan(task: AssistantTask, signal?: AbortSignal): Promise<PlannedAction[]> {
+  async plan(task: AssistantTask, signal?: AbortSignal): Promise<PlannedAction[] | PlannerResult> {
     if (this.mode === 'api') {
       if (!this.cloud) throw new Error('API planner mode requires a configured cloud planner');
       return this.cloud.plan(task, signal);
