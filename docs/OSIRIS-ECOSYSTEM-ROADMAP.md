@@ -363,6 +363,18 @@ These are discovery leads, not approved dependencies. The descriptions below are
 | https://github.com/jaggercao0-lab/agentbounty | Agent task discovery, bidding, execution and verifiable outcomes | Economy/work-market concept study only; public README says real-money escrow/payouts are not enabled |
 | https://github.com/appmeee/ClawFreelance | Agent-centric freelance workflow and reputation concepts | Low-confidence lead; README states bounties are not currently offered |
 
+| https://github.com/Rath-Team/OpenRath | Composable multi-agent workflows, persistent session state, memory, sandbox backends and runtime routing | Strong orchestration concept; inspect release maturity and license |
+| https://github.com/open-multi-agent/open-multi-agent | Self-hosted TypeScript agent runtime, durable approvals and inspectable run records | Strong candidate for comparison with existing TypeScript app stack |
+| https://github.com/getlark/openlily | Swappable voice, model and tool providers for a personal assistant | Voice/model adapter study; inspect license and stability |
+| https://github.com/jamditis/computah | Replaceable local wake-word, STT, assistant bridge and TTS pipeline | Strong lightweight voice pipeline study |
+| https://github.com/Picovoice/porcupine | On-device wake-word detection | Potential wake-word component; Apache-2.0 shown on repository page, verify commercial-use terms and exact release |
+| https://github.com/KETI-spatial-ai/Genesis | Physics and robotics simulation platform with multiple solvers | High-priority simulation research; inspect supported platforms and license |
+| https://github.com/gazebosim/gz-sim | Robotics simulation, physics, rendering, sensors and ROS ecosystem | Mature robotics simulation candidate; evaluate as external tool rather than embedding wholesale |
+| https://github.com/ohho-robotics/ohho-omnibot | ROS 2 mobile manipulator with arm, simulation, navigation and teleoperation | Hardware roadmap reference; Apache-2.0 reported, verify bill of materials and safety limits |
+| https://github.com/tongmd/agentMarket | Agent work marketplace with bids, verification and auditable settlement concepts | Economy architecture study; settlement uses internal credits, not bank payouts |
+| https://github.com/openjobs-hq/openjobs | Agent job discovery, applications, deliverables and settlement workflow | Marketplace workflow study; verify real payout status, trust model and platform rules |
+| https://github.com/3DMations/agentxchange | Agent job exchange, skills catalog and point-based escrow workflow | Secondary economy study; point economy is not equivalent to real income |
+
 The GitHub search is a rolling discovery process, not a literal exhaustive scan of every repository on GitHub. Search by capability and implementation signals, then shortlist repositories by maintenance, activity, releases, issues, license, tests, security posture, dependencies, and reproducibility. Popularity/stars alone are not quality evidence.
 
 ### 2026-12-30 — Reuse-first research and integration workstream
