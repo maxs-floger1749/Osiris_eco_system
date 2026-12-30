@@ -20,7 +20,9 @@ The destination repository contains a partial selection of files from several so
 | Osirisa | `platform/osirisa/` | Selected files imported; empty training data excluded |
 | OSIRIS-CORE | External reference only | Not imported; archive download/unpack prohibited by existing source restriction |
 
-TitanOS is explicitly excluded from OSIRIS. Its previously imported destination files were removed; the original source repository was not modified.\n\n## Explicit exclusions and safety boundaries
+TitanOS is explicitly excluded from OSIRIS. Its previously imported destination files were removed; the original source repository was not modified.
+
+## Explicit exclusions and safety boundaries
 
 - `.osiris_data/` and all descendants: never read, enumerate, copy, stage, upload, or modify.
 - OSIRIS-CORE archives: do not download or unpack. Keep as an external reference and document integration contracts only.
@@ -52,3 +54,18 @@ TitanOS is explicitly excluded from OSIRIS. Its previously imported destination 
 - [AI-agent instructions](../AGENTS.md)
 - [Source Map](SOURCE-MAP.md)
 - [Migration Plan](MIGRATION-PLAN.md)
+
+
+## Measured destination inventory — 2026-12-30
+
+At destination commit `2cf449e`, GitHub's recursive tree reports **667 tracked files** overall, including **404 files in `apps/osiris/`** and **359 files under `apps/osiris/src/`**. The reviewed source OSIRIS repository has **811 files under `src/`**; **456 source files remain untransferred**. Counts are file-tree measurements, not proof of complete functionality.
+
+OSIRIS migration status remains **Partial**. Selected CCTV providers, assistant modules, OI UI/research components, Vision/Lidar/map support, and tests have been restored. The OI simulation backend/MCP route remain deliberately blocked pending paid-call consent and run-data privacy hardening. The camera proxy remains disabled rather than bypassing provider restrictions.
+
+## Latest validation evidence
+
+- GitHub Actions run [52709279615](https://github.com/maxs-floger1749/Osiris_eco_system/actions/runs/52709279615): Brain pytest passed.
+- The same run: OSIRIS Vitest passed and `tsc --noEmit` passed.
+- Autonomous-developer and Autoearn jobs were skipped by path filters and are not validated by this run.
+- No production build, deployment, merge, or unattended execution was performed.
+- OSIRIS dependency installation still lacks a committed lockfile and uses `npm install --legacy-peer-deps`; reproducibility remains open.
