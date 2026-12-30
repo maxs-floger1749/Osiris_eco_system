@@ -8,12 +8,13 @@ export interface GeminiClientConfig {
   model?: string;
 }
 
-async function callGeminiJson(config: GeminiClientConfig, systemPrompt: string, userPrompt: string): Promise<string> {
+async function callGeminiJson(config: GeminiClientConfig, systemPrompt: string, userPrompt: string, signal?: AbortSignal): Promise<string> {
   const model = config.model ?? 'gemini-2.5-flash';
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
   const res = await fetch(url, {
     method: 'POST',
+    signal,
     headers: {
       'Content-Type': 'application/json',
       'x-goog-api-key': config.apiKey,
@@ -42,7 +43,7 @@ export class LlmTaskPlanner implements TaskPlanner {
     private readonly config: GeminiClientConfig,
   ) {}
 
-  async plan(task: AssistantTask): Promise<PlannedAction[]> {
+  async plan(task: AssistantTask, signal?: AbortSignal): Promise<PlannedAction[]> {
     const tools = this.registry.list();
     const systemPrompt = [
       'Ты планировщик задач OSIRIS. Верни JSON-массив шагов: [{"title":"...","toolName":"...","input":{}}].',
@@ -50,7 +51,7 @@ export class LlmTaskPlanner implements TaskPlanner {
       `Доступные инструменты: ${JSON.stringify(tools)}`,
     ].join('\n');
 
-    const raw = await callGeminiJson(this.config, systemPrompt, `Задача пользователя: ${task.prompt}`);
+    const raw = await callGeminiJson(this.config, systemPrompt, `Задача пользователя: ${task.prompt}`, signal);
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) {
       throw new Error('Planner returned non-array JSON');
