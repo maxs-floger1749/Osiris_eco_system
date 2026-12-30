@@ -159,6 +159,27 @@ export class PostgresTaskStore implements TaskStore {
     );
   }
 
+  async resolveApprovalAtomic(
+    approvalId: string,
+    decision: 'approved' | 'rejected',
+    deviceId: string,
+    decidedAt: string,
+  ): Promise<'approved' | 'rejected' | 'expired' | undefined> {
+    const result = await this.db.query<{ status: 'approved' | 'rejected' | 'expired' }>(
+      `UPDATE approval_requests
+       SET status = CASE
+             WHEN expires_at <= $4::timestamptz THEN 'expired'
+             ELSE $2
+           END,
+           decided_by_device_id = $3,
+           decided_at = $4::timestamptz
+       WHERE approval_id = $1 AND status = 'pending'
+       RETURNING status`,
+      [approvalId, decision, deviceId, decidedAt],
+    );
+    return result.rows[0]?.status;
+  }
+
   async getApproval(approvalId: string): Promise<ApprovalRequest | undefined> {
     const res = await this.db.query<Record<string, any>>(
       `SELECT * FROM approval_requests WHERE approval_id = $1`,
