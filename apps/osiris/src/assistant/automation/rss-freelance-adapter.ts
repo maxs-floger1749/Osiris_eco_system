@@ -37,18 +37,53 @@ export function parseRssJobs(xml: string, sourceName: string, defaultSkills: str
   }).filter((j) => j.title.length > 0 && j.url.startsWith('https://'));
 }
 
+async function readBoundedText(response: Response, maxBytes: number): Promise<string | null> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 export class RssFreelanceSourceAdapter implements FreelanceSourceAdapter {
   constructor(
     public readonly sourceName: string,
     private readonly feedUrl: string,
     private readonly defaultSkills: string[],
   ) {
-    if (!feedUrl.startsWith('https://')) {
-      throw new Error('RSS feedUrl must use HTTPS');
+    let parsed: URL;
+    try {
+      parsed = new URL(feedUrl);
+    } catch {
+      throw new Error('RSS feedUrl must be a valid HTTPS URL');
+    }
+    if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password) {
+      throw new Error('RSS feedUrl must be HTTPS without embedded credentials');
     }
   }
 
   async fetchRecentJobs(limit = 10): Promise<FreelanceJob[]> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) return [];
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10_000);
     try {
@@ -56,8 +91,8 @@ export class RssFreelanceSourceAdapter implements FreelanceSourceAdapter {
       if (!res.ok) return [];
       const length = Number(res.headers.get('content-length') || 0);
       if (length > 2_000_000) return [];
-      const xml = await res.text();
-      if (xml.length > 2_000_000 || !Number.isInteger(limit) || limit < 1 || limit > 100) return [];
+      const xml = await readBoundedText(res, 2_000_000);
+      if (xml === null) return [];
       return parseRssJobs(xml, this.sourceName, this.defaultSkills).slice(0, limit);
     } catch {
       return [];
