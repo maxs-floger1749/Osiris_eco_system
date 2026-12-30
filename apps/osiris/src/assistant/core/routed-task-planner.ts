@@ -17,18 +17,19 @@ export class OllamaTaskPlanner implements TaskPlanner {
   ) {}
 
   async plan(task: AssistantTask, signal?: AbortSignal): Promise<PlannedAction[]> {
-    const baseUrl = (this.config.baseUrl ?? process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434').replace(/\/+$/, '');
+    const baseUrl = (this.config.baseUrl ?? process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434').replace(/\\/+$/, '');
     const model = this.config.model ?? process.env.OLLAMA_MODEL ?? 'qwen2.5:3b';
     const tools = this.registry.list();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.config.timeoutMs ?? 60_000);
-
-    try {
-      const onParentAbort = () => controller.abort();
+    const timeoutMs = this.config.timeoutMs ?? 60_000;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error('Ollama planner timeout must be a positive finite number');
+    const onParentAbort = () => controller.abort();
     if (signal?.aborted) controller.abort();
     else signal?.addEventListener('abort', onParentAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-    const responsePromise = fetch(`${baseUrl}/api/chat`, {
+    try {
+      const response = await fetch(`${baseUrl}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
@@ -44,7 +45,7 @@ export class OllamaTaskPlanner implements TaskPlanner {
                 'Используй только инструменты из списка. Не выдумывай инструменты. Если задача не требует инструмента, верни [].',
                 'Не выполняй действия и не утверждай, что они выполнены. Только составь план.',
                 `Доступные инструменты: ${JSON.stringify(tools)}`,
-              ].join('\n'),
+              ].join('\\n'),
             },
             { role: 'user', content: `Задача: ${task.prompt}` },
           ],
@@ -53,20 +54,18 @@ export class OllamaTaskPlanner implements TaskPlanner {
       });
 
       if (!response.ok) throw new Error(`Ollama planner HTTP ${response.status}`);
-      const response = await responsePromise;
       const payload = (await response.json()) as { message?: { content?: string } };
       const raw = payload.message?.content;
       if (typeof raw !== 'string' || !raw.trim()) throw new Error('Ollama planner returned an empty response');
 
       const parsed = JSON.parse(raw) as unknown;
       if (!Array.isArray(parsed)) throw new Error('Ollama planner returned non-array JSON');
-      // Older persisted tasks may predate execution budgets; retain the orchestrator default.
       const maxSteps = task.budget?.maxSteps ?? 10;
       if (parsed.length > maxSteps) throw new Error(`Ollama planner exceeded the task step budget (${parsed.length} > ${maxSteps})`);
 
       const available = new Set(tools.map((tool) => tool.name));
       return parsed.map((item, index) => {
-        if (!item || typeof item !== 'object') throw new Error(`Invalid planner step at index ${index}`);
+        if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error(`Invalid planner step at index ${index}`);
         const candidate = item as Record<string, unknown>;
         if (typeof candidate.title !== 'string' || !candidate.title.trim() || typeof candidate.toolName !== 'string' || !candidate.toolName.trim()) {
           throw new Error(`Planner step ${index} is missing title or toolName`);
@@ -76,7 +75,7 @@ export class OllamaTaskPlanner implements TaskPlanner {
           throw new Error(`Planner input for step ${index} must be an object`);
         }
         return {
-          title: candidate.title.slice(0, 140),
+          title: candidate.title.trim().slice(0, 140),
           toolName: candidate.toolName,
           input: (candidate.input ?? {}) as Record<string, unknown>,
         };
@@ -95,7 +94,7 @@ export class RoutedTaskPlanner implements TaskPlanner {
     private readonly cloud?: TaskPlanner,
   ) {}
 
-  async plan(task: AssistantTask): Promise<PlannedAction[]> {
+  async plan(task: AssistantTask, signal?: AbortSignal): Promise<PlannedAction[]> {
     if (this.mode === 'api') {
       if (!this.cloud) throw new Error('API planner mode requires a configured cloud planner');
       return this.cloud.plan(task, signal);
@@ -103,8 +102,9 @@ export class RoutedTaskPlanner implements TaskPlanner {
     if (this.mode === 'coop' && this.cloud) {
       try {
         return await this.local.plan(task, signal);
-      } catch {
-        return this.cloud.plan(task);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        return this.cloud.plan(task, signal);
       }
     }
     return this.local.plan(task, signal);
