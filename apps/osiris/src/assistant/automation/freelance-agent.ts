@@ -58,7 +58,10 @@ export class FreelanceAutonomousAgent {
     supportedSkills: string[],
     maxJobs = 3,
   ): Promise<FreelanceCycleReport[]> {
-    if (!Number.isInteger(maxJobs) || maxJobs < 0 || maxJobs > 10) {\n      throw new RangeError('maxJobs must be an integer between 0 and 10');\n    }\n    const discovered: FreelanceJob[] = [];
+    if (!Number.isInteger(maxJobs) || maxJobs < 0 || maxJobs > 10) {
+      throw new RangeError('maxJobs must be an integer between 0 and 10');
+    }
+    const discovered: FreelanceJob[] = [];
     for (const src of this.sources) {
       const jobs = await src.fetchRecentJobs(10);
       discovered.push(...jobs);
@@ -111,8 +114,9 @@ export class FreelanceAutonomousAgent {
         sourceType: 'reflection',
         sourceRef: job.url,
         observedAt: now,
-        confidence: 0.9,
-        // Reflection is an unverified hypothesis until a human or trusted source checks it.\n      verified: false,
+        confidence: 0.5,
+        // Reflection is an unverified hypothesis until a human or trusted source checks it.
+        verified: false,
       },
       createdAt: now,
       updatedAt: now,
