@@ -1,3 +1,5 @@
+import { normalizeGeminiUsage, normalizeOpenAiUsage, type LlmUsage } from './llm-usage';
+
 export interface LlmProviderEndpoint {
   name: string;
   kind: 'gemini' | 'openai_compatible';
@@ -13,16 +15,16 @@ export class MultiModelRouter {
     }
   }
 
-  async completeJson(systemPrompt: string, userPrompt: string): Promise<{ provider: string; text: string }> {
+  async completeJson(systemPrompt: string, userPrompt: string): Promise<{ provider: string; text: string; usage?: LlmUsage }> {
     const errors: string[] = [];
 
     for (const p of this.providers) {
       try {
-        const text =
+        const result =
           p.kind === 'gemini'
             ? await this.callGemini(p, systemPrompt, userPrompt)
             : await this.callOpenAiCompatible(p, systemPrompt, userPrompt);
-        return { provider: p.name, text };
+        return { provider: p.name, ...result };
       } catch (err) {
         errors.push(`${p.name}: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -31,7 +33,7 @@ export class MultiModelRouter {
     throw new Error(`All LLM providers failed -> ${errors.join(' | ')}`);
   }
 
-  private async callGemini(p: LlmProviderEndpoint, sys: string, user: string): Promise<string> {
+  private async callGemini(p: LlmProviderEndpoint, sys: string, user: string): Promise<{ text: string; usage?: LlmUsage }> {
     const url = `${p.baseUrl.replace(/\/+$/, '')}/models/${encodeURIComponent(p.model)}:generateContent`;
     const res = await fetch(url, {
       method: 'POST',
@@ -49,10 +51,10 @@ export class MultiModelRouter {
     const data = (await res.json()) as any;
     const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
     if (typeof text !== 'string' || !text.trim()) throw new Error('Empty response');
-    return text;
+    return { text, usage: normalizeGeminiUsage(data?.usageMetadata) };
   }
 
-  private async callOpenAiCompatible(p: LlmProviderEndpoint, sys: string, user: string): Promise<string> {
+  private async callOpenAiCompatible(p: LlmProviderEndpoint, sys: string, user: string): Promise<{ text: string; usage?: LlmUsage }> {
     const url = `${p.baseUrl.replace(/\/+$/, '')}/chat/completions`;
     const res = await fetch(url, {
       method: 'POST',
@@ -73,6 +75,6 @@ export class MultiModelRouter {
     const data = (await res.json()) as any;
     const text = data?.choices?.[0]?.message?.content;
     if (typeof text !== 'string' || !text.trim()) throw new Error('Empty response');
-    return text;
+    return { text, usage: normalizeOpenAiUsage(data?.usage) };
   }
 }
