@@ -226,9 +226,11 @@ export class IntelligenceOrchestrator {
 
     const abortController = new AbortController();
     this.activeAbortControllers.set(task.taskId, abortController);
+    const globalTimer = setTimeout(() => abortController.abort(), task.budget.timeoutMs);
     try {
       return await this.executeRemainingSteps(task, abortController.signal, true);
     } finally {
+      clearTimeout(globalTimer);
       this.activeAbortControllers.delete(task.taskId);
     }
   }
