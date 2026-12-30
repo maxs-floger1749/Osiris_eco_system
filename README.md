@@ -16,3 +16,13 @@
 - **infrastructure/**, **shared/**, **docs/**, **tests/** — общие модули, деплой и документация.
 
 > **Примечание:** Тяжёлый репозиторий OSIRIS-CORE (1,6 ГБ) подключается как внешний источник и не хранится внутри монорепозитория.
+
+
+## Product direction and AI-agent coordination
+
+The canonical product intent and current long-term scope are maintained in:
+- [OSIRIS Ecosystems Master Roadmap](docs/OSIRIS-ECOSYSTEM-ROADMAP.md)
+- [OSIRIS Product and Architecture Charter](docs/architecture/OSIRIS-CHARTER.md)
+- [Instructions for AI agents](AGENTS.md)
+
+All agents must read these documents before making changes. Roadmap status must be evidence-based; unchecked items are not complete.
