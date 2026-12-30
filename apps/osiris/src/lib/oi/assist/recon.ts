@@ -16,7 +16,6 @@ export type ReconTool = typeof RECON_TOOLS[number];
 
 /** Words a model is likely to use for a tool, mapped to its id. */
 const ALIAS: Record<string, ReconTool> = {
-  self: 'self_track', selftrack: 'self_track', me: 'self_track', locate: 'self_track', my_location: 'self_track', track: 'self_track',
   scanner: 'shodan', port_scan: 'shodan', portscan: 'shodan', ports: 'shodan', sweep: 'shodan', iot: 'shodan', device: 'shodan',
   domain: 'dns', breach: 'leaks', breaches: 'leaks', email: 'leaks', wallet: 'crypto', address: 'crypto', chain: 'crypto',
   user: 'username', handle: 'username', reputation: 'threats', threat: 'threats', asn: 'bgp', cert: 'certs', certificates: 'certs',
@@ -29,7 +28,7 @@ export function reconToolId(v: string): ReconTool | null {
 }
 
 export const RECON_LABEL: Record<ReconTool, string> = {
-  self_track: 'Self track', shodan: 'Shodan IoT', dns: 'DNS', whois: 'WHOIS', certs: 'Certificates',
+  shodan: 'Shodan IoT', dns: 'DNS', whois: 'WHOIS', certs: 'Certificates',
   ssl: 'SSL/TLS', subdomains: 'Subdomains', headers: 'Headers', tech: 'Tech detect', bgp: 'BGP route',
   mac: 'MAC vendor', phone: 'Phone intel', username: 'Username hunt', github: 'GitHub recon',
   threats: 'Threat intel', leaks: 'Data leaks', crypto: 'Chain intel', vuln: 'Vuln sweep',
@@ -61,7 +60,6 @@ export function reconRequest(tool: ReconTool, target: string): { url: string; ex
     case 'vuln': case 'ssl': case 'subdomains': case 'headers': case 'tech':
       return { url: `/api/scanner?target=${t}&type=${tool}` };
     case 'leaks': return { url: `https://api.xposedornot.com/v1/breach-analytics?email=${t}`, external: true };
-    case 'self_track': return null;
   }
 }
 
