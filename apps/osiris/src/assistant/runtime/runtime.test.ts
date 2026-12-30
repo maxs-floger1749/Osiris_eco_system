@@ -71,12 +71,17 @@ describe('PostgresTaskStore', () => {
       status: 'queued',
       budget: { maxSteps: 5, maxToolCallsPerStep: 2, maxTotalTokens: 10000, timeoutMs: 30000, maxExternalRequests: 5 },
       grantedScopes: [],
-      steps: [],
+      steps: [{ stepId: 's-1', order: 1, title: 'step', toolName: 'memory.search', status: 'pending', actionInput: { text: 'safe' } }],
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       version: 1,
     });
     expect(calls).toHaveLength(1);
     expect(calls[0].sql).toContain('INSERT INTO assistant_tasks');
+    expect(calls[0].sql).toContain('jsonb_to_recordset');
+    expect(JSON.parse(String(calls[0].params?.[15]))).toEqual([{
+      step_id: 's-1', step_order: 1, title: 'step', tool_name: 'memory.search',
+      status: 'pending', started_at: null, finished_at: null, error: null, action_input: { text: 'safe' },
+    }]);
   });
 });
