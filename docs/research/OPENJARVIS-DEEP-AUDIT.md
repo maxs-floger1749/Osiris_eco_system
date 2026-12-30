@@ -107,3 +107,18 @@ Do **not** copy or activate the upstream sandbox or approval implementation as-i
 - tests proving that approvals cannot be replayed, widened or applied to a different action payload.
 
 These findings are static source observations. No Docker/Podman container was started and no sandbox tests were executed.
+
+
+## OSIRIS implementation follow-up — 2026-12-30
+
+A focused provenance-aware memory slice was implemented in the OSIRIS Brain, using the upstream design principle that stored facts carry provenance and untrusted facts must not enter model-facing context. This is an OSIRIS-native implementation; no OpenJarvis source file was copied.
+
+- Target implementation: `core/brain/memory.py`.
+- Brain call-site update: `core/brain/orchestrator.py` marks model-generated thoughts and local fallback summaries as `untrusted` audit entries.
+- Trust tiers: `auto`, `trusted`, and `untrusted`; unknown tiers are rejected.
+- Recall policy: only `auto` and `trusted` entries are returned by default. Existing rows from pre-provenance databases are migrated as `legacy` and excluded until explicitly reviewed.
+- Review: promotion requires both the exact memory ID and exact stored text, preventing stale or mismatched promotion.
+- Tests: five pytest cases added for normal writes, quarantine, exact-match promotion, invalid tiers, and legacy schema migration.
+- CI: Brain test job added for changes under `core/brain/**`.
+
+**Current status:** implementation and tests are committed to the working branch; tests have not yet been executed. This is partial progress, not a production-ready memory security system. The implementation does not yet provide a complete authenticated review API, scanner-backed automatic trust assignment, cross-process concurrency guarantees, retention/deletion controls, or recovery tests. Model/tool-derived facts must remain untrusted until a validated ingestion path is implemented.
