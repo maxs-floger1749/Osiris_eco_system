@@ -450,3 +450,12 @@ The GitHub search is a rolling discovery process, not a literal exhaustive scan 
 - **Evidence commits:** `f0e5b43`, `0939076`, `7591ae1`, `d944026`, `8509e13`, `8ee1713`, `e65b960`, `9d4f3e6`, `36f53da`.
 - **Verification:** GitHub Actions runs were observed queued for commits `e65b960` and `9d4f3e6`; completion/results have not yet been confirmed. No test or typecheck pass is claimed.
 - **Remaining security gap:** atomicity prevents duplicate decisions, but does not authenticate the device or prove it belongs to the task owner. Route-level authorization and execution-time action binding remain required.
+
+
+### 2026-12-30 — First CI evidence and dependency-install correction
+
+- **Verified:** GitHub Actions run `52703063561` completed the Brain pytest job successfully (`python -m pytest core/brain/tests -q`). This confirms the Python Brain tests present at commit `8509e13` passed in CI.
+- **Failure found:** the OSIRIS job failed before tests because the repository has no `package-lock.json`; `npm ci` correctly refused to run, then the fallback `npm install` failed in npm's dependency-tree processing (`Cannot read properties of null (reading 'edgesOut')`). No OSIRIS test or typecheck ran in that attempt.
+- **Correction committed:** replaced the ambiguous `npm ci || npm install` step with `npm install --legacy-peer-deps --no-audit --no-fund` to avoid the current peer-dependency resolution failure. This is a pragmatic temporary install path, not a reproducible lockfile solution.
+- **Evidence:** CI run `52703063561`; corrective commit `447cf72`.
+- **Remaining:** generate and commit a reviewed lockfile in a controlled environment; confirm the new CI install, Vitest, and TypeScript typecheck results. Do not treat the OSIRIS job as passing yet.
