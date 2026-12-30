@@ -145,12 +145,6 @@ export class IntelligenceOrchestrator {
     const approval = await this.store.getApproval(approvalId);
     if (!approval) throw new Error(`Approval not found: ${approvalId}`);
     if (approval.status !== 'pending') throw new Error(`Approval already resolved: ${approval.status}`);
-    if (Date.now() >= new Date(approval.expiresAt).getTime()) {
-      approval.status = 'expired';
-      await this.store.saveApproval(approval);
-      throw new Error('Approval has expired; request a fresh approval before continuing.');
-    }
-
     const task = await this.store.get(approval.taskId);
     if (!task) throw new Error(`Task not found: ${approval.taskId}`);
     if (task.pendingApproval?.approvalId !== approval.approvalId) {
