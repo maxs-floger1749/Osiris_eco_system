@@ -42,6 +42,7 @@ describe('PostgresTaskStore', () => {
 
     expect(status).toBe('approved');
     expect(capturedSql).toContain("status = 'pending'");
+    expect(capturedSql).toContain('expires_at IS NULL');
     expect(capturedSql).toContain('RETURNING status');
     expect(capturedParams).toEqual([
       'approval-1',
