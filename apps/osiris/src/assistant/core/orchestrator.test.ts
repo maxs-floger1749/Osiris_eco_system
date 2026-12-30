@@ -297,6 +297,40 @@ describe('IntelligenceOrchestrator', () => {
     expect(executedInput).toEqual({ text: 'durable payload' });
   });
 
+  it('applies the task timeout to execution resumed after approval', async () => {
+    const { store, sync } = createMemoryDeps();
+    const registry = new ToolRegistry();
+    registry.register({
+      name: 'notes.write',
+      domain: 'documents',
+      description: 'Write note',
+      riskLevel: 'write',
+      requiredScopes: ['notes:write'],
+      timeoutMs: 2_000,
+      async execute() {
+        return await new Promise((resolve) => setTimeout(
+          () => resolve({ ok: true, untrustedExternalData: false, data: {} }),
+          250,
+        ));
+      },
+    });
+    const runtime = new IntelligenceOrchestrator(
+      store, registry,
+      { async plan() { return [{ title: 'Write note', toolName: 'notes.write', input: {} }]; } },
+      sync,
+    );
+    const task = await runtime.submitTask({
+      userId: 'u-resume-timeout', originDeviceId: 'd-owner', originPlatform: 'web',
+      inputMode: 'text', prompt: 'Write note', grantedScopes: ['notes:write'],
+      budget: { timeoutMs: 20 },
+    });
+    const paused = await runtime.runTask(task.taskId);
+    const result = await runtime.resolveApproval(paused.pendingApproval!.approvalId, 'approved', 'd-owner');
+
+    expect(result.status).toBe('failed');
+    expect(result.steps[0].error).toMatch(/aborted|cancel/i);
+  });
+
   it('persists task failure when an approval expires', async () => {
     const { store, sync } = createMemoryDeps();
     const registry = new ToolRegistry();
