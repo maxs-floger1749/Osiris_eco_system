@@ -2,7 +2,7 @@ name: OSIRIS Ecosystem CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'osiris/**' ]
   pull_request:
     branches: [ main ]
 
