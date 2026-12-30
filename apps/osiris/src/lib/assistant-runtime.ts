@@ -26,6 +26,21 @@ class InMemoryTaskStore implements TaskStore {
   async saveApproval(approval: ApprovalRequest): Promise<void> {
     this.approvals.set(approval.approvalId, structuredClone(approval));
   }
+  async resolveApprovalAtomic(
+    approvalId: string,
+    decision: 'approved' | 'rejected',
+    deviceId: string,
+    decidedAt: string,
+  ): Promise<'approved' | 'rejected' | 'expired' | undefined> {
+    const approval = this.approvals.get(approvalId);
+    if (!approval || approval.status !== 'pending') return undefined;
+    const status = Date.parse(approval.expiresAt) <= Date.parse(decidedAt) ? 'expired' : decision;
+    approval.status = status;
+    approval.decidedByDeviceId = deviceId;
+    approval.decidedAt = decidedAt;
+    this.approvals.set(approvalId, structuredClone(approval));
+    return status;
+  }
   async getApproval(approvalId: string): Promise<ApprovalRequest | undefined> {
     const a = this.approvals.get(approvalId);
     return a ? structuredClone(a) : undefined;
