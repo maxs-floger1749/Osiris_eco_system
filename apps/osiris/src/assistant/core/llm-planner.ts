@@ -55,13 +55,33 @@ export class LlmTaskPlanner implements TaskPlanner {
     if (!Array.isArray(parsed)) {
       throw new Error('Planner returned non-array JSON');
     }
-    return parsed
-      .filter((item): item is PlannedAction => Boolean(item && typeof item.toolName === 'string' && typeof item.title === 'string'))
-      .map((item) => ({
-        title: item.title.slice(0, 140),
-        toolName: item.toolName,
-        input: item.input && typeof item.input === 'object' ? item.input : {},
-      }));
+    const maxSteps = task.budget?.maxSteps ?? 10;
+    if (parsed.length > maxSteps) {
+      throw new Error(`Planner exceeded the task step budget (${parsed.length} > ${maxSteps})`);
+    }
+    const available = new Set(tools.map((tool) => tool.name));
+    return parsed.map((item, index): PlannedAction => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw new Error(`Invalid planner step at index ${index}`);
+      }
+      const candidate = item as Record<string, unknown>;
+      if (typeof candidate.title !== 'string' || !candidate.title.trim() ||
+          typeof candidate.toolName !== 'string' || !candidate.toolName.trim()) {
+        throw new Error(`Planner step ${index} is missing title or toolName`);
+      }
+      if (!available.has(candidate.toolName)) {
+        throw new Error(`Planner selected unavailable tool: ${candidate.toolName}`);
+      }
+      if (candidate.input !== undefined &&
+          (!candidate.input || typeof candidate.input !== 'object' || Array.isArray(candidate.input))) {
+        throw new Error(`Planner input for step ${index} must be an object`);
+      }
+      return {
+        title: candidate.title.trim().slice(0, 140),
+        toolName: candidate.toolName,
+        input: (candidate.input ?? {}) as Record<string, unknown>,
+      };
+    });
   }
 }
 
