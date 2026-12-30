@@ -12,18 +12,46 @@ export class PostgresTaskStore implements TaskStore {
   constructor(private readonly db: PgQueryable) {}
 
   async save(task: AssistantTask): Promise<void> {
+    const steps = task.steps.map((step) => ({
+      step_id: step.stepId,
+      step_order: step.order,
+      title: step.title,
+      tool_name: step.toolName ?? null,
+      status: step.status,
+      started_at: step.startedAt ?? null,
+      finished_at: step.finishedAt ?? null,
+      error: step.error ?? null,
+      action_input: step.actionInput ?? {},
+    }));
     await this.db.query(
-      `INSERT INTO assistant_tasks (
-        task_id, project_id, user_id, origin_device_id, origin_platform,
-        input_mode, prompt, status, budget, granted_scopes, result_summary, artifact_urls, version, created_at, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12::jsonb, $13, $14, $15)
-      ON CONFLICT (task_id) DO UPDATE SET
-        status = EXCLUDED.status,
-        result_summary = EXCLUDED.result_summary,
-        artifact_urls = EXCLUDED.artifact_urls,
-        version = EXCLUDED.version,
-        updated_at = EXCLUDED.updated_at,
-        granted_scopes = EXCLUDED.granted_scopes`,
+      `WITH saved_task AS (
+         INSERT INTO assistant_tasks (
+           task_id, project_id, user_id, origin_device_id, origin_platform,
+           input_mode, prompt, status, budget, granted_scopes, result_summary, artifact_urls, version, created_at, updated_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12::jsonb, $13, $14, $15)
+         ON CONFLICT (task_id) DO UPDATE SET
+           status = EXCLUDED.status,
+           result_summary = EXCLUDED.result_summary,
+           artifact_urls = EXCLUDED.artifact_urls,
+           version = EXCLUDED.version,
+           updated_at = EXCLUDED.updated_at,
+           granted_scopes = EXCLUDED.granted_scopes
+         RETURNING task_id
+       )
+       INSERT INTO task_steps (step_id, task_id, step_order, title, tool_name, status, started_at, finished_at, error, action_input)
+       SELECT step.step_id, saved_task.task_id, step.step_order, step.title, step.tool_name, step.status,
+              step.started_at, step.finished_at, step.error, step.action_input
+       FROM saved_task
+       CROSS JOIN jsonb_to_recordset($16::jsonb) AS step(
+         step_id text, step_order integer, title text, tool_name text, status text,
+         started_at timestamptz, finished_at timestamptz, error text, action_input jsonb
+       )
+       ON CONFLICT (step_id) DO UPDATE SET
+         status = EXCLUDED.status,
+         started_at = EXCLUDED.started_at,
+         finished_at = EXCLUDED.finished_at,
+         error = EXCLUDED.error,
+         action_input = EXCLUDED.action_input`,
       [
         task.taskId,
         task.projectId ?? null,
@@ -40,33 +68,9 @@ export class PostgresTaskStore implements TaskStore {
         task.version,
         task.createdAt,
         task.updatedAt,
+        JSON.stringify(steps),
       ],
     );
-
-    for (const step of task.steps) {
-      await this.db.query(
-        `INSERT INTO task_steps (step_id, task_id, step_order, title, tool_name, status, started_at, finished_at, error, action_input)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)
-         ON CONFLICT (step_id) DO UPDATE SET
-           status = EXCLUDED.status,
-           started_at = EXCLUDED.started_at,
-           finished_at = EXCLUDED.finished_at,
-           error = EXCLUDED.error,
-           action_input = EXCLUDED.action_input`,
-        [
-          step.stepId,
-          task.taskId,
-          step.order,
-          step.title,
-          step.toolName ?? null,
-          step.status,
-          step.startedAt ?? null,
-          step.finishedAt ?? null,
-          step.error ?? null,
-          JSON.stringify(step.actionInput ?? {}),
-        ],
-      );
-    }
   }
 
   async get(taskId: string): Promise<AssistantTask | undefined> {
