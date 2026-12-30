@@ -16,6 +16,26 @@ function decodeExternalRequestsUsed(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
+const DEFAULT_EXECUTION_BUDGET: AssistantTask['budget'] = {
+  maxSteps: 10,
+  maxToolCallsPerStep: 4,
+  maxTotalTokens: 120_000,
+  timeoutMs: 180_000,
+  maxExternalRequests: 25,
+};
+
+function decodeExecutionBudget(value: unknown): AssistantTask['budget'] {
+  if (!isRecord(value)) return { ...DEFAULT_EXECUTION_BUDGET };
+  const budget = { ...DEFAULT_EXECUTION_BUDGET };
+  for (const key of Object.keys(DEFAULT_EXECUTION_BUDGET) as Array<keyof AssistantTask['budget']>) {
+    const candidate = value[key];
+    if (typeof candidate === 'number' && Number.isSafeInteger(candidate) && candidate >= 0) {
+      budget[key] = candidate;
+    }
+  }
+  return budget;
+}
+
 function decodeStoredUsage(value: unknown): AssistantTask['llmUsage'] {
   if (!isRecord(value)) return undefined;
   const usage: NonNullable<AssistantTask['llmUsage']> = {};
@@ -139,7 +159,7 @@ export class PostgresTaskStore implements TaskStore {
       inputMode: row.input_mode,
       prompt: row.prompt,
       status: row.status,
-      budget: budget as AssistantTask['budget'],
+      budget: decodeExecutionBudget(budget),
       llmUsage,
       llmProvider,
       externalRequestsUsed: decodeExternalRequestsUsed(_osirisExternalRequestsUsed),
