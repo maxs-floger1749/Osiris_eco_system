@@ -10,7 +10,7 @@ describe('OSIRIS upstream fetch identity', () => {
     const headers = stealthHeaders();
     expect(headers['X-Forwarded-For']).toBeUndefined();
     expect(headers['X-Real-IP']).toBeUndefined();
-    expect(headers['User-Agent']).toContain('OSIRIS');
+    expect(headers['user-agent']).toContain('OSIRIS');
   });
 
   it('preserves caller headers without replacing network identity', async () => {
