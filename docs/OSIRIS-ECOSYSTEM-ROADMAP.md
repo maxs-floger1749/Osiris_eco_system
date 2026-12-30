@@ -35,7 +35,7 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 - [ ] NOT STARTED — Select or adapt one canonical memory interface; prevent duplicate competing memory stores.
 - [ ] NOT STARTED — Implement project memory: goals, requirements, decisions, rejected options, constraints, task state, artifacts, and provenance.
 - [ ] NOT STARTED — Add context retrieval, retention controls, export, and user-directed deletion workflows.
-- [ ] NOT STARTED — Add tests for memory consistency, access control, and recovery.
+- [~] IN PROGRESS — Add tests for memory consistency, access control, and recovery. **Partial (2026-12-30):** provenance filtering, legacy-schema migration, and explicit review-promotion tests added; authorization and recovery tests remain.
 
 ### B. Model Router and model independence
 - [ ] NOT STARTED — Remove mandatory dependency on a single LLaMA server from the system architecture.
@@ -397,3 +397,15 @@ The GitHub search is a rolling discovery process, not a literal exhaustive scan 
 4. [ ] NOT STARTED — Decide canonical architecture and integration boundaries, explicitly excluding Titan.
 5. [ ] NOT STARTED — Implement the smallest end-to-end collaborative OSIRIS slice using selected existing components rather than unnecessary rewrites.
 6. [ ] NOT STARTED — Expand the remaining ecosystem workstreams using the same evidence and reuse process.
+
+
+### 2026-12-30 — Brain memory provenance implementation (working branch)
+
+- **Branch:** `osiris/research-integration-phase-1`.
+- **Implemented:** SQLite memory provenance fields (`source`, `trust`); safe model recall limited to `auto` and `trusted`; legacy rows default to `legacy` and are excluded from model context; explicit promotion requires matching record ID and exact content.
+- **Brain integration:** model-generated thoughts and fallback summaries are stored as untrusted audit records and are not recalled as facts.
+- **Tests added:** `core/brain/tests/test_memory_provenance.py` covers default trust, quarantine, exact-match promotion, invalid trust tiers, and legacy database migration.
+- **CI:** `core/brain/**` changes now trigger the Brain pytest job.
+- **Evidence commits:** `8a9caea`, `d7b2a87`, `38ea5ee`, `2e3383c`.
+- **Verification:** tests have been added but have not yet been executed in this environment. No feature is marked complete.
+- **Remaining:** execute tests, add authorization/recovery coverage, and review how imported or tool-derived facts receive their trust labels.
