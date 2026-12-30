@@ -14,7 +14,9 @@ Original repositories remain authoritative until a reviewed migration is complet
 | Osirisa | https://github.com/maxs-floger1749/Osirisa | `platform/osirisa/` | Partial: training scripts, requirements, docs and launcher |
 | OSIRIS-CORE | https://github.com/maxs-floger1749/OSIRIS-CORE | External link only | Blocked by source-project safety boundary; no archives downloaded or unpacked |
 
-TitanOS is explicitly excluded from OSIRIS. Its previously imported files were removed from this destination after the owner's direction; the original `maxs-floger1749/TitanOS` repository remains untouched and is not an OSIRIS dependency.\n\n## Status vocabulary
+TitanOS is explicitly excluded from OSIRIS. Its previously imported files were removed from this destination after the owner's direction; the original `maxs-floger1749/TitanOS` repository remains untouched and is not an OSIRIS dependency.
+
+## Status vocabulary
 
 - **Pending** — not yet transferred.
 - **Partial** — selected tracked files copied; remaining source tree is not mirrored.
@@ -31,3 +33,9 @@ TitanOS is explicitly excluded from OSIRIS. Its previously imported files were r
 - No deployment, unattended autonomous execution, database migration, secret rotation, destructive operation or production action is part of this source import.
 
 See [Migration status](MIGRATION-STATUS.md) for the imported file families and remaining work.
+
+## Updated inventory — 2026-12-30
+
+At destination commit `2cf449e`, the repository contains **667 tracked files**; `apps/osiris/` contains **404**, of which **359** are under `apps/osiris/src/`. The original OSIRIS source tree has 811 files under `src/`; 456 remain untransferred. OSIRIS remains Partial, not a complete mirror.
+
+The latest CI run `52709279615` passed Brain pytest, OSIRIS Vitest, and OSIRIS TypeScript typecheck. Autonomous-developer and Autoearn jobs were skipped by path filters. The OI simulation backend/MCP route remain blocked pending per-run cost consent and private run-data authorization. The CCTV proxy is intentionally disabled to respect provider hotlink restrictions.
