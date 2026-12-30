@@ -132,3 +132,32 @@ def test_invalid_approval_decision_and_missing_actor_are_rejected(tmp_path):
         memory.decide_approval(approval_id, "maybe", "owner")
     with pytest.raises(ValueError):
         memory.decide_approval(approval_id, "approved", "")
+
+
+def test_legacy_approval_table_is_upgraded_without_losing_pending_rows(tmp_path):
+    db_path = tmp_path / "legacy-approvals.sqlite3"
+    with sqlite3.connect(db_path) as db:
+        db.execute(
+            """
+            CREATE TABLE brain_approvals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                domain TEXT NOT NULL DEFAULT 'general',
+                action TEXT NOT NULL,
+                details TEXT NOT NULL,
+                status TEXT DEFAULT 'pending',
+                created TEXT NOT NULL
+            )
+            """
+        )
+        db.execute(
+            "INSERT INTO brain_approvals(domain, action, details, created) VALUES(?,?,?,?)",
+            ("general", "publish", "Release notes", "2026-01-01T00:00:00+00:00"),
+        )
+
+    memory = BrainMemory(db_path)
+    pending = memory.list_approvals()
+    assert len(pending) == 1
+    assert pending[0]["action_scope"] == ""
+    assert pending[0]["requester"] == ""
+    assert pending[0]["expires_at"] is None
+    assert memory.decide_approval(pending[0]["id"], "rejected", "owner", "Not approved")
