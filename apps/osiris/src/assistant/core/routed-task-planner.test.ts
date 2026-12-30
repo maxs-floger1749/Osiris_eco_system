@@ -69,6 +69,21 @@ describe('OllamaTaskPlanner', () => {
     }));
   });
 
+
+  it('forwards parent cancellation to the Ollama request', async () => {
+    const registry = new ToolRegistry();
+    const controller = new AbortController();
+    controller.abort();
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      expect(init?.signal?.aborted).toBe(true);
+      return Promise.reject(new Error('aborted'));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const local = new OllamaTaskPlanner(registry);
+    await expect(local.plan(task, controller.signal)).rejects.toThrow('aborted');
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it('rejects unknown tool names from model output', async () => {
     const registry = new ToolRegistry();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
