@@ -23,7 +23,7 @@ export class PostgresTaskStore implements TaskStore {
       error: step.error ?? null,
       action_input: step.actionInput ?? {},
     }));
-    await this.db.query(
+    const result = await this.db.query(
       `WITH saved_task AS (
          INSERT INTO assistant_tasks (
            task_id, project_id, user_id, origin_device_id, origin_platform,
@@ -36,6 +36,7 @@ export class PostgresTaskStore implements TaskStore {
            version = EXCLUDED.version,
            updated_at = EXCLUDED.updated_at,
            granted_scopes = EXCLUDED.granted_scopes
+         WHERE assistant_tasks.version < EXCLUDED.version
          RETURNING task_id
        )
        INSERT INTO task_steps (step_id, task_id, step_order, title, tool_name, status, started_at, finished_at, error, action_input)
@@ -51,7 +52,8 @@ export class PostgresTaskStore implements TaskStore {
          started_at = EXCLUDED.started_at,
          finished_at = EXCLUDED.finished_at,
          error = EXCLUDED.error,
-         action_input = EXCLUDED.action_input`,
+         action_input = EXCLUDED.action_input
+       RETURNING task_id`,
       [
         task.taskId,
         task.projectId ?? null,
@@ -71,6 +73,9 @@ export class PostgresTaskStore implements TaskStore {
         JSON.stringify(steps),
       ],
     );
+    if (steps.length > 0 && !result.rows.length) {
+      throw new Error(`Task ${task.taskId} was not saved: stale task version`);
+    }
   }
 
   async get(taskId: string): Promise<AssistantTask | undefined> {
