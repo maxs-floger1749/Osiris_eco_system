@@ -159,7 +159,7 @@ describe('PostgresTaskStore', () => {
     };
     const task = await new PostgresTaskStore(mockDb).get('usage-read-task');
 
-    expect(task?.budget).toEqual({ maxSteps: 4 });
+    expect(task?.budget).toEqual({ maxSteps: 4, maxToolCallsPerStep: 4, maxTotalTokens: 120_000, timeoutMs: 180_000, maxExternalRequests: 25 });
     expect(task?.llmUsage).toEqual({ promptTokens: 7, completionTokens: 5, totalTokens: 12 });
     expect(task?.llmProvider).toBe('ollama');
     expect(task?.externalRequestsUsed).toBe(2);
@@ -196,7 +196,7 @@ describe('PostgresTaskStore', () => {
     };
     const task = await new PostgresTaskStore(mockDb).get('bad-usage-task');
 
-    expect(task?.budget).toEqual({ maxSteps: 3 });
+    expect(task?.budget).toEqual({ maxSteps: 3, maxToolCallsPerStep: 4, maxTotalTokens: 120_000, timeoutMs: 180_000, maxExternalRequests: 25 });
     expect(task?.llmUsage).toBeUndefined();
     expect(task?.llmProvider).toBeUndefined();
   });
