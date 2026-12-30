@@ -22,6 +22,35 @@ describe('parseRssJobs', () => {
 });
 
 describe('PostgresTaskStore', () => {
+  it('resolves an approval with a single conditional SQL update', async () => {
+    let capturedSql = '';
+    let capturedParams: unknown[] | undefined;
+    const mockDb: PgQueryable = {
+      async query(sql, params) {
+        capturedSql = sql;
+        capturedParams = params;
+        return { rows: [{ status: 'approved' }] };
+      },
+    };
+    const store = new PostgresTaskStore(mockDb);
+    const status = await store.resolveApprovalAtomic(
+      'approval-1',
+      'approved',
+      'device-owner',
+      '2026-12-30T12:00:00.000Z',
+    );
+
+    expect(status).toBe('approved');
+    expect(capturedSql).toContain("status = 'pending'");
+    expect(capturedSql).toContain('RETURNING status');
+    expect(capturedParams).toEqual([
+      'approval-1',
+      'approved',
+      'device-owner',
+      '2026-12-30T12:00:00.000Z',
+    ]);
+  });
+
   it('executes parameterized SQL on save', async () => {
     const calls: Array<{ sql: string; params?: unknown[] }> = [];
     const mockDb: PgQueryable = {
