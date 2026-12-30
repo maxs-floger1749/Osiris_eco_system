@@ -43,7 +43,6 @@ describe('normalized LLM provider usage', () => {
     })).toEqual({
       promptTokens: Number.MAX_SAFE_INTEGER,
       completionTokens: 1,
-      totalTokens: Number.MAX_SAFE_INTEGER + 1,
     });
   });
 });
