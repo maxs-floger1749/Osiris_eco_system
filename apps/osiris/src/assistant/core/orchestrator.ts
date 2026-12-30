@@ -8,6 +8,7 @@ import type {
 } from './task-types';
 import type { ToolRegistry } from './tool-registry';
 import type { SyncEventInput } from '../sync/sync-types';
+import type { LlmUsage } from './llm-usage';
 
 export interface PlannedAction {
   title: string;
@@ -15,8 +16,14 @@ export interface PlannedAction {
   input: Record<string, unknown>;
 }
 
+export interface PlannerResult {
+  actions: PlannedAction[];
+  usage?: LlmUsage;
+  provider?: string;
+}
+
 export interface TaskPlanner {
-  plan(task: AssistantTask, signal?: AbortSignal): Promise<PlannedAction[]>;
+  plan(task: AssistantTask, signal?: AbortSignal): Promise<PlannedAction[] | PlannerResult>;
 }
 
 export interface TaskStore {
@@ -136,7 +143,14 @@ export class IntelligenceOrchestrator {
         task.status = 'planning';
         await this.persistAndNotify(task);
 
-        const actions = await this.planner.plan(task, abortController.signal);
+        const planned = await this.planner.plan(task, abortController.signal);
+        const actions = Array.isArray(planned) ? planned : planned.actions;
+        const usage = Array.isArray(planned) ? undefined : planned.usage;
+        const totalTokens = usage?.totalTokens ?? (usage?.promptTokens !== undefined && usage?.completionTokens !== undefined
+          ? usage.promptTokens + usage.completionTokens : undefined);
+        if (totalTokens !== undefined && totalTokens > task.budget.maxTotalTokens) {
+          throw new Error(`Planner exceeded the task token budget (${totalTokens} > ${task.budget.maxTotalTokens})`);
+        }
         if (actions.length > task.budget.maxSteps) {
           throw new Error(`Plan exceeds maxSteps budget (${actions.length} > ${task.budget.maxSteps})`);
         }
