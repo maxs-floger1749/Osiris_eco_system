@@ -88,7 +88,7 @@ async function fetchTHBCameras(): Promise<CctvCamera[]> {
           name: stake || c.id || 'THB Camera',
           city,
           country: 'Taiwan',
-          feed_url: `/api/cctv/proxy?url=${encodeURIComponent(`${c.html}/snapshot`)}`,
+          external_url: `${c.html}/snapshot`,
           source: 'THB Highway Bureau',
         };
       });
