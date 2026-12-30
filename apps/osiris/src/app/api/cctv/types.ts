@@ -16,28 +16,13 @@ export interface CctvCamera {
   source: string;
 }
 
-/*
- * Hosts whose still images a browser cannot load straight from the source.
- * infobanjirjps.selangor.gov.my — Selangor's flood cameras — serves over
- * plain http, which an https page blocks as mixed content, so the picture is
- * there in development and gone in production. The proxy re-serves it over
- * https. ss.nmroads.com — New Mexico DOT's snapshots — is the same: it does
- * not answer on https at all. A host added here must also be in the proxy's
- * own allowlist.
+/**
+ * Legacy compatibility helper. OSIRIS no longer relays upstream camera
+ * frames through a same-origin proxy; providers' embedding restrictions are
+ * respected and their own public page is used instead.
  */
-const PROXY_IMAGE_HOSTS = ['infobanjirjps.selangor.gov.my', 'ss.nmroads.com'];
-
-/** The URL a browser can actually load this still from. */
 export function proxiedImageUrl(url: string): string {
-  let host: string;
-  try {
-    host = new URL(url).hostname.toLowerCase();
-  } catch {
-    return url;
-  }
-  return PROXY_IMAGE_HOSTS.some(h => host === h || host.endsWith('.' + h))
-    ? `/api/cctv/proxy?url=${encodeURIComponent(url)}`
-    : url;
+  return url;
 }
 
 /**
