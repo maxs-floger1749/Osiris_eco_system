@@ -102,6 +102,54 @@ describe('IntelligenceOrchestrator', () => {
     expect((await store.get(task.taskId))?.llmUsage?.totalTokens).toBe(30);
   });
 
+  it('enforces and persists the task outbound request budget when tools consume it', async () => {
+    const { store, sync } = createMemoryDeps();
+    const registry = new ToolRegistry();
+    let outboundRequestsStarted = 0;
+    registry.register({
+      name: 'network.lookup', domain: 'network', description: 'Metered network lookup',
+      riskLevel: 'read', requiredScopes: [], timeoutMs: 1000,
+      async execute(_input, ctx) {
+        if (!ctx.externalRequestBudget.tryConsume()) {
+          return {
+            ok: false,
+            untrustedExternalData: false,
+            errorCode: 'EXTERNAL_REQUEST_BUDGET_EXCEEDED',
+            errorMessage: 'Outbound request budget exhausted',
+          };
+        }
+        outboundRequestsStarted += 1;
+        if (!ctx.externalRequestBudget.tryConsume()) {
+          return {
+            ok: false,
+            untrustedExternalData: false,
+            errorCode: 'EXTERNAL_REQUEST_BUDGET_EXCEEDED',
+            errorMessage: 'Outbound request budget exhausted',
+          };
+        }
+        outboundRequestsStarted += 1;
+        return { ok: true, untrustedExternalData: false, data: {} };
+      },
+    });
+    const runtime = new IntelligenceOrchestrator(store, registry, {
+      async plan() {
+        return [{ title: 'Lookup', toolName: 'network.lookup', input: {} }];
+      },
+    }, sync);
+    const task = await runtime.submitTask({
+      userId: 'u-request-budget', originDeviceId: 'd-owner', originPlatform: 'web',
+      inputMode: 'text', prompt: 'Lookup', grantedScopes: [],
+      budget: { maxExternalRequests: 1 },
+    });
+
+    const result = await runtime.runTask(task.taskId);
+    expect(result.status).toBe('failed');
+    expect(result.resultSummary).toContain('budget exhausted');
+    expect(outboundRequestsStarted).toBe(1);
+    expect(result.externalRequestsUsed).toBe(1);
+    expect((await store.get(task.taskId))?.externalRequestsUsed).toBe(1);
+  });
+
   it('accepts a valid bounded execution budget override', async () => {
     const { store, sync } = createMemoryDeps();
     const runtime = new IntelligenceOrchestrator(store, new ToolRegistry(), { async plan() { return []; } }, sync);
