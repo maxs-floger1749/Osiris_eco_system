@@ -4,6 +4,7 @@ import {
   isPublicIp,
   isRateLimited,
   parseIPv4,
+  safeFetch,
   validateHost,
 } from './ssrf-guard';
 
@@ -37,6 +38,7 @@ describe('SSRF address validation', () => {
 
   it('rejects localhost and unsupported URL protocols before fetching', async () => {
     await expect(validateHost('localhost')).resolves.toMatchObject({ ok: false });
+    await expect(safeFetch('file:///etc/passwd')).rejects.toThrow(/blocked protocol/);
   });
 });
 
