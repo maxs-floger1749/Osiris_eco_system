@@ -18,7 +18,7 @@
 > **Примечание:** Тяжёлый репозиторий OSIRIS-CORE (1,6 ГБ) подключается как внешний источник и не хранится внутри монорепозитория.
 
 
-## Product direction and AI-agent coordination
+TitanOS is explicitly outside the OSIRIS ecosystem and is not an OSIRIS dependency. OSIRIS is the platform; task-execution agents are only one of its capabilities.\n\n## Product direction and AI-agent coordination
 
 The canonical product intent and current long-term scope are maintained in:
 - [OSIRIS Ecosystems Master Roadmap](docs/OSIRIS-ECOSYSTEM-ROADMAP.md)
