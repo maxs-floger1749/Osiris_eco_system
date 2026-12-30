@@ -9,6 +9,7 @@ import type {
 import type { ToolRegistry } from './tool-registry';
 import type { SyncEventInput } from '../sync/sync-types';
 import type { LlmUsage } from './llm-usage';
+import type { ExternalRequestBudget } from '../tools/tool-contract';
 
 export interface PlannedAction {
   title: string;
@@ -296,6 +297,19 @@ export class IntelligenceOrchestrator {
       input: step.actionInput ?? {},
     }));
     const grantedScopes = task.grantedScopes ?? [];
+    let externalRequestsUsed = Number.isSafeInteger(task.externalRequestsUsed) && (task.externalRequestsUsed ?? -1) >= 0
+      ? task.externalRequestsUsed!
+      : 0;
+    const externalRequestBudget: ExternalRequestBudget = {
+      tryConsume: () => {
+        if (abortSignal.aborted || externalRequestsUsed >= task.budget.maxExternalRequests) return false;
+        externalRequestsUsed += 1;
+        task.externalRequestsUsed = externalRequestsUsed;
+        return true;
+      },
+      get used() { return externalRequestsUsed; },
+      get remaining() { return Math.max(0, task.budget.maxExternalRequests - externalRequestsUsed); },
+    };
     task.status = 'running';
     await this.persistAndNotify(task);
 
@@ -351,7 +365,9 @@ export class IntelligenceOrchestrator {
         deviceId: task.originDeviceId,
         abortSignal,
         grantedScopes,
+        externalRequestBudget,
       });
+      task.externalRequestsUsed = externalRequestBudget.used;
 
       step.finishedAt = new Date().toISOString();
       if (!res.ok) {
