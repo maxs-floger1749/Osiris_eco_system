@@ -16,16 +16,6 @@ const CAMERAS_JSON = 'https://api.rwsverkeersinfo.nl/api/cameras';
 /** Netherlands bounding box — RWS publishes mainland motorways only. */
 const NL_BOUNDS = { minLat: 50.7, maxLat: 53.7, minLng: 3.3, maxLng: 7.3 };
 
-/**
- * The frames are hotlink-protected: asked without a Referer, stream.inmoves.nl
- * answers 401 with a zero-length PNG, so the browser cannot load `static_url`
- * itself. The proxy sends `Referer: https://<host>/`, which the origin accepts,
- * and returns the real JPEG.
- */
-function proxied(url: string): string {
-  return `/api/cctv/proxy?url=${encodeURIComponent(url)}`;
-}
-
 /** One record of the RWS feed. Coordinates arrive as strings. */
 interface RwsCamera {
   id?: number | string;
@@ -70,8 +60,8 @@ export function parseRwsCameras(payload: unknown): CctvCamera[] {
       name: [road, near].filter(Boolean).join(' — ') || cam.location_description?.trim() || `RWS Camera ${id}`,
       city: near || 'Netherlands',
       country: 'Netherlands',
-      ...(cam.static_url ? { feed_url: proxied(cam.static_url) } : {}),
-      ...(cam.stream_url ? { external_url: cam.stream_url } : {}),
+      // Do not relay hotlink-protected frames through OSIRIS. Let visitors open the operator's own public URL.
+      ...((cam.stream_url || cam.static_url) ? { external_url: cam.stream_url || cam.static_url } : {}),
       source: 'Rijkswaterstaat',
     });
   }
