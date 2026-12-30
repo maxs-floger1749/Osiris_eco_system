@@ -1,6 +1,7 @@
 import type { PlannedAction, TaskPlanner } from './orchestrator';
 import type { AssistantTask } from './task-types';
 import type { ToolRegistry } from './tool-registry';
+import { normalizeOllamaUsage } from './llm-usage';
 
 export type PlannerMode = 'local' | 'ollama' | 'coop' | 'api';
 
@@ -16,7 +17,7 @@ export class OllamaTaskPlanner implements TaskPlanner {
     private readonly config: OllamaPlannerConfig = {},
   ) {}
 
-  async plan(task: AssistantTask, signal?: AbortSignal): Promise<PlannedAction[]> {
+  async plan(task: AssistantTask, signal?: AbortSignal): Promise<{ actions: PlannedAction[]; usage?: ReturnType<typeof normalizeOllamaUsage>; provider: string }> {
     const baseUrl = (this.config.baseUrl ?? process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434').replace(/\/+$/, '');
     const model = this.config.model ?? process.env.OLLAMA_MODEL ?? 'qwen2.5:3b';
     const tools = this.registry.list();
@@ -54,7 +55,7 @@ export class OllamaTaskPlanner implements TaskPlanner {
       });
 
       if (!response.ok) throw new Error(`Ollama planner HTTP ${response.status}`);
-      const payload = (await response.json()) as { message?: { content?: string } };
+      const payload = (await response.json()) as { message?: { content?: string }; prompt_eval_count?: unknown; eval_count?: unknown };
       const raw = payload.message?.content;
       if (typeof raw !== 'string' || !raw.trim()) throw new Error('Ollama planner returned an empty response');
 
@@ -64,7 +65,7 @@ export class OllamaTaskPlanner implements TaskPlanner {
       if (parsed.length > maxSteps) throw new Error(`Ollama planner exceeded the task step budget (${parsed.length} > ${maxSteps})`);
 
       const available = new Set(tools.map((tool) => tool.name));
-      return parsed.map((item, index) => {
+      const actions = parsed.map((item, index) => {
         if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error(`Invalid planner step at index ${index}`);
         const candidate = item as Record<string, unknown>;
         if (typeof candidate.title !== 'string' || !candidate.title.trim() || typeof candidate.toolName !== 'string' || !candidate.toolName.trim()) {
@@ -80,6 +81,7 @@ export class OllamaTaskPlanner implements TaskPlanner {
           input: (candidate.input ?? {}) as Record<string, unknown>,
         };
       });
+      return { actions, usage: normalizeOllamaUsage(payload), provider: 'ollama' };
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onParentAbort);
