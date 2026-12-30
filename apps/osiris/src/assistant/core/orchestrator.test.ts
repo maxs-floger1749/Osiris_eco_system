@@ -19,6 +19,16 @@ function createMemoryDeps() {
     async get(id) { const t = tasks.get(id); return t ? structuredClone(t) : undefined; },
     async saveApproval(a) { approvals.set(a.approvalId, structuredClone(a)); },
     async getApproval(id) { const a = approvals.get(id); return a ? structuredClone(a) : undefined; },
+    async resolveApprovalAtomic(id, decision, deviceId, decidedAt) {
+      const a = approvals.get(id);
+      if (!a || a.status !== 'pending') return undefined;
+      const status = Date.parse(a.expiresAt) <= Date.parse(decidedAt) ? 'expired' : decision;
+      a.status = status;
+      a.decidedByDeviceId = deviceId;
+      a.decidedAt = decidedAt;
+      approvals.set(id, structuredClone(a));
+      return status;
+    },
   };
   const sync: SyncPublisher = {
     async publish(_u, ev) { events.push(ev); },
