@@ -88,6 +88,38 @@ class CliTestCase(unittest.TestCase):
         self.assertEqual(code, 2)
 
 
+    def test_report_clarify_decision_and_answer(self):
+        self.run_cli("init", "demo")
+        code, payload = self.run_cli("spec", "demo", "--kind", "milestone",
+                                     "--title", "M1")
+        self.assertEqual(code, 0)
+        code, payload = self.run_cli("clarify", "demo")
+        self.assertEqual(code, 0)
+        self.assertTrue(payload["questions"])
+        code, payload = self.run_cli("decision", "demo", "SQLite",
+                                     "--alternatives", "Postgres")
+        self.assertEqual(code, 0)
+        self.assertIn("decision_id", payload)
+        code, report = self.run_cli("report", "demo")
+        self.assertEqual(code, 0)
+        self.assertEqual(report["milestones"][0]["title"], "M1")
+        self.assertEqual(report["recent_decisions"][0]["alternatives"], "Postgres")
+        question_id = self.run_cli("spec", "demo", "--kind", "question",
+                                   "--title", "Нужен ли Android?")[1]["record_id"]
+        code, answered = self.run_cli("answer", "demo", str(question_id),
+                                      "--text", "Позже")
+        self.assertEqual(code, 0)
+        self.assertEqual(answered["status"], "answered")
+
+    def test_report_markdown_is_human_readable(self):
+        self.run_cli("init", "demo")
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = main(["--db", self.db, *self.base, "report", "demo",
+                         "--markdown"])
+        self.assertEqual(code, 0)
+        self.assertIn("# Отчёт: demo", buffer.getvalue())
+
     def test_providers_command_reports_and_resets_health(self):
         code, payload = self.run_cli("providers")
         self.assertEqual(code, 0)

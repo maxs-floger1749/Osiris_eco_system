@@ -14,6 +14,7 @@ from typing import Any, Sequence
 
 from .config import BrainConfig
 from .orchestrator import BrainCore
+from .report import render_markdown
 from .runtime import BrainRuntime
 
 
@@ -83,14 +84,37 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--by", default="operator")
     p.add_argument("--note", default="")
 
-    p = sub.add_parser("spec", help="add or list requirements, constraints, rejections")
+    p = sub.add_parser("spec",
+                       help="add or list requirements, constraints, rejections, "
+                            "milestones, acceptance criteria and questions")
     p.add_argument("project")
     p.add_argument("--kind", default=None,
-                   choices=["requirement", "constraint", "rejected_option"])
+                   choices=["requirement", "constraint", "rejected_option",
+                            "milestone", "acceptance_criterion", "question"])
     p.add_argument("--title", default=None)
     p.add_argument("--detail", default="")
     p.add_argument("--record-id", type=int, default=None)
     p.add_argument("--set-status", default=None)
+
+    p = sub.add_parser("report", help="progress report with blockers and next steps")
+    p.add_argument("project")
+    p.add_argument("--markdown", action="store_true",
+                   help="render the report as markdown instead of JSON")
+
+    p = sub.add_parser("clarify", help="questions the human still has to answer")
+    p.add_argument("project")
+
+    p = sub.add_parser("decision", help="append a decision with alternatives")
+    p.add_argument("project")
+    p.add_argument("text")
+    p.add_argument("--reason", default="")
+    p.add_argument("--alternatives", default="")
+    p.add_argument("--rationale", default="")
+
+    p = sub.add_parser("answer", help="answer a recorded project question")
+    p.add_argument("project")
+    p.add_argument("record_id", type=int)
+    p.add_argument("--text", default="")
 
     p = sub.add_parser("export", help="export project memory")
     p.add_argument("project")
@@ -171,6 +195,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                        "record_id": record_id})
             else:
                 _emit({"items": brain.project_spec(args.project, kind=args.kind)})
+        elif args.command == "report":
+            report = brain.progress_report(args.project)
+            if args.markdown:
+                print(render_markdown(report), end="")
+            else:
+                _emit(report)
+        elif args.command == "clarify":
+            _emit(brain.clarify(args.project))
+        elif args.command == "decision":
+            _emit({"project_id": args.project,
+                   "decision_id": brain.record_decision(
+                       args.project, args.text, reason=args.reason,
+                       alternatives=args.alternatives, rationale=args.rationale)})
+        elif args.command == "answer":
+            _emit(brain.answer_question(args.project, args.record_id, args.text))
         elif args.command == "export":
             _emit(brain.export_project(args.project))
         elif args.command == "providers":

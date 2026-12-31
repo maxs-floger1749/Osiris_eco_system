@@ -22,6 +22,7 @@ from .agents import AgentRegistry, CommandAgent, ModelAgent, StatusReportAgent
 from .config import BrainConfig, ProviderSpec
 from .orchestrator import BrainCore
 from .plan import Plan, PlannedTask
+from .report import render_markdown
 from .router import ModelRouter
 from .runtime import BrainRuntime
 from .sandbox import CommandSandbox
@@ -693,6 +694,69 @@ def scenario_stress_mixed(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_collaboration(tmp: Path) -> ScenarioResult:
+    """Milestones, acceptance criteria, questions and decisions drive a report."""
+    result = ScenarioResult("collaboration")
+    brain = _brain(tmp / "collab.db")
+    brain.ensure_project("alpha", "Alpha")
+    brain.add_requirement("alpha", "Работать офлайн")
+    milestone_id = brain.add_milestone("alpha", "Каркас")
+    criterion_id = brain.add_acceptance_criterion("alpha", "План выполнен")
+    question_id = brain.ask_question("alpha", "Нужен ли Android-клиент?")
+    brain.record_decision("alpha", "SQLite как хранилище",
+                          alternatives="Postgres, JSON-файлы",
+                          rationale="локальный запуск без демона")
+
+    before = brain.clarify("alpha")["questions"]
+    brain.answer_question("alpha", question_id, "Позже, отдельной вехой")
+    after = brain.clarify("alpha")["questions"]
+
+    brain.submit_goal("alpha", "Собрать каркас", plan=Plan(
+        goal="Собрать каркас", summary="Веха", source="sim", tasks=(
+            PlannedTask("t1", "status_report", "Первый шаг",
+                        payload={"milestone": str(milestone_id)}),
+            PlannedTask("t2", "status_report", "Второй шаг", depends_on=("t1",),
+                        payload={"milestone": "каркас"}),
+        )))
+    run = brain.run("alpha")
+    report = brain.progress_report("alpha")
+    brain.memory.set_spec_status("alpha", criterion_id, "met")
+    finished = brain.progress_report("alpha")
+    markdown = render_markdown(finished)
+
+    result.facts.update({
+        "open_before": [item["topic"] for item in before],
+        "open_after": [item["topic"] for item in after],
+        "milestone_tasks": report["milestones"][0]["tasks"],
+        "status_before_criteria": report["status"],
+        "status_after_criteria": finished["status"],
+        "next_steps": finished["next_steps"],
+    })
+    result.add("recorded_question_leads_the_list",
+               before[0]["source"] == "project"
+               and before[0]["question"] == "Нужен ли Android-клиент?")
+    result.add("answered_question_leaves_the_list",
+               not any(item["source"] == "project" for item in after))
+    result.add("milestone_progress_follows_tasks",
+               report["milestones"][0]["tasks"] == {"total": 2, "completed": 2,
+                                                    "failed": 0, "open": 0})
+    result.add("run_completed", run["completed"] == 2, run["stop_reason"])
+    result.add("criteria_control_project_status",
+               report["status"] == "review" and finished["status"] == "done",
+               [report["status"], finished["status"]])
+    result.add("decision_is_in_the_report",
+               finished["recent_decisions"][0]["alternatives"] == "Postgres, JSON-файлы")
+    result.add("markdown_is_reviewable",
+               "## Вехи" in markdown and "## Решения" in markdown
+               and "Каркас" in markdown)
+    result.add("no_stale_next_steps",
+               not any("Критерии приёмки" in step or "критериев" in step
+                       for step in finished["next_steps"]),
+               finished["next_steps"])
+    _common_checks(brain, result, "alpha")
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -704,6 +768,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "verification_rejects": scenario_verification_rejects,
     "restart_continuity": scenario_restart_continuity,
     "stress_mixed": scenario_stress_mixed,
+    "collaboration": scenario_collaboration,
 }
 
 

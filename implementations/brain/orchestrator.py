@@ -21,6 +21,7 @@ from .dispatch import Dispatcher, RunReport
 from .guard import build_system_prompt, redact_mapping, requires_approval
 from .memory import BrainMemory
 from .plan import Plan, Planner
+from .report import clarification_questions, progress_report
 from .router import ModelRouter
 from .sandbox import CommandSandbox
 from .store import BrainStore, approval_scope
@@ -381,6 +382,42 @@ class BrainCore:
     def reject_option(self, project_id: str, option: str, reason: str = "") -> int:
         self.ensure_project(project_id)
         return self.memory.reject_option(project_id, option, reason)
+
+    def add_milestone(self, project_id: str, title: str, detail: str = "") -> int:
+        self.ensure_project(project_id)
+        return self.memory.add_milestone(project_id, title, detail)
+
+    def add_acceptance_criterion(self, project_id: str, title: str,
+                                 detail: str = "") -> int:
+        self.ensure_project(project_id)
+        return self.memory.add_acceptance_criterion(project_id, title, detail)
+
+    def ask_question(self, project_id: str, question: str, detail: str = "") -> int:
+        self.ensure_project(project_id)
+        return self.memory.ask_question(project_id, question, detail)
+
+    def answer_question(self, project_id: str, record_id: int,
+                        answer: str = "") -> dict[str, Any]:
+        if answer:
+            self.memory.remember(answer, kind="answer", project_id=project_id)
+        return self.memory.set_spec_status(project_id, record_id, "answered")
+
+    def record_decision(self, project_id: str, decision: str, reason: str = "",
+                        alternatives: str = "", rationale: str = "") -> int:
+        self.ensure_project(project_id)
+        return self.memory.record_decision(
+            decision, project_id=project_id, reason=reason,
+            alternatives=alternatives, rationale=rationale)
+
+    def progress_report(self, project_id: str) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        return progress_report(self.store, self.memory, project_id)
+
+    def clarify(self, project_id: str) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        return {"project_id": project_id,
+                "questions": clarification_questions(self.store, self.memory,
+                                                     project_id)}
 
     def project_spec(self, project_id: str, kind: str | None = None) -> list[dict[str, Any]]:
         self.store.get_project(project_id)

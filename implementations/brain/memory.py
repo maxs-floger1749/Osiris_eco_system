@@ -19,16 +19,23 @@ from typing import Any
 from .guard import redact_mapping, redact_secrets
 
 _MEMORY_MAX_CHARS = 10_000
-_SPEC_KINDS = ("requirement", "constraint", "rejected_option")
+_SPEC_KINDS = ("requirement", "constraint", "rejected_option", "milestone",
+               "acceptance_criterion", "question")
 _SPEC_STATUSES = {
     "requirement": {"active", "met", "dropped"},
     "constraint": {"active", "violated", "waived"},
     "rejected_option": {"standing", "revoked"},
+    "milestone": {"planned", "active", "done", "dropped"},
+    "acceptance_criterion": {"pending", "met", "failed", "dropped"},
+    "question": {"open", "answered", "dropped"},
 }
 _SPEC_DEFAULT_STATUS = {
     "requirement": "active",
     "constraint": "active",
     "rejected_option": "standing",
+    "milestone": "planned",
+    "acceptance_criterion": "pending",
+    "question": "open",
 }
 _WORD = re.compile(r"[0-9a-zA-Zа-яА-ЯёЁ_]{3,}")
 
@@ -105,6 +112,8 @@ class BrainMemory:
             })
             self._ensure_columns(db, "brain_decisions", {
                 "project_id": "TEXT NOT NULL DEFAULT 'general'",
+                "alternatives": "TEXT NOT NULL DEFAULT ''",
+                "rationale": "TEXT NOT NULL DEFAULT ''",
             })
             db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_brain_memory_project "
@@ -198,17 +207,21 @@ class BrainMemory:
         reason: str = "",
         expected_value: float = 0.0,
         project_id: str = "general",
+        alternatives: str = "",
+        rationale: str = "",
     ) -> int:
         self.init()
         with self._connect() as db:
             cur = db.execute(
                 """
                 INSERT INTO brain_decisions(project_id, task_id, domain, decision, reason,
-                                            expected_value, created)
-                VALUES(?,?,?,?,?,?,?)
+                                            expected_value, alternatives, rationale, created)
+                VALUES(?,?,?,?,?,?,?,?,?)
                 """,
                 (project_id, task_id, domain, redact_secrets(decision)[:2000],
-                 redact_secrets(reason)[:4000], float(expected_value), self._now()),
+                 redact_secrets(reason)[:4000], float(expected_value),
+                 redact_secrets(alternatives)[:4000],
+                 redact_secrets(rationale)[:4000], self._now()),
             )
             return int(cur.lastrowid)
 
@@ -280,6 +293,19 @@ class BrainMemory:
     def reject_option(self, project_id: str, option: Any, reason: Any = "") -> int:
         return self.add_spec(project_id, "rejected_option", option, reason)
 
+    def add_milestone(self, project_id: str, title: Any, detail: Any = "") -> int:
+        return self.add_spec(project_id, "milestone", title, detail)
+
+    def add_acceptance_criterion(self, project_id: str, title: Any,
+                                 detail: Any = "") -> int:
+        return self.add_spec(project_id, "acceptance_criterion", title, detail)
+
+    def ask_question(self, project_id: str, question: Any, detail: Any = "") -> int:
+        return self.add_spec(project_id, "question", question, detail)
+
+    def list_open_questions(self, project_id: str) -> list[dict[str, Any]]:
+        return self.list_spec(project_id, kind="question", status="open")
+
     def list_spec(self, project_id: str, kind: str | None = None,
                   status: str | None = None) -> list[dict[str, Any]]:
         self.init()
@@ -329,6 +355,10 @@ class BrainMemory:
             "requirements": self.list_spec(project_id, kind="requirement"),
             "constraints": self.list_spec(project_id, kind="constraint"),
             "rejected_options": self.list_spec(project_id, kind="rejected_option"),
+            "milestones": self.list_spec(project_id, kind="milestone"),
+            "acceptance_criteria": self.list_spec(project_id,
+                                                  kind="acceptance_criterion"),
+            "open_questions": self.list_open_questions(project_id),
             "decisions": self.list_decisions(project_id, limit=5),
             "memory": self.recall_relevant(project_id, query, limit=memory_limit),
         }
