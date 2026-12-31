@@ -35,9 +35,23 @@ def _digest(path: Path) -> str:
 
 def _snapshot(source: Path, target: Path) -> None:
     """Copy a live database including anything still in its write-ahead log."""
-    with sqlite3.connect(f"file:{source}?mode=ro", uri=True) as src, \
-            sqlite3.connect(target) as dst:
-        src.backup(dst)
+    src = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+    try:
+        dst = sqlite3.connect(target)
+        try:
+            src.backup(dst)
+            # Leave one self-contained file: a -wal beside the backup would hold
+            # pages the manifest digest does not cover.
+            dst.execute("PRAGMA journal_mode=DELETE")
+            dst.commit()
+        finally:
+            dst.close()
+    finally:
+        src.close()
+    for suffix in ("-wal", "-shm"):
+        sidecar = target.with_name(target.name + suffix)
+        if sidecar.exists():
+            sidecar.unlink()
 
 
 def _table_counts(db_path: Path) -> dict[str, int]:
@@ -102,6 +116,10 @@ def verify_backup(backup_path: Path | str) -> dict[str, Any]:
         raise BackupError("unsupported manifest version")
     if manifest.get("file") != path.name:
         raise BackupError("manifest describes a different file")
+    for suffix in ("-wal", "-shm"):
+        sidecar = path.with_name(path.name + suffix)
+        if sidecar.exists() and sidecar.stat().st_size > 0:
+            raise BackupError(f"backup is not self-contained: {suffix} has data")
     actual = _digest(path)
     if actual != manifest.get("sha256"):
         raise BackupError("backup digest does not match the manifest")

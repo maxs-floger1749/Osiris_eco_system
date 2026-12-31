@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -96,6 +97,27 @@ class BackupTestCase(unittest.TestCase):
         self.assertEqual(main(["--db", str(self.db), "--offline", "restore",
                                str(files[0]), "--confirm"]), 0)
         self.assertEqual(backup._table_counts(self.db)["brain_tasks"], 0)
+
+    def test_backup_is_one_self_contained_file(self):
+        info = backup.create_backup(self.db, self.dest)
+        path = Path(info["backup"])
+        for suffix in ("-wal", "-shm"):
+            sidecar = path.with_name(path.name + suffix)
+            self.assertFalse(sidecar.exists(), sidecar)
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0],
+                             "delete")
+        finally:
+            connection.close()
+        self.assertTrue(backup.verify_backup(path)["ok"])
+
+    def test_verify_refuses_a_backup_with_a_populated_wal(self):
+        info = backup.create_backup(self.db, self.dest)
+        path = Path(info["backup"])
+        path.with_name(path.name + "-wal").write_bytes(b"x" * 64)
+        with self.assertRaises(backup.BackupError):
+            backup.verify_backup(path)
 
 
 if __name__ == "__main__":

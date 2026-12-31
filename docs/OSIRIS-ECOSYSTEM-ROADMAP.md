@@ -498,6 +498,13 @@ not started. Full limitations: [BRAIN.md](architecture/BRAIN.md) §9 and
 Fourth round, still standard library only, no new dependency, no network in
 tests.
 
+- Backups are one self-contained file — the copy now runs
+  `PRAGMA journal_mode=DELETE` and removes any `-wal`/`-shm` sidecar, so the
+  manifest digest covers everything needed to restore; `verify_backup` refuses a
+  backup whose `-wal` still holds data. Before, a live WAL database produced a
+  backup directory with a 32 KB `-shm` next to the `.sqlite`. Tests:
+  `test_backup.py` (2: no sidecars + `journal_mode=delete`, populated WAL
+  rejected).
 - Router failure text — an empty candidate list now says why: `no providers are
   configured`, `every configured provider was rejected at construction` or
   `no provider declares the 'planning' capability (available: coding, …)`.
@@ -571,7 +578,7 @@ tests.
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest implementations/brain/tests -q` → 379 passed, 1 warning, 11 subtests
+- `python -m pytest implementations/brain/tests -q` → 381 passed, 1 warning, 11 subtests
   (also run with `env -u GITHUB_TOKEN` to prove the suite needs no ambient secrets).
 - `python -m pyflakes implementations/brain` → no findings.
 - `python -m implementations.brain --offline simulate` → `ok: true`, 27 scenarios, 230 checks.

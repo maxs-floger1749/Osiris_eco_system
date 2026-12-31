@@ -49,7 +49,7 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `secrets` | Credential scanning with redacted findings, placeholder allow-markers, protected-directory skip | Print, store or transmit a secret value |
 | `sync` | Per-project document revisions, idempotent operations, explicit conflict resolution, device registration and revocation | Merge conflicting edits silently |
 | `fitness` | Validated training journal, weekly aggregates, personal bests, least-squares trend, acute/chronic load band, CSV export | Give medical advice |
-| `backup` | Verified database backups: SQLite backup API (WAL included), manifest with sha256/size/row counts, integrity check, confirmed restore that keeps a safety copy | Restore without confirmation or accept an unverified file |
+| `backup` | Verified database backups: SQLite backup API (WAL included), checkpointed to a single self-contained file, manifest with sha256/size/row counts, integrity check, confirmed restore that keeps a safety copy; verification rejects a backup with a populated `-wal` because its digest would not cover it | Restore without confirmation or accept an unverified file |
 | `catalog` | Capability provenance (kind, version, licence, source URL), injection screening, offline discovery from a local index, weighted assessment of price/quota/reliability, trial evidence digests, status flow `screened → trialled → approved/rejected` | Approve a capability that has not passed a sandbox trial |
 | `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, worker pool, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 233 invariants across 27 scenarios | Reach the network or touch a real project database |
 
@@ -221,7 +221,7 @@ python -m implementations.brain --offline simulate --report-dir /tmp/sim
 | `tool_registry` | A declared tool is refused for a foreign project and for an undeclared action, an oversized parameter is rejected, execution is blocked until approval, the approved run prints the substituted parameter, the consumed approval cannot be replayed, a read-only tool needs no approval and the run is audited with its argv |
 | `capability_discovery` | A curated index registers valid candidates, skips duplicates, rejects a hostile description, exposes the assessment components and weights, recommends rejection for an expensive low-evidence provider, refuses approval before a trial and approves after a successful sandbox trial |
 | `sync_outbox` | A queued write survives disconnection, a stale base becomes a recorded conflict with the server payload, the retry is issued as a new operation rebased on the server revision and applies on top of it, and a revoked device's write is rejected after the attempt limit |
-| `backup_restore` | A backup verifies (digest, integrity, row counts), an unconfirmed restore is refused, the confirmed restore reverts to the backup state, the safety copy keeps the replaced state, and a tampered file is rejected |
+| `backup_restore` | A backup verifies (digest, integrity, row counts) and is one file with no sidecars, an unconfirmed restore is refused, the confirmed restore reverts to the backup state, the safety copy keeps the replaced state, and a tampered file is rejected |
 
 `tests/test_simulation.py` runs them all and adds a negative control: forcing the
 dispatcher to run serially must make the parallel check fail.
