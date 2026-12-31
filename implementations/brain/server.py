@@ -774,6 +774,7 @@ def sync_documents(project_id: str = Query(..., min_length=1),
                    doc_id: str | None = Query(default=None),
                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
     try:
+        brain.store.get_project(project_id)
         if doc_id:
             return brain.sync.get(project_id, doc_id)
         return {"documents": brain.sync.list_documents(project_id)}

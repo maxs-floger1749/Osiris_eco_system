@@ -304,7 +304,7 @@ Inspected on the `main` branch:
 
 #### Phase 8 — Monitored operations and continuous improvement
 - [ ] NOT STARTED — Add monitoring, backups, restore drills, incident handling, cost budgets, and operator controls.
-- [ ] NOT STARTED — Run end-to-end failure-injection and permission-boundary tests.
+- [~] IN PROGRESS (2026-12-31) — Run end-to-end failure-injection and permission-boundary tests. Partial: failure injection is covered by providers that fail, cool down and recover (`test_router.py`, `test_dispatch.py`), budget exhaustion (`test_dispatch.py`, `test_store.py::test_release_claim_requeues_without_spending_an_attempt`), a worker killed with `os._exit` and recovered by a survivor (`test_multiprocess.py`), and a write lock held by another process (`test_dispatch.py`, `test_worker.py`). The permission boundary is covered by `test_isolation.py` (8): one project is seeded with a task, memory note, decision, spec, claim, approval, sync document and audit event, and a second project is shown to receive none of it over HTTP, cannot decide the first project's approval, cannot cancel its task, and an unknown project is refused with 404 on `/tasks`, `/claims` and `/sync/documents` (that last check was added because `/sync/documents` returned an empty list for an unknown project). Remaining: no fault injection into the network layer itself (no proxy that drops responses mid-stream), no process-level fault injection for the HTTP server, and no adversarial authorisation matrix (every endpoint with every wrong project).
 - [ ] NOT STARTED — Enable unattended execution only for explicitly approved bounded task classes after sandbox, monitoring, stop, and recovery evidence is accepted.
 - [ ] NOT STARTED — Establish recurring model/tool discovery and evaluation with human-approved activation.
 
@@ -468,10 +468,10 @@ Added modules:
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest implementations/brain/tests -q` → 389 passed, 1 warning,
+- `python -m pytest implementations/brain/tests -q` → 397 passed, 1 warning,
   11 subtests (Python 3.13).
 - `python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests`
-  → `Ran 389 tests ... OK`.
+  → `Ran 397 tests ... OK`.
 - `python -m pyflakes implementations/brain` → no findings.
 - `python -m implementations.brain --offline simulate` → `ok: true`,
   27 scenarios, 233 checks passed, exit 0.
