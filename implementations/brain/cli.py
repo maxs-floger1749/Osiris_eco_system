@@ -127,6 +127,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run-trial", default=None, metavar="APPROVAL_ID")
     p.add_argument("--approve", default=None, metavar="NAME")
     p.add_argument("--note", default="")
+    p.add_argument("--discover", default=None, metavar="INDEX",
+                   help="register every valid candidate from a local JSON index")
+    p.add_argument("--assess", default=None, metavar="NAME",
+                   help="score a registered capability from its evidence")
 
     p = sub.add_parser("fitness", help="training journal")
     p.add_argument("--athlete", required=True)
@@ -340,6 +344,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if not args.project:
                     raise ValueError("--project is required to run a trial")
                 _emit(brain.run_capability_trial(args.project, args.run_trial))
+            elif args.discover:
+                _emit(brain.discover_capabilities(args.discover))
+            elif args.assess:
+                _emit(brain.assess_capability(args.assess))
             elif args.approve:
                 _emit(brain.approve_capability(args.approve, note=args.note))
             else:

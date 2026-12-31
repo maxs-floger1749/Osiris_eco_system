@@ -15,6 +15,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Sequence
 
 from .agents import AgentRegistry, default_registry
@@ -468,6 +469,12 @@ class BrainCore:
     def capabilities(self, kind: str | None = None,
                      status: str | None = None) -> list[dict[str, Any]]:
         return self.catalog.list(kind=kind, status=status)
+
+    def discover_capabilities(self, index_path: Path | str) -> dict[str, Any]:
+        return self.catalog.discover(index_path)
+
+    def assess_capability(self, name: str) -> dict[str, Any]:
+        return self.catalog.assess(name)
 
     def request_capability_trial(self, project_id: str, name: str, *,
                                  approval_id: str = "") -> dict[str, Any]:

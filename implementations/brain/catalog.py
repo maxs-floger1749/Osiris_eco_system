@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shlex
 import sqlite3
 from dataclasses import dataclass
 from datetime import date
@@ -18,6 +19,8 @@ from typing import Any
 
 KINDS = ("tool", "skill", "agent", "provider")
 STATUSES = ("screened", "trialled", "approved", "rejected")
+PRICE_MODELS = ("free", "paid", "unknown")
+ASSESSMENT_WEIGHTS = {"confidence": 0.4, "reliability": 0.35, "cost": 0.25}
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,63}$")
 _URL = re.compile(r"^https?://[^\s]+$")
 
@@ -63,6 +66,10 @@ class Capability:
     requires_approval: bool = True
     confidence: float = 0.5
     evaluated_at: str = ""
+    price_model: str = "unknown"
+    monthly_cost_usd: float = 0.0
+    quota_note: str = ""
+    reliability: float = 0.5
 
     def problems(self) -> list[str]:
         issues: list[str] = []
@@ -87,6 +94,14 @@ class Capability:
                 date.fromisoformat(self.evaluated_at)
             except ValueError:
                 issues.append("evaluated_at must be an ISO date (YYYY-MM-DD)")
+        if self.price_model not in PRICE_MODELS:
+            issues.append(f"price_model must be one of {PRICE_MODELS}")
+        if float(self.monthly_cost_usd) < 0:
+            issues.append("monthly_cost_usd must be >= 0")
+        if self.price_model == "free" and float(self.monthly_cost_usd) > 0:
+            issues.append("a free capability cannot have a monthly cost")
+        if not 0.0 <= float(self.reliability) <= 1.0:
+            issues.append("reliability must be between 0 and 1")
         for finding in screen_text(" ".join((self.description, self.name))):
             if finding["severity"] == "high":
                 issues.append(f"prompt-injection marker: {finding['marker']}")
@@ -123,6 +138,10 @@ class Catalog:
                     evidence_json TEXT NOT NULL DEFAULT '{}',
                     confidence REAL NOT NULL DEFAULT 0.5,
                     evaluated_at TEXT NOT NULL DEFAULT '',
+                    price_model TEXT NOT NULL DEFAULT 'unknown',
+                    monthly_cost_usd REAL NOT NULL DEFAULT 0,
+                    quota_note TEXT NOT NULL DEFAULT '',
+                    reliability REAL NOT NULL DEFAULT 0.5,
                     registered TEXT NOT NULL,
                     updated TEXT NOT NULL
                 )
@@ -131,7 +150,11 @@ class Catalog:
             existing = {row["name"] for row in
                         db.execute("PRAGMA table_info(capabilities)")}
             for column, ddl in (("confidence", "REAL NOT NULL DEFAULT 0.5"),
-                                ("evaluated_at", "TEXT NOT NULL DEFAULT ''")):
+                                ("evaluated_at", "TEXT NOT NULL DEFAULT ''"),
+                                ("price_model", "TEXT NOT NULL DEFAULT 'unknown'"),
+                                ("monthly_cost_usd", "REAL NOT NULL DEFAULT 0"),
+                                ("quota_note", "TEXT NOT NULL DEFAULT ''"),
+                                ("reliability", "REAL NOT NULL DEFAULT 0.5")):
                 if column not in existing:
                     db.execute(f"ALTER TABLE capabilities ADD COLUMN {column} {ddl}")
         self._initialized = True
@@ -149,15 +172,21 @@ class Catalog:
             db.execute(
                 "INSERT INTO capabilities(name, kind, version, license, source_url,"
                 " entrypoint_json, description, requires_approval, status,"
-                " confidence, evaluated_at, registered, updated)"
-                " VALUES(?,?,?,?,?,?,?,?,'screened',?,?,datetime('now'),datetime('now'))",
+                " confidence, evaluated_at, price_model, monthly_cost_usd,"
+                " quota_note, reliability, registered, updated)"
+                " VALUES(?,?,?,?,?,?,?,?,'screened',?,?,?,?,?,?,datetime('now'),"
+                "datetime('now'))",
                 (capability.name, capability.kind, capability.version.strip(),
                  capability.license.strip(), capability.source_url.strip(),
                  json.dumps(list(capability.entrypoint)),
                  capability.description.strip()[:4000],
                  int(capability.requires_approval),
                  float(capability.confidence),
-                 capability.evaluated_at.strip()))
+                 capability.evaluated_at.strip(),
+                 capability.price_model,
+                 float(capability.monthly_cost_usd),
+                 capability.quota_note.strip()[:500],
+                 float(capability.reliability)))
         return self.get(capability.name)
 
     def get(self, name: str) -> dict[str, Any]:
@@ -229,6 +258,90 @@ class Catalog:
                        (status, json.dumps(evidence), name))
         return self.get(name)
 
+    def discover(self, index_path: Path | str, *, max_candidates: int = 200) -> dict[str, Any]:
+        """Register every valid candidate from a local JSON index.
+
+        Discovery is offline by design: the operator supplies a curated index of
+        candidates with provenance, price and reliability notes, and each entry
+        still has to pass the same validation and injection screening as a manual
+        registration. Nothing is fetched, and nothing is approved here.
+        """
+        path = Path(index_path)
+        if not path.exists():
+            raise ValueError(f"index file {path} does not exist")
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"index file is not valid JSON: {exc}") from exc
+        candidates = raw.get("candidates") if isinstance(raw, dict) else raw
+        if not isinstance(candidates, list):
+            raise ValueError("index must be a list or an object with 'candidates'")
+        if len(candidates) > max_candidates:
+            raise ValueError(f"index has more than {max_candidates} candidates")
+
+        accepted: list[str] = []
+        rejected: list[dict[str, Any]] = []
+        skipped: list[str] = []
+        for entry in candidates:
+            if not isinstance(entry, dict):
+                rejected.append({"name": None, "reasons": ["candidate is not an object"]})
+                continue
+            name = str(entry.get("name", "")).strip()
+            try:
+                capability = _capability_from_entry(entry)
+            except (TypeError, ValueError) as exc:
+                rejected.append({"name": name or None, "reasons": [str(exc)]})
+                continue
+            issues = capability.problems()
+            if issues:
+                rejected.append({"name": capability.name, "reasons": issues})
+                continue
+            try:
+                self.register(capability)
+            except ValueError as exc:
+                if "already registered" in str(exc):
+                    skipped.append(capability.name)
+                    continue
+                rejected.append({"name": capability.name, "reasons": [str(exc)]})
+                continue
+            accepted.append(capability.name)
+        return {"index": str(path), "total": len(candidates),
+                "accepted": accepted, "skipped": skipped, "rejected": rejected}
+
+    def assess(self, name: str) -> dict[str, Any]:
+        """Score a registered capability from its recorded evidence.
+
+        The score is a documented weighted sum, not a judgement: confidence and
+        reliability come from the operator, and cost contributes a decaying
+        factor so a free option beats an expensive one at equal evidence. The
+        recommendation never approves anything by itself.
+        """
+        item = self.get(name)
+        cost_score = 1.0 / (1.0 + item["monthly_cost_usd"]) if item["price_model"] == "paid" \
+            else (1.0 if item["price_model"] == "free" else 0.5)
+        components = {
+            "confidence": round(item["confidence"], 4),
+            "reliability": round(item["reliability"], 4),
+            "cost": round(cost_score, 4),
+        }
+        score = sum(ASSESSMENT_WEIGHTS[key] * value
+                    for key, value in components.items())
+        trial = item["evidence"].get("trial") or {}
+        if item["status"] == "rejected":
+            recommendation = "reject"
+        elif trial.get("ok") and item["status"] == "trialled":
+            recommendation = "approve"
+        elif score < 0.35:
+            recommendation = "reject"
+        else:
+            recommendation = "trial"
+        return {"name": name, "status": item["status"],
+                "score": round(score, 4), "components": components,
+                "weights": dict(ASSESSMENT_WEIGHTS),
+                "recommendation": recommendation,
+                "trial_ok": bool(trial.get("ok")),
+                "quota_note": item["quota_note"]}
+
     def summary(self) -> dict[str, Any]:
         items = self.list()
         by_status = {status: 0 for status in STATUSES}
@@ -238,6 +351,32 @@ class Catalog:
             by_kind[item["kind"]] += 1
         return {"total": len(items), "by_status": by_status, "by_kind": by_kind,
                 "with_evidence": sum(1 for item in items if item["evidence"].get("trial"))}
+
+
+def _capability_from_entry(entry: dict[str, Any]) -> Capability:
+    entrypoint = entry.get("entrypoint") or ""
+    if isinstance(entrypoint, str):
+        entrypoint = tuple(shlex.split(entrypoint)) if entrypoint else ()
+    elif isinstance(entrypoint, (list, tuple)):
+        entrypoint = tuple(str(part) for part in entrypoint)
+    else:
+        raise TypeError("entrypoint must be a string or a list of strings")
+    return Capability(
+        name=str(entry.get("name", "")).strip(),
+        kind=str(entry.get("kind", "")).strip(),
+        version=str(entry.get("version", "")).strip(),
+        license=str(entry.get("license", "")).strip(),
+        source_url=str(entry.get("source_url", "")).strip(),
+        entrypoint=entrypoint,
+        description=str(entry.get("description", "")).strip(),
+        requires_approval=bool(entry.get("requires_approval", True)),
+        confidence=float(entry.get("confidence", 0.5)),
+        evaluated_at=str(entry.get("evaluated_at", "")).strip(),
+        price_model=str(entry.get("price_model", "unknown")).strip(),
+        monthly_cost_usd=float(entry.get("monthly_cost_usd", 0.0)),
+        quota_note=str(entry.get("quota_note", "")).strip(),
+        reliability=float(entry.get("reliability", 0.5)),
+    )
 
 
 def _digest(text: str) -> str:
@@ -251,4 +390,8 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
     item["requires_approval"] = bool(item["requires_approval"])
     item["confidence"] = float(item.get("confidence", 0.5))
     item["evaluated_at"] = item.get("evaluated_at", "")
+    item["price_model"] = item.get("price_model", "unknown")
+    item["monthly_cost_usd"] = float(item.get("monthly_cost_usd", 0.0))
+    item["quota_note"] = item.get("quota_note", "")
+    item["reliability"] = float(item.get("reliability", 0.5))
     return item

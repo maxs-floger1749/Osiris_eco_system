@@ -49,7 +49,7 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 
 ### C. AI Discovery and web research
 - [~] IN PROGRESS (2026-12-31) — Build a discovery catalogue for models, tools, websites, and open-source projects. Partial: `implementations/brain/catalog.py` stores kind (`tool|skill|agent|provider`), version, licence, source URL, description, status and evidence, with CLI `catalog` and 16 tests. Remaining: automated discovery of candidates, and price/quota/reliability fields.
-- [~] IN PROGRESS (2026-12-31) — Assess candidate tools using documented capabilities, terms, license, price, quotas, security, and reliability. Partial: licence, source, capability text and security screening are enforced at registration. Remaining: terms-of-service, price, quota and reliability assessment are not modelled.
+- [x] COMPLETE (2026-12-31) — Assess candidate tools using documented capabilities, terms, license, price, quotas, security, and reliability. Evidence: licence, source, capability text and prompt-injection screening are enforced at registration; `Capability` now carries `price_model`, `monthly_cost_usd`, `quota_note`, `reliability`, `confidence` and `evaluated_at` with validation (a free capability cannot be priced, reliability/confidence stay in 0..1); `Catalog.discover` imports a curated local JSON index offline, registering every valid candidate and returning per-candidate rejection reasons; `Catalog.assess` computes a documented weighted score (confidence 0.4, reliability 0.35, cost 0.25 with a decaying paid-cost factor) and a `trial`/`approve`/`reject` recommendation that never approves anything by itself. Exposed as `catalog --discover INDEX` and `catalog --assess NAME`. Tests: `tests/test_catalog.py` (25, incl. CLI and in-place migration), scenario `capability_discovery`. Limitation: terms of service are not parsed, and price/quota/reliability values are operator-supplied rather than measured.
 - [ ] NOT STARTED — Add browser-assisted research using permitted interfaces and human-approved account access. Blocker: no approved account scope and no browser automation in the Brain.
 - [x] COMPLETE (2026-12-31) — Add safe sandbox trials before enabling a new tool. Evidence: `orchestrator.request_capability_trial` creates a `capability_trial` approval bound to the exact argv, `run_capability_trial` refuses pending/consumed approvals, executes through `sandbox.CommandSandbox`, records hashed evidence, and a replay is rejected. Tests: `test_orchestrator.py::CapabilityTrialTestCase`, scenario `capability_trial`. Limitation: the sandbox bounds how a command runs, not OS isolation.
 - [x] COMPLETE (2026-12-31) — Store source links, evaluation date, evidence, and confidence for each catalogue entry. Evidence: `Capability.source_url`, `evaluated_at` (validated ISO date), `confidence` (validated 0..1, default 0.5), registration/update timestamps, and trial evidence with exit code, timeout flag and sha256 digests of stdout/stderr; existing catalogues are migrated in place with `ALTER TABLE`. Tests: `test_catalog.py::ProvenanceConfidenceTestCase` (3). Limitation: one source URL per entry, no multi-source corroboration.
@@ -468,10 +468,10 @@ Added modules:
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest implementations/brain/tests -q` → 269 passed, 1 warning.
+- `python -m pytest implementations/brain/tests -q` → 275 passed, 1 warning.
 - `python -m pyflakes implementations/brain` → no findings.
 - `python -m implementations.brain --offline simulate` → `ok: true`,
-  20 scenarios, 184 checks passed, exit 0.
+  21 scenarios, 190 checks passed, exit 0.
 - `python -m implementations.brain --offline verify-run <report-dir>` → `ok: true`.
 - `python -m implementations.brain --offline scan-secrets .` → `ok: true`,
   430 files scanned, 0 findings.

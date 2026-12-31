@@ -48,8 +48,8 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `sync` | Per-project document revisions, idempotent operations, explicit conflict resolution, device registration and revocation | Merge conflicting edits silently |
 | `fitness` | Validated training journal, weekly aggregates, personal bests, least-squares trend, acute/chronic load band, CSV export | Give medical advice |
 | `backup` | Verified database backups: SQLite backup API (WAL included), manifest with sha256/size/row counts, integrity check, confirmed restore that keeps a safety copy | Restore without confirmation or accept an unverified file |
-| `catalog` | Capability provenance (kind, version, licence, source URL), injection screening, trial evidence digests, status flow `screened → trialled → approved/rejected` | Approve a capability that has not passed a sandbox trial |
-| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 184 invariants | Reach the network or touch a real project database |
+| `catalog` | Capability provenance (kind, version, licence, source URL), injection screening, offline discovery from a local index, weighted assessment of price/quota/reliability, trial evidence digests, status flow `screened → trialled → approved/rejected` | Approve a capability that has not passed a sandbox trial |
+| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 190 invariants | Reach the network or touch a real project database |
 | `server` (FastAPI) | Token-authenticated HTTP boundary with project scoping | Serve without a configured token |
 
 ## 3. Task lifecycle
@@ -174,6 +174,7 @@ python -m implementations.brain --offline simulate --report-dir /tmp/sim
 | `device_sync` | Two devices: idempotent retry, stale-base conflict that does not overwrite the server, explicit client resolution, revocation and a complete operation history |
 | `fitness_journal` | Aggregation, personal bests, rejected session kinds, athlete isolation, load band with a medical disclaimer, and CSV export |
 | `capability_trial` | Registration screening rejects an injection payload; a trial stays blocked until approved, runs once in the sandbox, records hashed evidence, and can then be approved |
+| `capability_discovery` | A curated index registers valid candidates, skips duplicates, rejects a hostile description, exposes the assessment components and weights, recommends rejection for an expensive low-evidence provider, refuses approval before a trial and approves after a successful sandbox trial |
 | `sync_outbox` | A queued write survives disconnection, a stale base becomes a recorded conflict with the server payload, the retry is issued as a new operation rebased on the server revision and applies on top of it, and a revoked device's write is rejected after the attempt limit |
 | `backup_restore` | A backup verifies (digest, integrity, row counts), an unconfirmed restore is refused, the confirmed restore reverts to the backup state, the safety copy keeps the replaced state, and a tampered file is rejected |
 
@@ -199,6 +200,8 @@ python -m implementations.brain --offline scan-secrets .
 
 # Capability catalogue and approval-gated sandbox trials
 python -m implementations.brain --db /tmp/brain.db catalog
+python -m implementations.brain --db /tmp/brain.db catalog --discover index.json
+python -m implementations.brain --db /tmp/brain.db catalog --assess echo-tool
 python -m implementations.brain --db /tmp/brain.db catalog \
   --register echo-tool --version 1.0 --license MIT \
   --source-url https://example.org/repo --entrypoint "python3 -c print(42)"
