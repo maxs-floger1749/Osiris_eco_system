@@ -31,7 +31,18 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | Module | Responsibility | Never does |
 |---|---|---|
 | `store.BrainStore` | Projects, tasks, dependency graph, leases with fencing tokens, retries, recovery, approvals, hash-linked audit log | Execute work, call models |
-| `memory.BrainMemory` | Project-scoped notes, decisions, artifacts, typed living specification (requirements, constraints, rejected options), relevance recall, export, delete, credential redaction | Store credentials, cross project reads |
+### Decision log
+
+Decisions are append-only. `record_decision(..., supersedes=<id>)` writes the new
+row and marks the old one `superseded` with a `superseded_by` pointer in a single
+transaction, so a reversal can never leave a decision replaced by a row that was
+never written. Superseding across projects, superseding an already-replaced
+decision, and superseding an unknown id are all refused. Read it back with
+`brain decisions <project> [--standing]` or `GET /projects/{id}/decisions`;
+`--standing` / `standing_only=true` returns only the decisions still in force.
+
+
+| `memory.BrainMemory` | Project-scoped notes, append-only decision log (rationale, rejected alternatives, supersession links), artifacts, typed living specification (requirements, constraints, rejected options), relevance recall, export, delete, credential redaction | Store credentials, cross project reads, edit a decision in place |
 | `router.ModelRouter` | Provider-neutral adapters (Gemini, OpenAI-compatible/local), capability + cost routing, health cool-down, fallback, token/cost accounting | Accept caller-supplied URLs |
 | `plan.Planner` | Goal → validated task plan (model JSON or deterministic fallback) | Queue unvalidated model output |
 | `agents.AgentRegistry` | Task kind → agent selection; model agents and deterministic helpers | Write to the store |
@@ -206,7 +217,7 @@ Token-protected: `POST /think`, `POST /projects`,
 `GET /projects/{project_id}/status`, `POST /goals`, `POST /run`,
 `GET /tasks`, `GET /memory`, `GET /approvals`, `POST /approvals/decide`,
 `POST /runtime/pause`, `GET /export`, `POST /memory/delete`,
-`POST /decisions/outcome`, `POST /spec`, `GET /spec`, `POST /spec/status`,
+`POST /decisions`, `GET /projects/{id}/decisions`, `POST /decisions/outcome`, `POST /spec`, `GET /spec`, `POST /spec/status`,
 `GET /metrics`, `POST /sync/devices`, `GET /sync/documents`, `POST /sync/apply`,
 `POST /sync/resolve`. A stale `base_revision` on `/sync/apply` returns 409 with
 the server revision and payload, so a client never overwrites silently. `POST /goals` accepts an optional `idempotency_key`; repeating a

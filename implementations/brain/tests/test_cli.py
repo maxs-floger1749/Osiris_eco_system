@@ -105,6 +105,28 @@ class CliTestCase(unittest.TestCase):
         self.assertEqual(code, 2)
 
 
+    def test_decision_log_reads_back_and_tracks_supersession(self):
+        self.run_cli("init", "demo")
+        first = self.run_cli("decision", "demo", "Use a CDN",
+                             "--alternatives", "self-host")[1]["decision_id"]
+
+        code, log = self.run_cli("decisions", "demo")
+        self.assertEqual(code, 0)
+        self.assertEqual(log["count"], 1)
+        self.assertEqual(log["standing"], 1)
+        self.assertEqual(log["items"][0]["alternatives"], "self-host")
+
+        second = self.run_cli("decision", "demo", "Self-host the worker",
+                              "--supersedes", str(first))[1]["decision_id"]
+        code, log = self.run_cli("decisions", "demo", "--standing")
+        self.assertEqual(code, 0)
+        self.assertEqual([item["id"] for item in log["items"]], [second])
+
+        code, log = self.run_cli("decisions", "demo")
+        replaced = [item for item in log["items"] if item["id"] == first][0]
+        self.assertEqual(replaced["status"], "superseded")
+        self.assertEqual(replaced["superseded_by"], second)
+
     def test_report_clarify_decision_and_answer(self):
         self.run_cli("init", "demo")
         code, payload = self.run_cli("spec", "demo", "--kind", "milestone",

@@ -12,9 +12,10 @@ import json
 import re
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .embedding import embed, hybrid_score
 from .guard import redact_mapping, redact_secrets
@@ -48,12 +49,23 @@ class BrainMemory:
         self.db_path = Path(db_path)
         self._initialized = False
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """One connection per operation, closed when the block ends.
+
+        `with sqlite3.connect(...)` commits but never closes, so the previous
+        version leaked a handle per memory call — survivable in a CLI, not in the
+        server, which keeps calling this for the life of the process. Autocommit
+        is on, so callers that need atomicity open their own transaction.
+        """
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.db_path, timeout=20, isolation_level=None)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout=20000")
-        return conn
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout=20000")
+            yield conn
+        finally:
+            conn.close()
 
     def init(self) -> None:
         if self._initialized:
@@ -115,6 +127,8 @@ class BrainMemory:
                 "project_id": "TEXT NOT NULL DEFAULT 'general'",
                 "alternatives": "TEXT NOT NULL DEFAULT ''",
                 "rationale": "TEXT NOT NULL DEFAULT ''",
+                "status": "TEXT NOT NULL DEFAULT 'active'",
+                "superseded_by": "INTEGER",
             })
             db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_brain_memory_project "
@@ -218,21 +232,55 @@ class BrainMemory:
         project_id: str = "general",
         alternatives: str = "",
         rationale: str = "",
+        supersedes: int | None = None,
     ) -> int:
+        """Append a decision, optionally replacing one in the same project.
+
+        Decisions are append-only: a reversal is a new row plus a pointer, never
+        an edit. Both halves happen in one transaction, so a failure cannot leave
+        a decision marked superseded by a row that was never written.
+        """
         self.init()
+        text = redact_secrets(decision).strip()
+        if not text:
+            raise ValueError("decision must be a non-empty string")
         with self._connect() as db:
-            cur = db.execute(
-                """
-                INSERT INTO brain_decisions(project_id, task_id, domain, decision, reason,
-                                            expected_value, alternatives, rationale, created)
-                VALUES(?,?,?,?,?,?,?,?,?)
-                """,
-                (project_id, task_id, domain, redact_secrets(decision)[:2000],
-                 redact_secrets(reason)[:4000], float(expected_value),
-                 redact_secrets(alternatives)[:4000],
-                 redact_secrets(rationale)[:4000], self._now()),
-            )
-            return int(cur.lastrowid)
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                if supersedes is not None:
+                    target = db.execute(
+                        "SELECT project_id, status FROM brain_decisions WHERE id=?",
+                        (int(supersedes),),
+                    ).fetchone()
+                    if target is None:
+                        raise KeyError(supersedes)
+                    if target["project_id"] != project_id:
+                        raise ValueError("a decision can only be superseded in its own project")
+                    if target["status"] != "active":
+                        raise ValueError(f"decision {supersedes} is already {target['status']}")
+                cur = db.execute(
+                    """
+                    INSERT INTO brain_decisions(project_id, task_id, domain, decision, reason,
+                                                expected_value, alternatives, rationale, created)
+                    VALUES(?,?,?,?,?,?,?,?,?)
+                    """,
+                    (project_id, task_id, domain, text[:2000],
+                     redact_secrets(reason)[:4000], float(expected_value),
+                     redact_secrets(alternatives)[:4000],
+                     redact_secrets(rationale)[:4000], self._now()),
+                )
+                decision_id = int(cur.lastrowid)
+                if supersedes is not None:
+                    db.execute(
+                        "UPDATE brain_decisions SET status='superseded', superseded_by=?, updated=? "
+                        "WHERE id=?",
+                        (decision_id, self._now(), int(supersedes)),
+                    )
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+            return decision_id
 
     def record_outcome(self, decision_id: int, outcome: str,
                        actual_value: float | None = None) -> None:
@@ -245,14 +293,28 @@ class BrainMemory:
             if cur.rowcount != 1:
                 raise KeyError(decision_id)
 
-    def list_decisions(self, project_id: str, limit: int = 100) -> list[dict[str, Any]]:
+    def list_decisions(self, project_id: str, limit: int = 100,
+                       include_superseded: bool = True) -> list[dict[str, Any]]:
+        """Newest first; `include_superseded=False` gives the standing decisions."""
+        self.init()
+        sql = "SELECT * FROM brain_decisions WHERE project_id=?"
+        if not include_superseded:
+            sql += " AND status='active'"
+        sql += " ORDER BY id DESC LIMIT ?"
+        with self._connect() as db:
+            rows = db.execute(sql, (project_id, int(limit))).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_decision(self, project_id: str, decision_id: int) -> dict[str, Any]:
         self.init()
         with self._connect() as db:
-            rows = db.execute(
-                "SELECT * FROM brain_decisions WHERE project_id=? ORDER BY id DESC LIMIT ?",
-                (project_id, int(limit)),
-            ).fetchall()
-        return [dict(row) for row in rows]
+            row = db.execute(
+                "SELECT * FROM brain_decisions WHERE project_id=? AND id=?",
+                (project_id, int(decision_id)),
+            ).fetchone()
+        if row is None:
+            raise KeyError(decision_id)
+        return dict(row)
 
     def request_approval(self, action: str, details: str, domain: str = "general",
                          project_id: str = "general", ttl_seconds: int = 86400) -> str:

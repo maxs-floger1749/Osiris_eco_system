@@ -156,6 +156,41 @@ class ServerTestCase(unittest.TestCase):
         anonymous = self.client.get("/projects/api/audit")
         self.assertEqual(anonymous.status_code, 401, anonymous.text)
 
+    def test_decision_endpoints_track_supersession(self):
+        first = self.client.post("/decisions", headers=HEADERS, json={
+            "project_id": "api", "decision": "Use a CDN",
+            "alternatives": "self-host", "rationale": "fastest to ship"})
+        self.assertEqual(first.status_code, 200, first.text)
+        first_id = first.json()["decision_id"]
+
+        second = self.client.post("/decisions", headers=HEADERS, json={
+            "project_id": "api", "decision": "Self-host the worker",
+            "supersedes": first_id})
+        self.assertEqual(second.status_code, 200, second.text)
+        second_id = second.json()["decision_id"]
+
+        full = self.client.get("/projects/api/decisions", headers=HEADERS)
+        self.assertEqual(full.status_code, 200, full.text)
+        body = full.json()
+        self.assertEqual([item["id"] for item in body["items"]], [second_id, first_id])
+        self.assertEqual(body["standing"], 1)
+
+        standing = self.client.get("/projects/api/decisions", headers=HEADERS,
+                                   params={"standing_only": True})
+        self.assertEqual([item["id"] for item in standing.json()["items"]], [second_id])
+
+        # A second supersede of the same decision is a conflict, not a silent edit.
+        again = self.client.post("/decisions", headers=HEADERS, json={
+            "project_id": "api", "decision": "Back to the CDN", "supersedes": first_id})
+        self.assertGreaterEqual(again.status_code, 400)
+        self.assertLess(again.status_code, 500)
+
+        unknown = self.client.get("/projects/nope/decisions", headers=HEADERS)
+        self.assertEqual(unknown.status_code, 404)
+
+        anonymous = self.client.get("/projects/api/decisions")
+        self.assertEqual(anonymous.status_code, 401)
+
     def test_spec_endpoints_roundtrip(self):
         created = self.client.post("/spec", headers=HEADERS, json={
             "project_id": "api", "kind": "requirement", "title": "Работать офлайн"})

@@ -140,6 +140,15 @@ class SpecRequest(BaseModel):
     detail: str = Field(default="", max_length=4000)
 
 
+class DecisionRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    decision: str = Field(..., min_length=1, max_length=2000)
+    reason: str = Field(default="", max_length=4000)
+    alternatives: str = Field(default="", max_length=4000)
+    rationale: str = Field(default="", max_length=4000)
+    supersedes: int | None = Field(default=None, ge=1)
+
+
 class SpecStatusRequest(BaseModel):
     project_id: str = Field(..., min_length=1, max_length=128)
     record_id: int = Field(..., ge=1)
@@ -427,6 +436,29 @@ def submit_goal(req: GoalRequest,
     try:
         return brain.submit_goal(req.project_id, req.goal, use_model=req.use_model,
                                  idempotency_key=req.idempotency_key)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/decisions")
+def record_decision(req: DecisionRequest,
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"decision_id": brain.record_decision(
+            req.project_id, req.decision, reason=req.reason,
+            alternatives=req.alternatives, rationale=req.rationale,
+            supersedes=req.supersedes)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/projects/{project_id}/decisions")
+def list_decisions(project_id: str, limit: int = Query(50, ge=1, le=500),
+                   standing_only: bool = Query(False),
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.decisions(project_id, limit=limit,
+                               include_superseded=not standing_only)
     except Exception as exc:
         raise _translate(exc) from exc
 

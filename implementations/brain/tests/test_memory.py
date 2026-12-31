@@ -11,6 +11,19 @@ from implementations.brain.store import BrainStore
 FAKE_GOOGLE_KEY = "AIza" + "b" * 35
 
 
+class ConnectionHygieneTestCase(unittest.TestCase):
+    def test_each_operation_closes_its_connection(self):
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as temp:
+            memory = BrainMemory(Path(temp) / "brain.db")
+            memory.init()
+            with memory._connect() as db:
+                db.execute("SELECT 1")
+            with self.assertRaises(sqlite3.ProgrammingError):
+                db.execute("SELECT 1")
+
+
 class MemoryTestCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

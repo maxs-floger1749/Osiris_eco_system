@@ -401,6 +401,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reason", default="")
     p.add_argument("--alternatives", default="")
     p.add_argument("--rationale", default="")
+    p.add_argument("--supersedes", type=int, default=None,
+                   help="id of the decision this one replaces")
+
+    p = sub.add_parser("decisions", help="read the decision log, newest first")
+    p.add_argument("project")
+    p.add_argument("--limit", type=int, default=50)
+    p.add_argument("--standing", action="store_true",
+                   help="hide decisions that a later one replaced")
 
     p = sub.add_parser("answer", help="answer a recorded project question")
     p.add_argument("project")
@@ -767,11 +775,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             _emit(run_benchmark(brain.router, providers=args.provider))
         elif args.command == "clarify":
             _emit(brain.clarify(args.project))
+        elif args.command == "decisions":
+            _emit(brain.decisions(args.project, limit=args.limit,
+                                  include_superseded=not args.standing))
         elif args.command == "decision":
             _emit({"project_id": args.project,
                    "decision_id": brain.record_decision(
                        args.project, args.text, reason=args.reason,
-                       alternatives=args.alternatives, rationale=args.rationale)})
+                       alternatives=args.alternatives, rationale=args.rationale,
+                       supersedes=args.supersedes)})
         elif args.command == "answer":
             _emit(brain.answer_question(args.project, args.record_id, args.text))
         elif args.command == "export":

@@ -471,11 +471,26 @@ class BrainCore:
         return self.memory.set_spec_status(project_id, record_id, "answered")
 
     def record_decision(self, project_id: str, decision: str, reason: str = "",
-                        alternatives: str = "", rationale: str = "") -> int:
+                        alternatives: str = "", rationale: str = "",
+                        supersedes: int | None = None) -> int:
         self.ensure_project(project_id)
         return self.memory.record_decision(
             decision, project_id=project_id, reason=reason,
-            alternatives=alternatives, rationale=rationale)
+            alternatives=alternatives, rationale=rationale,
+            supersedes=supersedes)
+
+    def decisions(self, project_id: str, limit: int = 50,
+                  include_superseded: bool = True) -> dict[str, Any]:
+        """The decision log, newest first, with the standing subset called out."""
+        self.store.get_project(project_id)
+        items = self.memory.list_decisions(project_id, limit=limit,
+                                           include_superseded=include_superseded)
+        return {
+            "project_id": project_id,
+            "items": items,
+            "count": len(items),
+            "standing": sum(1 for item in items if item.get("status") == "active"),
+        }
 
     def progress_report(self, project_id: str) -> dict[str, Any]:
         self.store.get_project(project_id)
