@@ -249,7 +249,10 @@ python -m implementations.brain --db /tmp/brain.db budget demo --budget 1.50
 python -m implementations.brain --offline convert 25 degC K
 python -m implementations.brain --offline claim demo "Небо синее" --kind fact
 
-# Secret scanning (values are never printed; exit 1 on any finding)
+# Secret scanning (values are never printed; exit 1 on any finding).
+# Skip rules are matched against the path relative to the scanned root, so
+# generated output such as .ci-artifacts/ is ignored while a planted file
+# inside a scanned tree is still reported.
 python -m implementations.brain --offline scan-secrets .
 
 # Capability catalogue and approval-gated sandbox trials

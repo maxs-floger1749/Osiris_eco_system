@@ -14,7 +14,7 @@ from typing import Iterable, Iterator, Pattern
 SKIP_DIRECTORIES = frozenset({
     ".git", ".hg", ".svn", ".osiris_data", "node_modules", "__pycache__",
     ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache", "dist",
-    "build", ".agent_tmp", ".idea", ".vscode",
+    "build", ".agent_tmp", ".idea", ".vscode", ".ci-artifacts",
 })
 SKIP_SUFFIXES = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz",
@@ -113,13 +113,24 @@ def scan_text(text: str, path: str = "<memory>") -> list[Finding]:
     return findings
 
 
-def iter_files(root: Path) -> Iterator[Path]:
+def _parts_for_skip(path: Path, base: Path | None) -> tuple[str, ...]:
+    """Skip rules apply to the scanned tree, not to where it happens to live."""
+    if base is not None:
+        try:
+            return path.relative_to(base).parts
+        except ValueError:
+            pass
+    return path.parts
+
+
+def iter_files(root: Path, base: Path | None = None) -> Iterator[Path]:
     root = Path(root)
+    base = root if base is None else base
     if root.is_file():
         yield root
         return
     for path in sorted(root.rglob("*")):
-        if any(part in SKIP_DIRECTORIES for part in path.parts):
+        if any(part in SKIP_DIRECTORIES for part in _parts_for_skip(path, base)):
             continue
         if not path.is_file() or path.suffix.lower() in SKIP_SUFFIXES:
             continue
@@ -137,11 +148,12 @@ def scan_paths(paths: Iterable[Path | str], root: Path | None = None) -> ScanRep
     base = Path(root).resolve() if root is not None else None
     for item in paths:
         path = Path(item).resolve()
-        if any(part in SKIP_DIRECTORIES for part in path.parts):
+        if any(part in SKIP_DIRECTORIES for part in _parts_for_skip(path, base)):
             report.skipped.append(str(path))
             continue
-        for file_path in iter_files(path):
-            if any(part in SKIP_DIRECTORIES for part in file_path.parts):
+        for file_path in iter_files(path, base):
+            if any(part in SKIP_DIRECTORIES
+                   for part in _parts_for_skip(file_path, base)):
                 report.skipped.append(str(file_path))
                 continue
             try:

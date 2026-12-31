@@ -31,3 +31,6 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
+
+# Local copy of the CI simulation evidence
+.ci-artifacts/

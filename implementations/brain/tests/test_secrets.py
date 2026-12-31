@@ -88,6 +88,20 @@ class ScanPathsTestCase(unittest.TestCase):
         self.assertFalse(report.ok)
         self.assertEqual(report.findings[0].path, "real.txt")
 
+    def test_generated_ci_artifacts_are_skipped(self):
+        # The simulation writes a fake token into .ci-artifacts, and CI scans
+        # the repository right after: its own output must not fail the scan.
+        generated = self.root / ".ci-artifacts" / "simulation" / "workspace"
+        generated.mkdir(parents=True)
+        (generated / "settings.py").write_text(f"token = '{FAKE_GITHUB}'",
+                                               encoding="utf-8")
+        (self.root / "src").mkdir()
+        (self.root / "src" / "settings.py").write_text(f"token = '{FAKE_GITHUB}'",
+                                                       encoding="utf-8")
+        report = scan_paths([self.root], root=self.root)
+        self.assertEqual([finding.path for finding in report.findings],
+                         ["src/settings.py"])
+
     def test_report_counts_by_kind(self):
         (self.root / "a.txt").write_text(f"{FAKE_GITHUB}\n{FAKE_GITHUB}\n",
                                          encoding="utf-8")
