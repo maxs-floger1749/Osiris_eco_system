@@ -445,6 +445,18 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(self.client.get("/tools/http-echo",
                                         headers=HEADERS).status_code, 404)
 
+    def test_resources_endpoint_reports_host_capacity(self):
+        unauthenticated = self.client.get("/resources")
+        self.assertEqual(unauthenticated.status_code, 401)
+        response = self.client.get("/resources", headers=HEADERS)
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertIn(payload["status"], ("ok", "degraded", "critical"))
+        self.assertGreater(payload["disk_total_bytes"], 0)
+        self.assertGreaterEqual(payload["disk_free_bytes"], 0)
+        self.assertIn("thresholds", payload)
+        self.assertIn("resources", self.client.get("/health").json())
+
 
 if __name__ == "__main__":
     unittest.main()

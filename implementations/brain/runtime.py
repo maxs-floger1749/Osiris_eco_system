@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Sequence
 
 from .orchestrator import BrainCore
+from .resources import ResourceBlocked
 
 
 @dataclass
@@ -20,11 +21,13 @@ class CycleReport:
     index: int
     started_at: float
     projects: list[dict[str, Any]] = field(default_factory=list)
+    resources: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "index": self.index,
             "started_at": self.started_at,
+            "resources": self.resources,
             "projects": self.projects,
         }
 
@@ -33,7 +36,8 @@ class BrainRuntime:
     def __init__(self, brain: BrainCore, interval_sec: float = 2.0,
                  max_parallel: int | None = None,
                  max_tasks: int | None = None,
-                 sleep: Callable[[float], None] = time.sleep) -> None:
+                 sleep: Callable[[float], None] = time.sleep,
+                 preflight: Callable[[], Any] | None = None) -> None:
         if not 0.0 <= float(interval_sec) <= 3600:
             raise ValueError("interval_sec must be between 0 and 3600")
         self.brain = brain
@@ -41,6 +45,7 @@ class BrainRuntime:
         self.max_parallel = max_parallel
         self.max_tasks = max_tasks
         self._sleep = sleep
+        self._preflight = preflight if preflight is not None else brain.preflight
         self._stop = threading.Event()
 
     def stop(self) -> None:
@@ -60,6 +65,17 @@ class BrainRuntime:
 
     def run_once(self, projects: Iterable[str], index: int = 0) -> CycleReport:
         report = CycleReport(index=index, started_at=time.time())
+        try:
+            report.resources = self._preflight().to_dict()
+        except ResourceBlocked as exc:
+            # Fail closed: report the blocker and start no work this cycle.
+            report.resources = {"status": "critical", "blocked": str(exc)}
+            report.projects = [{"project_id": project_id, "skipped": "resources",
+                                "detail": str(exc)} for project_id in projects]
+            return report
+        except Exception as exc:  # a broken probe must not stop the loop
+            report.resources = {"status": "unknown",
+                                "error": f"{type(exc).__name__}: {exc}"}
         for project_id in projects:
             entry: dict[str, Any] = {"project_id": project_id}
             try:

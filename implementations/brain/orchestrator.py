@@ -30,6 +30,7 @@ from .report import clarification_questions, progress_report
 from .router import ModelRouter
 from .sandbox import CommandSandbox
 from .science import Claim, ClaimLedger
+from .resources import ResourceSnapshot, preflight, snapshot
 from .store import ApprovalRequired, BrainStore, approval_scope
 from .tools import ToolError, ToolRegistry, ToolSpec, verify_argv
 from .sync import OutboxQueue, SyncStore
@@ -383,8 +384,19 @@ class BrainCore:
             "providers": [spec.name for spec in self.config.providers],
             "sandbox_allowlist": (sorted(self.sandbox.allowlist)
                                   if self.sandbox is not None else []),
+            "resources": self.resources().to_dict(),
             "generated_at": time.time(),
         }
+
+    def resources(self, **probes: Any) -> ResourceSnapshot:
+        """Resource snapshot for the database volume; probes are injectable."""
+        return snapshot(self.config.sqlite_path, **probes)
+
+    def preflight(self, **probes: Any) -> ResourceSnapshot:
+        """Fail-closed resource check before a run starts new work."""
+        current = self.resources(**probes)
+        preflight(current)
+        return current
 
     # ------------------------------------------------------------ project spec
     def add_spec(self, project_id: str, kind: str, title: str, detail: str = "") -> int:

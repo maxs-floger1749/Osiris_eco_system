@@ -33,6 +33,7 @@ from .plan import Plan, PlannedTask
 from .report import render_markdown
 from .science import Quantity, UnitError
 from .secrets import scan_paths
+from .resources import ResourceSnapshot, preflight
 from .tools import ToolDenied, ToolError, ToolSpec
 from .store import ApprovalRequired
 from .sync import MAX_OUTBOX_ATTEMPTS, SyncConflict
@@ -1418,6 +1419,45 @@ def scenario_tool_registry(tmp: Path) -> ScenarioResult:
     return result
 
 
+
+def scenario_resource_gate(tmp: Path) -> ScenarioResult:
+    """A full disk stops the runtime from starting work; a healthy host resumes."""
+    result = ScenarioResult("resource_gate")
+    brain = _brain(tmp / "resources.db")
+    brain.ensure_project("alpha", "Alpha")
+    brain.store.add_task("alpha", "t1", kind="status_report", title="queued work")
+    snapshot_value = brain.resources()
+    healthy = BrainRuntime(brain, preflight=lambda: snapshot_value)
+    blocked = BrainRuntime(brain, preflight=lambda: preflight(ResourceSnapshot(
+        disk_total_bytes=100, disk_free_bytes=0,
+        memory_total_bytes=100, memory_available_bytes=0,
+        cpu_count=1, load_1m=0.0, db_bytes=0,
+        warnings=("disk 100.0% used",))))
+
+    before = brain.store.task_counts("alpha")
+    halted = blocked.run_once(["alpha"], index=1)
+    after_halt = brain.store.task_counts("alpha")
+    resumed = healthy.run_once(["alpha"], index=2)
+    after_resume = brain.store.task_counts("alpha")
+
+    result.facts.update({"snapshot": snapshot_value.to_dict(),
+                         "halted": halted.to_dict(),
+                         "resumed": resumed.to_dict()})
+    result.add("snapshot_reports_capacity_and_thresholds",
+               snapshot_value.disk_total_bytes > 0
+               and "thresholds" in snapshot_value.to_dict())
+    result.add("critical_resources_block_the_cycle_before_any_task_runs",
+               halted.resources["status"] == "critical"
+               and halted.projects[0]["skipped"] == "resources"
+               and after_halt == before)
+    result.add("healthy_resources_let_the_queue_progress",
+               resumed.resources["status"] != "critical"
+               and resumed.projects[0].get("skipped") != "resources"
+               and "run" in resumed.projects[0]
+               and after_resume["queued"] < before["queued"])
+    return result
+
+
 def _counts(db: Path) -> dict[str, int]:
     with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as connection:
         return {"brain_tasks": int(connection.execute(
@@ -1447,6 +1487,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "sync_outbox": scenario_sync_outbox,
     "capability_discovery": scenario_capability_discovery,
     "tool_registry": scenario_tool_registry,
+    "resource_gate": scenario_resource_gate,
 }
 
 

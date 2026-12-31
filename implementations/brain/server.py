@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from .catalog import Capability, CatalogStateError
 from .tools import ToolError, ToolSpec
 from .guard import constant_time_token_match
+from .resources import ResourceBlocked
 from .orchestrator import BrainCore
 from .store import (
     ApprovalRequired,
@@ -68,6 +69,8 @@ def _translate(exc: Exception) -> HTTPException:
         return HTTPException(status_code=403, detail=str(exc))
     if isinstance(exc, CatalogStateError):
         return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, ResourceBlocked):
+        return HTTPException(status_code=503, detail=str(exc))
     if isinstance(exc, ToolError):
         return HTTPException(status_code=422, detail=str(exc))
     if isinstance(exc, (ProjectNotFound, TaskNotFound, KeyError)):
@@ -259,6 +262,7 @@ def health(brain: BrainCore = Depends(get_brain)) -> dict[str, Any]:
         "auth_required": brain.config.require_auth,
         "sandbox": (sorted(brain.sandbox.allowlist)
                     if brain.sandbox is not None else []),
+        "resources": brain.resources().to_dict(),
     }
 
 
@@ -526,6 +530,14 @@ def verify_claim(req: ClaimVerifyRequest,
     try:
         return brain.verify_claim(req.project_id, req.claim_id, by=req.by,
                                   evidence=req.evidence)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/resources")
+def resources(brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.resources().to_dict()
     except Exception as exc:
         raise _translate(exc) from exc
 

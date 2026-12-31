@@ -262,6 +262,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("pause", help="pause or resume the runtime")
     p.add_argument("state", choices=["on", "off"])
 
+    p = sub.add_parser("resources",
+                       help="host resource snapshot for the database volume")
+
     p = sub.add_parser("providers", help="show provider health or clear cool-downs")
     p.add_argument("--reset", action="store_true",
                    help="clear failure counters and cool-downs")
@@ -409,6 +412,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit({"deleted": args.delete})
             else:
                 _emit({"tools": brain.tools_list()})
+        elif args.command == "resources":
+            _emit(brain.resources().to_dict())
         elif args.command == "fitness":
             if args.chart:
                 print(brain.training_chart(args.athlete, metric=args.chart,
