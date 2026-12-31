@@ -321,6 +321,19 @@ class ModelRouter:
                            attempts=1, estimated_cost=round(cost, 6),
                            estimated_tokens=tokens)
 
+    def _no_provider_reason(self, capability: str | None) -> str:
+        """Explain an empty candidate list instead of a blanket error."""
+        if not self.providers:
+            return "no providers are configured"
+        if not self._adapters:
+            return "every configured provider was rejected at construction"
+        if capability:
+            available = sorted({item for adapter in self._adapters.values()
+                                for item in adapter.capabilities})
+            return (f"no provider declares the {capability!r} capability "
+                    f"(available: {', '.join(available) or 'none'})")
+        return "no provider is usable right now"
+
     def complete(self, system_prompt: str, prompt: str,
                  capability: str | None = None) -> RouteResult:
         if not isinstance(prompt, str) or not prompt.strip():
@@ -362,11 +375,13 @@ class ModelRouter:
                     estimated_cost=round(cost, 6),
                     estimated_tokens=tokens,
                 )
+        if not errors:
+            errors.append(self._no_provider_reason(capability))
         return RouteResult(
             ok=False,
             provider="local-heuristic",
             text="",
-            error=" | ".join(errors) or "No providers configured",
+            error=" | ".join(errors),
             capability=capability,
             attempts=attempts,
         )

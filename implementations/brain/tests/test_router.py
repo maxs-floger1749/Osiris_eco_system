@@ -123,7 +123,8 @@ class RouterTestCase(unittest.TestCase):
         self.assertEqual(router.providers_for("coding"), ["fake"])
         result = router.complete("s", "p", capability="reasoning")
         self.assertFalse(result.ok)
-        self.assertIn("No providers", result.error)
+        self.assertIn("no provider declares the 'reasoning' capability",
+                      result.error)
 
     def test_repeated_failures_cool_a_provider_down(self):
         transport = support.ScriptedTransport([RouterError("down")] * 6)
@@ -175,6 +176,20 @@ class RouterTestCase(unittest.TestCase):
         result = router.complete("s", "p")
         self.assertTrue(result.ok)
         self.assertEqual(result.text, "gemini text")
+
+    def test_an_empty_candidate_list_explains_itself(self):
+        router = ModelRouter(providers=())
+        result = router.complete("system", "prompt", capability="planning")
+        self.assertFalse(result.ok)
+        self.assertIn("no providers are configured", result.error)
+
+    def test_a_missing_capability_names_the_capability(self):
+        router = ModelRouter((spec("local", capabilities=("coding",)),))
+        result = router.complete("system", "prompt", capability="planning")
+        self.assertFalse(result.ok)
+        self.assertIn("no provider declares the 'planning' capability",
+                      result.error)
+        self.assertIn("coding", result.error)
 
 
 if __name__ == "__main__":

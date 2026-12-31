@@ -498,6 +498,12 @@ not started. Full limitations: [BRAIN.md](architecture/BRAIN.md) §9 and
 Fourth round, still standard library only, no new dependency, no network in
 tests.
 
+- Router failure text — an empty candidate list now says why: `no providers are
+  configured`, `every configured provider was rejected at construction` or
+  `no provider declares the 'planning' capability (available: coding, …)`.
+  Previously every empty route said "No providers configured", which hid a
+  capability mismatch behind a configuration error. Tests: `test_router.py` (2
+  new, 1 tightened).
 - Budget stop no longer burns a retry — `BrainStore.release_claim` returns a
   claimed task to `queued`, refunds the attempt that `claim_task` counted and
   writes `task_released` under the same fencing token. `Dispatcher.execute_claimed`
@@ -562,7 +568,7 @@ tests.
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest implementations/brain/tests -q` → 376 passed, 1 warning, 11 subtests
+- `python -m pytest implementations/brain/tests -q` → 378 passed, 1 warning, 11 subtests
   (also run with `env -u GITHUB_TOKEN` to prove the suite needs no ambient secrets).
 - `python -m pyflakes implementations/brain` → no findings.
 - `python -m implementations.brain --offline simulate` → `ok: true`, 27 scenarios, 230 checks.
