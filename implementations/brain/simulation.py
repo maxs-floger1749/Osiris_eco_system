@@ -1461,6 +1461,53 @@ def scenario_resource_gate(tmp: Path) -> ScenarioResult:
 
 
 
+def scenario_approval_quorum(tmp: Path) -> ScenarioResult:
+    """A consequential action needs k distinct humans; one veto stops it."""
+    result = ScenarioResult("approval_quorum")
+    brain = _brain(tmp / "quorum.db")
+    brain.ensure_project("alpha", "Alpha")
+    store = brain.store
+
+    two_of_three = brain.request_gated_action("alpha", "deploy",
+                                              {"target": "prod"},
+                                              required_approvals=2,
+                                              approval_id="ap-two")
+    after_first = store.decide_approval("alpha", "ap-two", True, "alice")
+    after_second = store.decide_approval("alpha", "ap-two", True, "bob")
+    votes = store.approval_votes("alpha", "ap-two")
+    duplicate = None
+    try:
+        store.decide_approval("alpha", "ap-two", True, "carol")
+    except ValueError as exc:
+        duplicate = str(exc)
+
+    brain.request_gated_action("alpha", "rotate_keys", {},
+                               required_approvals=3, approval_id="ap-veto")
+    store.decide_approval("alpha", "ap-veto", True, "alice")
+    veto = store.decide_approval("alpha", "ap-veto", False, "bob", note="not now")
+
+    result.facts.update({
+        "votes": votes,
+        "required": two_of_three["required_approvals"],
+        "after_first": after_first["status"],
+        "after_second": after_second["status"],
+        "veto": veto["status"],
+    })
+    result.add("quorum_is_recorded", two_of_three["required_approvals"] == 2)
+    result.add("one_vote_is_not_enough", after_first["status"] == "pending")
+    result.add("threshold_approves", after_second["status"] == "approved")
+    result.add("votes_are_attributed", [vote["voter"] for vote in votes]
+               == ["alice", "bob"])
+    result.add("no_extra_votes_after_the_decision", duplicate is not None
+               and len(store.approval_votes("alpha", "ap-two")) == 2)
+    result.add("single_rejection_vetoes", veto["status"] == "rejected")
+    result.add("quorum_is_audited",
+               {"approval_vote", "approval_decided"} <=
+               {event["event_type"] for event in store.audit_events("alpha")}
+               and store.verify_audit_chain())
+    return result
+
+
 def scenario_worker_pool(tmp: Path) -> ScenarioResult:
     """Several workers share the queue, recover dead leases and retry failures."""
     result = ScenarioResult("worker_pool")
@@ -1632,6 +1679,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "resource_gate": scenario_resource_gate,
     "github_governance": scenario_github_governance,
     "worker_pool": scenario_worker_pool,
+    "approval_quorum": scenario_approval_quorum,
 }
 
 

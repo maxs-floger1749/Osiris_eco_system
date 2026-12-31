@@ -239,6 +239,23 @@ class CliTestCase(unittest.TestCase):
         self.assertTrue(all(task["status"] == "completed"
                             for task in tasks["items"]))
 
+    def test_approve_quorum_requires_every_voter(self):
+        self.run_cli("init", "demo")
+        code, request = self.run_cli("approve", "demo", "ap-q", "--request",
+                                     "deploy", "--quorum", "2",
+                                     "--details", '{"target": "prod"}')
+        self.assertEqual(code, 0)
+        self.assertEqual(request["required_approvals"], 2)
+        _code, first = self.run_cli("approve", "demo", "ap-q", "--by", "alice")
+        self.assertEqual(first["status"], "pending")
+        _code, second = self.run_cli("approve", "demo", "ap-q", "--by", "bob")
+        self.assertEqual(second["status"], "approved")
+        _code, votes = self.run_cli("approve", "demo", "ap-q", "--votes")
+        self.assertEqual([vote["voter"] for vote in votes["votes"]],
+                         ["alice", "bob"])
+        code, _ = self.run_cli("approve", "demo", "ap-q", "--by", "carol")
+        self.assertNotEqual(code, 0, "a third vote must be refused")
+
 
 if __name__ == "__main__":
     unittest.main()

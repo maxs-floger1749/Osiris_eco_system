@@ -91,12 +91,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("project")
     p.add_argument("--status", default="pending")
 
-    p = sub.add_parser("approve", help="decide an approval")
+    p = sub.add_parser("approve",
+                       help="request, decide or inspect a gated approval")
     p.add_argument("project")
-    p.add_argument("approval_id")
+    p.add_argument("approval_id", nargs="?", default="")
     p.add_argument("--deny", action="store_true")
     p.add_argument("--by", default="operator")
     p.add_argument("--note", default="")
+    p.add_argument("--request", default=None, metavar="ACTION",
+                   help="open an approval for this action instead of deciding")
+    p.add_argument("--details", default="", help="JSON object for the action")
+    p.add_argument("--quorum", type=int, default=1,
+                   help="how many distinct approvers are required")
+    p.add_argument("--votes", action="store_true",
+                   help="list recorded votes for the approval")
 
     p = sub.add_parser("spec",
                        help="add or list requirements, constraints, rejections, "
@@ -357,8 +365,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "approvals":
             _emit({"items": brain.store.list_approvals(args.project, status=args.status)})
         elif args.command == "approve":
-            _emit(brain.approve(args.project, args.approval_id, not args.deny,
-                                args.by, args.note))
+            if args.request:
+                _emit(brain.request_gated_action(
+                    args.project, args.request,
+                    json.loads(args.details or "{}"),
+                    required_approvals=args.quorum,
+                    approval_id=args.approval_id))
+            elif args.votes:
+                if not args.approval_id:
+                    raise ValueError("--votes requires an approval id")
+                _emit({"approval_id": args.approval_id,
+                       "votes": brain.approval_votes(args.project,
+                                                     args.approval_id)})
+            else:
+                if not args.approval_id:
+                    raise ValueError("an approval id is required")
+                _emit(brain.approve(args.project, args.approval_id, not args.deny,
+                                    args.by, args.note))
         elif args.command == "spec":
             if args.record_id is not None and args.set_status:
                 _emit(brain.set_spec_status(args.project, args.record_id,

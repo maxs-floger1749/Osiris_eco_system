@@ -228,6 +228,15 @@ class ToolRunRequest(BaseModel):
     approval_id: str = Field(default="", max_length=128)
 
 
+class GatedActionRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    action: str = Field(..., min_length=2, max_length=64)
+    details: dict[str, Any] = Field(default_factory=dict)
+    required_approvals: int = Field(default=1, ge=1, le=10)
+    approval_id: str = Field(default="", max_length=128)
+    ttl_seconds: int = Field(default=86400, ge=60, le=2_592_000)
+
+
 class GitHubScopeRequest(BaseModel):
     project_id: str = Field(..., min_length=1, max_length=128)
     repos: list[str] = Field(..., min_length=1, max_length=32)
@@ -671,6 +680,28 @@ def approvals(status: str = "pending", limit: int = 50,
     try:
         return {"items": brain.store.list_approvals(project_id, status=status,
                                                     limit=limit)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/approvals/{approval_id}/votes")
+def approval_votes(approval_id: str, project_id: str = "general",
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"approval_id": approval_id,
+                "votes": brain.approval_votes(project_id, approval_id)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/approvals/request")
+def request_approval(req: GatedActionRequest,
+                     brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.request_gated_action(
+            req.project_id, req.action, req.details,
+            required_approvals=req.required_approvals,
+            approval_id=req.approval_id, ttl_seconds=req.ttl_seconds)
     except Exception as exc:
         raise _translate(exc) from exc
 

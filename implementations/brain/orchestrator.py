@@ -333,6 +333,23 @@ class BrainCore:
         return self.store.decide_approval(project_id, approval_id, approved,
                                           decided_by, note)
 
+    def request_gated_action(self, project_id: str, action: str,
+                             details: dict[str, Any] | None = None,
+                             *, required_approvals: int = 1,
+                             approval_id: str = "",
+                             ttl_seconds: int = 86400) -> dict[str, Any]:
+        """Open an approval for a consequential action, optionally k-of-n."""
+        self.store.get_project(project_id)
+        approval_id = approval_id or f"gate-{action}-{uuid.uuid4().hex[:8]}"
+        scope = approval_scope(action, "gated_action", action, details or {})
+        return self.store.request_approval(project_id, approval_id, action,
+                                           details=scope,
+                                           ttl_seconds=ttl_seconds,
+                                           required_approvals=required_approvals)
+
+    def approval_votes(self, project_id: str, approval_id: str) -> list[dict[str, Any]]:
+        return self.store.approval_votes(project_id, approval_id)
+
     def pending_approvals(self, project_id: str) -> list[dict[str, Any]]:
         return self.store.list_approvals(project_id, status="pending")
 

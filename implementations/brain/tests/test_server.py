@@ -510,6 +510,40 @@ class ServerTestCase(unittest.TestCase):
             "project_id": "api", "operation": "list_issues", "repo": "acme/app"})
         self.assertEqual(after.status_code, 403, after.text)
 
+    def test_approval_quorum_endpoints(self):
+        self.brain.ensure_project("api")
+        created = self.client.post("/approvals/request", headers=HEADERS, json={
+            "project_id": "api", "action": "deploy", "approval_id": "ap-api",
+            "required_approvals": 2, "details": {"target": "prod"}})
+        self.assertEqual(created.status_code, 200, created.text)
+        self.assertEqual(created.json()["required_approvals"], 2)
+
+        first = self.client.post("/approvals/decide", headers=HEADERS, json={
+            "project_id": "api", "approval_id": "ap-api", "approved": True,
+            "decided_by": "alice"})
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.json()["status"], "pending")
+
+        votes = self.client.get("/approvals/ap-api/votes",
+                                headers=HEADERS, params={"project_id": "api"})
+        self.assertEqual(votes.status_code, 200, votes.text)
+        self.assertEqual(len(votes.json()["votes"]), 1)
+
+        second = self.client.post("/approvals/decide", headers=HEADERS, json={
+            "project_id": "api", "approval_id": "ap-api", "approved": True,
+            "decided_by": "bob"})
+        self.assertEqual(second.json()["status"], "approved")
+
+        duplicate = self.client.post("/approvals/decide", headers=HEADERS, json={
+            "project_id": "api", "approval_id": "ap-api", "approved": True,
+            "decided_by": "carol"})
+        self.assertEqual(duplicate.status_code, 400, duplicate.text)
+        self.assertIn("no longer pending", duplicate.json()["detail"])
+
+        invalid = self.client.post("/approvals/request", headers=HEADERS, json={
+            "project_id": "api", "action": "deploy", "required_approvals": 99})
+        self.assertEqual(invalid.status_code, 422, invalid.text)
+
 
 if __name__ == "__main__":
     unittest.main()

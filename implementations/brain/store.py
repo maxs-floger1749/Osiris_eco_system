@@ -157,6 +157,14 @@ class BrainStore:
                     depends_on TEXT NOT NULL,
                     PRIMARY KEY (task_id, depends_on)
                 );
+                CREATE TABLE IF NOT EXISTS brain_approval_votes (
+                    approval_id TEXT NOT NULL,
+                    voter TEXT NOT NULL,
+                    approved INTEGER NOT NULL,
+                    note TEXT NOT NULL DEFAULT '',
+                    created REAL NOT NULL,
+                    PRIMARY KEY(approval_id, voter)
+                );
                 CREATE TABLE IF NOT EXISTS brain_task_leases (
                     task_id TEXT PRIMARY KEY,
                     lease_owner TEXT NOT NULL,
@@ -175,7 +183,8 @@ class BrainStore:
                     expires_at REAL NOT NULL,
                     decided_at REAL,
                     decided_by TEXT,
-                    decision_note TEXT NOT NULL DEFAULT ''
+                    decision_note TEXT NOT NULL DEFAULT '',
+                    required_approvals INTEGER NOT NULL DEFAULT 1
                 );
                 CREATE TABLE IF NOT EXISTS brain_runtime (
                     key TEXT PRIMARY KEY,
@@ -1063,12 +1072,15 @@ class BrainStore:
         action: str,
         details: dict[str, Any] | None = None,
         ttl_seconds: int = 86400,
+        required_approvals: int = 1,
     ) -> dict[str, Any]:
         project_id = _require_id(project_id, "project_id")
         approval_id = _require_id(approval_id, "approval_id")
         action = _require_id(action, "action")
         if not 60 <= int(ttl_seconds) <= 30 * 86400:
             raise ValueError("ttl_seconds must be between 60 and 2592000")
+        if not 1 <= int(required_approvals) <= 10:
+            raise ValueError("required_approvals must be between 1 and 10")
         if details is not None and not isinstance(details, dict):
             raise ValueError("details must be an object")
         details = details or {}
@@ -1077,10 +1089,11 @@ class BrainStore:
             self._assert_project(db, project_id)
             db.execute(
                 "INSERT INTO brain_approvals(approval_id, project_id, action, scope_hash, "
-                "details_json, status, requested_at, expires_at) "
-                "VALUES(?,?,?,?,?,'pending',?,?)",
+                "details_json, status, requested_at, expires_at, required_approvals) "
+                "VALUES(?,?,?,?,?,'pending',?,?,?)",
                 (approval_id, project_id, action, scope_hash(action, details),
-                 _canonical_json(details), now, now + int(ttl_seconds)),
+                 _canonical_json(details), now, now + int(ttl_seconds),
+                 int(required_approvals)),
             )
             self._append_event(db, project_id, "approval_requested",
                                {"approval_id": approval_id, "action": action})
@@ -1096,8 +1109,8 @@ class BrainStore:
         project_id = _require_id(project_id, "project_id")
         approval_id = _require_id(approval_id, "approval_id")
         decided_by = _require_id(decided_by, "decided_by")
-        status = "approved" if approved else "rejected"
         now = time.time()
+        expired = False
         with self._tx() as db:
             row = db.execute(
                 "SELECT * FROM brain_approvals WHERE approval_id=?", (approval_id,)
@@ -1111,28 +1124,91 @@ class BrainStore:
             if float(row["expires_at"]) <= now:
                 self._mark_expired(db, project_id, approval_id, now)
                 expired = True
-            else:
-                expired = False
-            if expired:
-                cur = None
-            else:
-                cur = db.execute(
-                    "UPDATE brain_approvals SET status=?, decided_at=?, decided_by=?, "
-                    "decision_note=? WHERE approval_id=? AND status='pending'",
-                    (status, now, decided_by, note[:2000], approval_id),
-                )
-                if cur.rowcount != 1:
-                    raise ValueError("approval is no longer pending")
-                self._append_event(db, project_id, "approval_decided", {
-                    "approval_id": approval_id, "status": status,
-                    "decided_by": decided_by,
-                })
+            required = int(row["required_approvals"] or 1)
+            if not expired and required <= 1:
+                self._decide_single(db, project_id, approval_id, approved,
+                                    decided_by, note, now)
+            elif not expired:
+                self._decide_quorum(db, project_id, approval_id, approved,
+                                    decided_by, note, now, required)
             row = db.execute(
                 "SELECT * FROM brain_approvals WHERE approval_id=?", (approval_id,)
             ).fetchone()
         if expired:
             raise ValueError("approval request has expired")
         return dict(row)
+
+    def _decide_single(self, db: sqlite3.Connection, project_id: str,
+                       approval_id: str, approved: bool, decided_by: str,
+                       note: str, now: float) -> None:
+        status = "approved" if approved else "rejected"
+        cur = db.execute(
+            "UPDATE brain_approvals SET status=?, decided_at=?, decided_by=?, "
+            "decision_note=? WHERE approval_id=? AND status='pending'",
+            (status, now, decided_by, note[:2000], approval_id),
+        )
+        if cur.rowcount != 1:
+            raise ValueError("approval is no longer pending")
+        self._append_event(db, project_id, "approval_decided", {
+            "approval_id": approval_id, "status": status,
+            "decided_by": decided_by,
+        })
+
+    def _decide_quorum(self, db: sqlite3.Connection, project_id: str,
+                       approval_id: str, approved: bool, decided_by: str,
+                       note: str, now: float, required: int) -> None:
+        """Record one vote; approve at the threshold, veto on any rejection."""
+        existing = db.execute(
+            "SELECT approved FROM brain_approval_votes WHERE approval_id=? "
+            "AND voter=?", (approval_id, decided_by)).fetchone()
+        if existing is not None:
+            raise ValueError(f"{decided_by} has already voted on this approval")
+        db.execute(
+            "INSERT INTO brain_approval_votes(approval_id, voter, approved, note, "
+            "created) VALUES(?,?,?,?,?)",
+            (approval_id, decided_by, int(bool(approved)), note[:2000], now),
+        )
+        self._append_event(db, project_id, "approval_vote", {
+            "approval_id": approval_id, "voter": decided_by,
+            "approved": bool(approved),
+        })
+        votes = db.execute(
+            "SELECT COUNT(*) AS yes, "
+            "SUM(CASE WHEN approved=0 THEN 1 ELSE 0 END) AS no "
+            "FROM brain_approval_votes WHERE approval_id=?", (approval_id,)
+        ).fetchone()
+        yes = int(votes["yes"] or 0)
+        no = int(votes["no"] or 0)
+        status = ""
+        if no:
+            status = "rejected"
+        elif yes >= required:
+            status = "approved"
+        if not status:
+            return
+        cur = db.execute(
+            "UPDATE brain_approvals SET status=?, decided_at=?, decided_by=?, "
+            "decision_note=? WHERE approval_id=? AND status='pending'",
+            (status, now, decided_by, note[:2000], approval_id),
+        )
+        if cur.rowcount != 1:
+            raise ValueError("approval is no longer pending")
+        self._append_event(db, project_id, "approval_decided", {
+            "approval_id": approval_id, "status": status,
+            "decided_by": decided_by, "votes": yes, "rejections": no,
+            "required_approvals": required,
+        })
+
+    def approval_votes(self, project_id: str, approval_id: str) -> list[dict[str, Any]]:
+        """Votes recorded for a quorum approval, oldest first."""
+        project_id = _require_id(project_id, "project_id")
+        approval_id = _require_id(approval_id, "approval_id")
+        self.get_approval(project_id, approval_id)
+        with self._ro() as db:
+            rows = db.execute(
+                "SELECT voter, approved, note, created FROM brain_approval_votes "
+                "WHERE approval_id=? ORDER BY created", (approval_id,)).fetchall()
+        return [{**dict(row), "approved": bool(row["approved"])} for row in rows]
 
     def _mark_expired(self, db: sqlite3.Connection, project_id: str,
                       approval_id: str, now: float) -> None:
