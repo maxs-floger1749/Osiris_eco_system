@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .backup import BackupError, create_backup, restore_backup, verify_backup
+from .replay import reconcile, reconcile_all
 from .config import BrainConfig
 from .benchmark import run_benchmark
 from .catalog import Capability
@@ -234,6 +235,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("backup", help="write a verified database backup")
     p.add_argument("--dest", required=True, help="backup directory")
     p.add_argument("--label", default="")
+
+    p = sub.add_parser("reconcile",
+                       help="replay the audit log and compare it with stored state")
+    p.add_argument("--project", default=None,
+                   help="project to check; default is every project")
 
     p = sub.add_parser("verify-backup", help="verify a backup against its manifest")
     p.add_argument("file")
@@ -534,6 +540,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "backup":
             _emit(create_backup(brain.config.sqlite_path, args.dest,
                                 label=args.label))
+        elif args.command == "reconcile":
+            report = (reconcile(brain.store, args.project) if args.project
+                      else reconcile_all(brain.store))
+            _emit(report)
+            return 0 if report["ok"] else 1
         elif args.command == "verify-backup":
             _emit(verify_backup(args.file))
         elif args.command == "restore":

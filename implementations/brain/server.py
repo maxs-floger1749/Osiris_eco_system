@@ -14,6 +14,7 @@ from .catalog import Capability, CatalogStateError
 from .tools import ToolError, ToolSpec
 from .guard import constant_time_token_match
 from .github import GitHubDenied, GitHubError, GitHubTransportError
+from .replay import reconcile
 from .resources import ResourceBlocked
 from .orchestrator import BrainCore
 from .store import (
@@ -327,6 +328,17 @@ def project_status(project_id: str,
                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
     try:
         return brain.project_status(project_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/projects/{project_id}/audit")
+def project_audit(project_id: str,
+                  brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    """Replay the project's events and report where they disagree with the rows."""
+    try:
+        brain.store.get_project(project_id)
+        return reconcile(brain.store, project_id)
     except Exception as exc:
         raise _translate(exc) from exc
 

@@ -68,7 +68,7 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 ### E. Simulation Engine
 - [~] IN PROGRESS — Define a pluggable simulation interface and reproducible run format. Partial: `implementations/brain/simulation.py` defines `ScenarioResult`/`Check` plus `run_scenario`/`run_all` and a JSON report with `ok`, per-check evidence and facts; scenarios are deterministic and use temporary SQLite databases. Evidence: `tests/test_simulation.py`. Remaining: a persisted, versioned run manifest and replay of recorded runs.
 - [x] COMPLETE (2026-12-31) — Add software/code sandbox simulation and test workflows. Evidence: the `approval_gate` scenario proves nothing executes before approval, that denial executes nothing, and that an approved command runs once inside `sandbox.CommandSandbox` with captured output; the `verification_rejects` scenario proves stub output never reaches memory; `tests/test_simulation.py` includes a negative control that fails the parallel check when the dispatcher is forced to serial.
-- [~] IN PROGRESS — Add project/scenario simulation. Partial: 27 scenarios (`greenfield`, `diamond_parallel`, `provider_outage`, `approval_gate`, `crash_recovery`, `multi_project`, `quota`, `verification_rejects`, `restart_continuity`, `stress_mixed`, `collaboration`, `model_benchmark`, `economics`, `science_claims`, `secret_scan`, `device_sync`, `fitness_journal`, `capability_trial`, `backup_restore`, `sync_outbox`, `capability_discovery`, `tool_registry`, `resource_gate`, `github_governance`, `worker_pool`, `approval_quorum`, `repair_loop`) assert 233 invariants over the real Brain. Remaining: user-authored scenario definitions and domain (non-Brain) project simulation.
+- [~] IN PROGRESS — Add project/scenario simulation. Partial: 28 scenarios (`greenfield`, `diamond_parallel`, `provider_outage`, `approval_gate`, `crash_recovery`, `multi_project`, `quota`, `verification_rejects`, `restart_continuity`, `stress_mixed`, `collaboration`, `model_benchmark`, `economics`, `science_claims`, `secret_scan`, `device_sync`, `fitness_journal`, `capability_trial`, `backup_restore`, `sync_outbox`, `capability_discovery`, `tool_registry`, `resource_gate`, `github_governance`, `worker_pool`, `approval_quorum`, `repair_loop`, `audit_reconcile`) assert 238 invariants over the real Brain. Remaining: user-authored scenario definitions and domain (non-Brain) project simulation.
 - [ ] NOT STARTED — Integrate physics and engineering solvers where appropriate.
 - [ ] NOT STARTED — Add robotics kinematics, dynamics, collision, and navigation simulation.
 - [ ] NOT STARTED — Explore material/thermal/fluid simulation adapters.
@@ -142,7 +142,7 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 - [x] COMPLETE (2026-12-31) — Establish threat model and least-privilege permission model. Evidence: [SECURITY-MODEL.md](architecture/SECURITY-MODEL.md) lists assets, five trust boundaries, twelve threats with the control and test that covers each, least-privilege rules (no credentials on disk, scrubbed child environment, approval forced whenever an entrypoint exists) and six accepted residual risks.
 - [x] COMPLETE (2026-12-31) — Sandbox code execution and untrusted model/tool output. Evidence: `sandbox.CommandSandbox` (allowlist, no shell, fresh run directory, scrubbed env, timeout with process-group kill, output cap, and `resource.prlimit` limits on CPU seconds, address space, file size, open files and processes applied from the parent so the sandbox stays safe under threaded workers) plus `verification.ResultVerifier` rejecting stubs, policy violations and credential material; command tasks and capability trials are approval-gated. Tests: `test_sandbox.py`, `test_verification.py`, scenarios `approval_gate`, `verification_rejects`, `capability_trial`. Limitation: no OS-level isolation (SECURITY-MODEL §5.1).
 - [x] COMPLETE (2026-12-31) — Add secrets handling and repository scanning without exposing secret values. Evidence: `secrets.py` detects private-key blocks (header plus body), AWS/GitHub/OpenAI/Slack/Google tokens, JWTs, bearer headers and assigned secrets, reports only kind/path/line/length marker, skips placeholders and protected directories, and never prints a value; `guard.redact_mapping` redacts before storage; CLI `scan-secrets` exits 1 on findings and the repository scans clean (430 files). Tests: `test_secrets.py` (10), `test_cli.py::test_scan_secrets_reports_and_redacts`, scenario `secret_scan`.
-- [x] COMPLETE (2026-12-31) — Add audit trails for agent actions, approvals, and external effects. Evidence: hash-linked `brain_audit` with `store.verify_audit_chain`, approval request/decision/consumption events, task and run events, and sync operation history. Tests: `test_store.py` (tamper detection), scenario `capability_trial` (`audit_chain_still_valid`).
+- [x] COMPLETE (2026-12-31) — Add audit trails for agent actions, approvals, and external effects. Evidence: hash-linked `brain_audit` with `store.verify_audit_chain`, approval request/decision/consumption events, task and run events, and sync operation history; the log is anchored in `brain_audit_head` inside the same transaction, so a deleted tail is detected rather than passing as a shorter consistent log; `replay.reconcile` folds the `task_*` events back into task state and reports every row that disagrees, exposed as CLI `reconcile` (exit 1 on a mismatch) and `GET /projects/{id}/audit`. Tests: `test_store.py` (tamper detection, truncated tail, missing anchor, one-time adoption), `test_replay.py` (11), `test_server.py` (audit endpoint), scenarios `capability_trial` (`audit_chain_still_valid`) and `audit_reconcile` (5 checks).
 - [x] COMPLETE (2026-12-31) — Define approval gates for production, money, contracts, communications, data migrations, and hardware. Evidence: `guard.requires_approval` classifies consequential actions, `plan.Planner` refuses a gated task without `approval_action`, `store` enforces single-use scope-hashed approvals, k-of-n quorum with attributed votes is available for high-impact actions, and capability trials reuse the same gate. Tests: `test_guard.py`, `test_plan.py`, `test_approvals.py`, `test_quorum.py`, `test_orchestrator.py::CapabilityTrialTestCase`. Limitation: money/contract/hardware actions have no execution path at all, so the gate is the only thing that exists for them.
 - [x] COMPLETE (2026-12-31) — Add service health checks, monitoring, backups, and recovery procedures. Evidence: `/health` provider snapshot, per-project metrics, expired-lease recovery, operator requeue, pause control and `verify-run` manifest checks; `backup.py` writes a copy with SQLite's backup API (WAL included) plus a manifest (sha256, size, row counts), `verify_backup` checks the digest, `PRAGMA integrity_check` and the row counts, and `restore_backup` requires `confirm=True` and keeps a safety copy. CLI `backup`/`verify-backup`/`restore`. A backup taken *while the queue is running* is exercised by `test_backup.py::test_backup_of_a_running_queue_restores_an_intact_chain`: the copy is self-contained, its audit chain verifies, its task counts add up to the 12 seeded tasks with as many `task_finished` events as completed rows, and restoring it over a fresh path yields a usable database that accepts new work. Tests: `test_backup.py` (12), scenario `backup_restore`. Limitation: no scheduler, off-site copy, encryption or retention policy.
 - [x] COMPLETE (2026-12-31) — Verify each service is authenticated before network exposure. Evidence: `server.py` requires a bearer token with constant-time comparison, returns 401 without it, and scopes every request to a project; `test_server.py` covers the unauthenticated rejection and project isolation. Limitation: TLS termination is deployment-side and not provided by the app.
@@ -468,13 +468,13 @@ Added modules:
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest implementations/brain/tests -q` → 399 passed, 1 warning,
+- `python -m pytest implementations/brain/tests -q` → 415 passed, 1 warning,
   11 subtests (Python 3.13).
 - `python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests`
-  → `Ran 399 tests ... OK`.
+  → `Ran 415 tests ... OK`.
 - `python -m pyflakes implementations/brain` → no findings.
 - `python -m implementations.brain --offline simulate` → `ok: true`,
-  27 scenarios, 233 checks passed, exit 0.
+  28 scenarios, 238 checks passed, exit 0.
 - `python -m implementations.brain --offline verify-run <report-dir>` → `ok: true`.
 - `python -m implementations.brain --offline scan-secrets .` → `ok: true`,
   439 files scanned, 0 findings.
@@ -499,6 +499,32 @@ clients, discovery, wearable integration, charts and confidence scoring do not.
 Browser-assisted research, wearable data and hosting decisions remain blocked or
 not started. Full limitations: [BRAIN.md](architecture/BRAIN.md) §9 and
 [SECURITY-MODEL.md](architecture/SECURITY-MODEL.md) §5.
+
+### 2026-12-31 — Auditable state: anchored log, replay and reconciliation
+
+Fifth round, standard library only, no new dependency, no network in tests.
+
+- A truncated audit log is now detectable. `verify_audit_chain` walked the hash
+  links, which proves the events that remain are intact but says nothing about
+  the ones that were removed: deleting the newest events left a shorter log that
+  still verified. `brain_audit_head` stores the sequence and hash written by the
+  last append, updated in the same transaction as the event, and the check now
+  requires the log to end there. Logs written before the table existed are
+  anchored once, on first open (`_adopt_audit_head`), which is a trust boundary:
+  a file that is already truncated when it is first opened cannot be told apart
+  from a complete one. Tests: `test_store.py` (3).
+- `replay.py` folds the `task_*` events back into task status and attempt count
+  and compares the result with `brain_tasks`, so a row edited without an event, an
+  event that never reached its row, or an unrecognised `task_*` event is
+  reported instead of hidden. `store.list_projects` was added for the summary.
+  Exposed as `reconcile --project <id>` (exit 1 on any mismatch) and
+  `GET /projects/{project_id}/audit`. Tests: `test_replay.py` (11, including a
+  real worker-pool run), `test_server.py` (2), scenario `audit_reconcile` (5
+  checks).
+- A backup taken while the queue is running is exercised: twelve tasks through a
+  worker pool, a copy taken mid-run, and the restored copy must verify, keep its
+  audit chain and accept new work. Test:
+  `test_backup.py::test_backup_of_a_running_queue_restores_an_intact_chain`.
 
 ### 2026-12-31 — Brain core hardening: GitHub connector, worker pool, quorum, sandbox limits
 
@@ -588,7 +614,7 @@ Evidence (commands actually run on 2026-12-31, Python 3.13):
 - `python -m pytest implementations/brain/tests -q` → 381 passed, 1 warning, 11 subtests
   (also run with `env -u GITHUB_TOKEN` to prove the suite needs no ambient secrets).
 - `python -m pyflakes implementations/brain` → no findings.
-- `python -m implementations.brain --offline simulate` → `ok: true`, 27 scenarios, 230 checks.
+- `python -m implementations.brain --offline simulate` → `ok: true`, 28 scenarios, 238 checks.
 - `python -m implementations.brain --offline worker --project demo --workers 3`
   on a planned goal → `completed: 2`, `stop_reason: no_ready_tasks`.
 

@@ -136,6 +136,25 @@ class BrainStore:
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
+    def _adopt_audit_head(self) -> None:
+        """Anchor a log that was written before the head table existed.
+
+        The links alone cannot say where the tail was, so adoption trusts the
+        event the log ends with. It runs once, on the first open of such a file.
+        """
+        with self._tx() as db:
+            if db.execute("SELECT 1 FROM brain_audit_head WHERE id=1").fetchone():
+                return
+            last = db.execute(
+                "SELECT sequence, event_hash FROM brain_events "
+                "ORDER BY sequence DESC LIMIT 1").fetchone()
+            if last is None:
+                return
+            db.execute(
+                "INSERT INTO brain_audit_head(id, sequence, event_hash) VALUES(1,?,?)",
+                (int(last["sequence"]), last["event_hash"]),
+            )
+
     # ------------------------------------------------------------------ setup
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.db_path, timeout=self.busy_timeout_ms / 1000,
@@ -220,6 +239,11 @@ class BrainStore:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS brain_audit_head (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    sequence INTEGER NOT NULL,
+                    event_hash TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS brain_events (
                     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                     timestamp REAL NOT NULL,
@@ -256,6 +280,7 @@ class BrainStore:
                 "ON brain_tasks(project_id, idempotency_key) "
                 "WHERE idempotency_key IS NOT NULL"
             )
+        self._adopt_audit_head()
 
     @staticmethod
     def _ensure_columns(db: sqlite3.Connection, table: str,
@@ -327,6 +352,13 @@ class BrainStore:
         if row is None:
             raise ProjectNotFound("unknown project")
         return dict(row)
+
+    def list_projects(self) -> list[dict[str, Any]]:
+        """Every registered project, oldest first."""
+        with self._ro() as db:
+            rows = db.execute(
+                "SELECT * FROM brain_projects ORDER BY created, project_id").fetchall()
+        return [dict(row) for row in rows]
 
     def _assert_project(self, db: sqlite3.Connection, project_id: str) -> None:
         row = db.execute(
@@ -1474,7 +1506,15 @@ class BrainStore:
         return [dict(row) for row in rows]
 
     def verify_audit_chain(self) -> bool:
+        """Check every hash link and that the log still ends where it was anchored.
+
+        The links alone cannot see a truncated tail: drop the last events and the
+        remainder is still internally consistent. ``brain_audit_head`` records the
+        sequence and hash written by the last append, so a missing or older tail
+        fails the check.
+        """
         previous_hash = "GENESIS"
+        last: dict[str, Any] | None = None
         for event in self.audit_events():
             if event["previous_hash"] != previous_hash:
                 return False
@@ -1485,7 +1525,17 @@ class BrainStore:
             if event["event_hash"] != hashlib.sha256(material.encode("utf-8")).hexdigest():
                 return False
             previous_hash = event["event_hash"]
-        return True
+            last = event
+        with self._ro() as db:
+            anchor = db.execute(
+                "SELECT sequence, event_hash FROM brain_audit_head WHERE id=1"
+            ).fetchone()
+        if anchor is None:
+            return last is None
+        if last is None:
+            return False
+        return (int(anchor["sequence"]) == int(last["sequence"])
+                and anchor["event_hash"] == last["event_hash"])
 
     def log_event(self, project_id: str | None, event_type: str,
                   payload: dict[str, Any] | None = None) -> None:
@@ -1504,10 +1554,16 @@ class BrainStore:
         payload_json = _canonical_json(payload)
         material = f"{timestamp}|{event_type}|{payload_json}|{previous_hash}"
         event_hash = hashlib.sha256(material.encode("utf-8")).hexdigest()
-        db.execute(
+        cursor = db.execute(
             "INSERT INTO brain_events(timestamp, project_id, event_type, payload_json, "
             "previous_hash, event_hash) VALUES(?,?,?,?,?,?)",
             (timestamp, project_id, event_type, payload_json, previous_hash, event_hash),
+        )
+        db.execute(
+            "INSERT INTO brain_audit_head(id, sequence, event_hash) VALUES(1,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET sequence=excluded.sequence, "
+            "event_hash=excluded.event_hash",
+            (cursor.lastrowid, event_hash),
         )
 
 

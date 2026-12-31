@@ -194,6 +194,33 @@ class StoreTestCase(unittest.TestCase):
                        "WHERE event_type='task_queued'")
         self.assertFalse(self.store.verify_audit_chain())
 
+    def test_audit_chain_detects_a_truncated_tail(self):
+        self.store.add_task("p1", "t1", "status_report", "audited")
+        self.store.add_task("p1", "t2", "status_report", "audited as well")
+        self.assertTrue(self.store.verify_audit_chain())
+        with sqlite3.connect(self.db) as db:
+            db.execute("DELETE FROM brain_events WHERE event_type='task_queued' "
+                       "AND payload_json LIKE '%t2%'")
+        # Dropping the newest event leaves every remaining link intact, so only
+        # the recorded head can show that the log lost its tail.
+        self.assertFalse(self.store.verify_audit_chain())
+
+    def test_audit_chain_requires_the_head_anchor(self):
+        self.store.add_task("p1", "t1", "status_report", "audited")
+        with sqlite3.connect(self.db) as db:
+            db.execute("DELETE FROM brain_audit_head")
+        self.assertFalse(self.store.verify_audit_chain())
+
+    def test_an_unanchored_log_is_adopted_once_on_open(self):
+        self.store.add_task("p1", "t1", "status_report", "audited")
+        with sqlite3.connect(self.db) as db:
+            db.execute("DELETE FROM brain_audit_head")
+        reopened = BrainStore(self.db)
+        self.assertTrue(reopened.verify_audit_chain())
+        with sqlite3.connect(self.db) as db:
+            db.execute("DELETE FROM brain_events WHERE event_type='task_queued'")
+        self.assertFalse(reopened.verify_audit_chain())
+
     def test_legacy_memory_approvals_table_is_migrated(self):
         legacy_db = Path(self.temp.name) / "legacy.db"
         with sqlite3.connect(legacy_db) as db:

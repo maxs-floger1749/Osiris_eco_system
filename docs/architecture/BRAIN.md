@@ -41,8 +41,8 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `orchestrator.BrainCore` | Single entry point: projects, goals, runs, approvals, status, export/delete | Bypass the approval gate |
 | `sandbox.CommandSandbox` | Bounded command execution: allowlist, no shell, fresh run directory, scrubbed environment, timeout with process-group kill, output cap, `resource.prlimit` limits (CPU seconds, address space, file size, open files, processes) applied from the parent | Guarantee OS-level isolation (no namespaces, no egress blocking) or run non-allowlisted binaries |
 | `runtime.BrainRuntime` | Bounded cycles over several projects, pause handling, idle skip, failure isolation, cooperative stop | Retry by itself or bypass the dispatcher |
-| `server` (`fastapi`) | Token-authenticated REST boundary: `/think`, `/projects`, `/goals`, `/run`, `/tasks`, `/tasks/cancel`, `/progress`, `/memory`, `/approvals`, `/spec`, `/metrics`, `/export`, `/tools*`, `/resources`, `/capabilities*`, `/claims*`, `/sync*`, plus a resumable SSE feed `GET /events` (cursor via `after`/`Last-Event-ID`); domain errors map to 401/403/404/409/422 | Serve without a configured token |
-| `cli` (`python -m implementations.brain`) | Operator surface: init, goal, run, work, status, metrics, tasks, approvals, approve, spec, export, pause, simulate, benchmark, budget, convert, claim, scan-secrets, catalog, sync, fitness, `--offline` | Talk to the network directly |
+| `server` (`fastapi`) | Token-authenticated REST boundary: `/think`, `/projects`, `/goals`, `/run`, `/tasks`, `/tasks/cancel`, `/progress`, `/memory`, `/approvals`, `/spec`, `/metrics`, `/export`, `/tools*`, `/resources`, `/capabilities*`, `/claims*`, `/sync*`, `/projects/{id}/audit`, plus a resumable SSE feed `GET /events` (cursor via `after`/`Last-Event-ID`); domain errors map to 401/403/404/409/422 | Serve without a configured token |
+| `cli` (`python -m implementations.brain`) | Operator surface: init, goal, run, work, status, metrics, tasks, approvals, approve, spec, export, pause, simulate, benchmark, budget, convert, claim, scan-secrets, reconcile, catalog, sync, fitness, `--offline` | Talk to the network directly |
 | `benchmark` | Fixed offline capability suite (planning, review, comparison, summary, claim verification) with deterministic quality checks and per-provider scoring | Claim model quality beyond the checks it runs |
 | `economics` | Per-call cost estimation, project budgets, spend reconciliation and quota-stop modelling | Move money or contact a billing API |
 | `science` | Dimensional `Unit`/`Quantity` arithmetic with affine temperature conversion, and a typed claim ledger (fact, sourced, calculation, hypothesis, suggestion) | Present a hypothesis as a fact |
@@ -50,6 +50,7 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `sync` | Per-project document revisions, idempotent operations, explicit conflict resolution, device registration and revocation | Merge conflicting edits silently |
 | `fitness` | Validated training journal, weekly aggregates, personal bests, least-squares trend, acute/chronic load band, CSV export | Give medical advice |
 | `backup` | Verified database backups: SQLite backup API (WAL included), checkpointed to a single self-contained file, manifest with sha256/size/row counts, integrity check, confirmed restore that keeps a safety copy; verification rejects a backup with a populated `-wal` because its digest would not cover it | Restore without confirmation or accept an unverified file |
+| `replay` | Reconstructs task state from the `task_*` audit events and compares it with `brain_tasks`: a row edited without an event, an event that never reached its row, an unrecognised `task_*` event and a broken or truncated log are all reported; `reconcile_all` summarises every project | Write to the database |
 | `catalog` | Capability provenance (kind, version, licence, source URL), injection screening, offline discovery from a local index, weighted assessment of price/quota/reliability, trial evidence digests, status flow `screened → trialled → approved/rejected` | Approve a capability that has not passed a sandbox trial |
 | `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, worker pool, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 233 invariants across 27 scenarios | Reach the network or touch a real project database |
 
@@ -129,7 +130,11 @@ can be held to the same rule. Every record exposes
 - Stored memory, task results, and API output are redacted (`guard.redact_secrets`)
   before persistence; the verifier rejects results containing credential
   material.
-- The audit log is a SHA-256 hash chain (`verify_audit_chain`).
+- The audit log is a SHA-256 hash chain (`verify_audit_chain`), anchored in
+  `brain_audit_head` by the same transaction that appends an event, so deleting
+  the newest events is detected instead of leaving a shorter log that still
+  verifies. `replay.reconcile` independently rebuilds task state from the events
+  and reports any row that disagrees with them.
 - The HTTP boundary requires `X-Osiris-Token` (or `Authorization: Bearer`) and
   compares tokens in constant time. With no `OSIRIS_BRAIN_TOKEN` configured the
   mutating API returns 503 instead of running unprotected.
@@ -255,6 +260,10 @@ python -m implementations.brain --offline claim demo "Небо синее" --kin
 # inside a scanned tree is still reported.
 python -m implementations.brain --offline scan-secrets .
 
+# Audit reconciliation: replay the log and compare it with stored state
+# (exit 1 when any row disagrees with its events, or the log is broken)
+python -m implementations.brain --offline reconcile --project demo
+
 # Capability catalogue and approval-gated sandbox trials
 python -m implementations.brain --db /tmp/brain.db catalog
 python -m implementations.brain --db /tmp/brain.db catalog --discover index.json
@@ -328,6 +337,14 @@ and an `argv` list; the plan is rejected without the gate, the run stops at
 inside the sandbox with the limits above.
 
 ## 9. Known limitations
+
+- The audit anchor lives in the same database file as the events it protects.
+  It detects truncation, partial edits and accidental damage, but a party who
+  can rewrite the whole file can rewrite the anchor too. Shipping the head hash
+  to an external store would close that gap; nothing does that yet, and
+  `_adopt_audit_head` anchors a pre-existing log on first open, so a file that
+  was already truncated before it was first opened cannot be told apart from a
+  complete one.
 
 - Parallelism is in-process threads, plus `WorkerPool`, which several processes
   can point at one database. Two worker processes sharing one database are

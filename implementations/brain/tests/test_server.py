@@ -32,6 +32,27 @@ class ServerTestCase(unittest.TestCase):
         server.set_brain(None)
         self.temp.cleanup()
 
+    def test_audit_endpoint_replays_a_project(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "api", "name": "Api"})
+        self.client.post("/goals", headers=HEADERS,
+                         json={"project_id": "api", "goal": "Отчёт о состоянии"})
+        self.client.post("/run", headers=HEADERS, json={"project_id": "api"})
+        audit = self.client.get("/projects/api/audit", headers=HEADERS)
+        self.assertEqual(audit.status_code, 200, audit.text)
+        body = audit.json()
+        self.assertTrue(body["ok"], body)
+        self.assertTrue(body["audit_chain_ok"])
+        self.assertGreaterEqual(body["tasks_replayed"], 1)
+
+    def test_audit_endpoint_requires_a_known_project(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "api", "name": "Api"})
+        missing = self.client.get("/projects/other/audit", headers=HEADERS)
+        self.assertEqual(missing.status_code, 404, missing.text)
+        anonymous = self.client.get("/projects/api/audit")
+        self.assertEqual(anonymous.status_code, 401, anonymous.text)
+
     def test_spec_endpoints_roundtrip(self):
         created = self.client.post("/spec", headers=HEADERS, json={
             "project_id": "api", "kind": "requirement", "title": "Работать офлайн"})

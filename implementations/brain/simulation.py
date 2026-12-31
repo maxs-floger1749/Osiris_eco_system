@@ -30,6 +30,7 @@ from .config import BrainConfig, ProviderSpec
 from .economics import affordable_tasks, compare_providers, estimate_plan, project_budget
 from .orchestrator import BrainCore
 from .plan import Plan, PlannedTask
+from .replay import reconcile
 from .report import render_markdown
 from .science import Quantity, UnitError
 from .secrets import scan_paths
@@ -1261,6 +1262,53 @@ def scenario_backup_restore(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_audit_reconcile(tmp: Path) -> ScenarioResult:
+    """Replaying the log reproduces the rows, and an out-of-band edit is caught."""
+    result = ScenarioResult("audit_reconcile")
+    db = tmp / "audit.db"
+    brain = _brain(db)
+    brain.ensure_project("alpha", "Alpha")
+    brain.store.add_task("alpha", "keep", kind="status_report", title="keep")
+    brain.store.add_task("alpha", "retry", kind="status_report", title="retry")
+    claimed = brain.store.claim_next("alpha", "worker-a", 60)
+    brain.store.finish_task("alpha", claimed["task_id"], "worker-a",
+                            claimed["fencing_token"], status="completed",
+                            result={"output": "Готовый отчёт по задаче собран."})
+    brain.store.cancel_task("alpha", "retry", note="scenario")
+    clean = reconcile(brain.store, "alpha")
+    brain.store.log_event("alpha", "task_unknown_kind", {"task_id": "keep"})
+    with_unknown = reconcile(brain.store, "alpha")
+
+    with sqlite3.connect(str(db)) as raw:
+        raw.execute("UPDATE brain_tasks SET status='queued' WHERE task_id='retry'")
+    drifted = reconcile(brain.store, "alpha")
+
+    with sqlite3.connect(str(db)) as raw:
+        raw.execute("UPDATE brain_tasks SET status='cancelled' WHERE task_id='retry'")
+        raw.execute("DELETE FROM brain_events WHERE payload_json LIKE '%unknown_kind%'")
+        raw.execute("DELETE FROM brain_events ORDER BY sequence DESC LIMIT 1")
+    truncated = reconcile(brain.store, "alpha")
+
+    result.facts.update({
+        "clean": clean,
+        "with_unknown": with_unknown,
+        "drifted": drifted["mismatches"],
+        "truncated_chain_ok": truncated["audit_chain_ok"],
+    })
+    result.add("a_finished_run_reconciles", clean["ok"] and clean["mismatches"] == [])
+    result.add("every_task_is_replayed",
+               clean["tasks_replayed"] == clean["tasks_stored"] == 2)
+    result.add("an_unrecognised_event_is_reported",
+               not with_unknown["ok"]
+               and with_unknown["mismatches"][0]["kind"] == "unrecognised task event")
+    result.add("an_out_of_band_edit_is_reported",
+               not drifted["ok"]
+               and "status_mismatch" in {item["kind"]
+                                         for item in drifted["mismatches"]})
+    result.add("a_truncated_log_fails_the_chain", not truncated["audit_chain_ok"])
+    return result
+
+
 def scenario_sync_outbox(tmp: Path) -> ScenarioResult:
     """A queued write survives a stale base, a resolution and a revoked device."""
     result = ScenarioResult("sync_outbox")
@@ -1728,6 +1776,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "fitness_journal": scenario_fitness_journal,
     "capability_trial": scenario_capability_trial,
     "backup_restore": scenario_backup_restore,
+    "audit_reconcile": scenario_audit_reconcile,
     "sync_outbox": scenario_sync_outbox,
     "capability_discovery": scenario_capability_discovery,
     "tool_registry": scenario_tool_registry,
