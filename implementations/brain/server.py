@@ -1,10 +1,13 @@
 """HTTP boundary for the unified Brain: token auth, project scoping, approvals."""
 from __future__ import annotations
 
+import asyncio
+import json
 import os
-from typing import Any
+from typing import Any, AsyncIterator
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .catalog import Capability, CatalogStateError
@@ -445,6 +448,55 @@ def verify_claim(req: ClaimVerifyRequest,
                                   evidence=req.evidence)
     except Exception as exc:
         raise _translate(exc) from exc
+
+
+@app.get("/events")
+async def events(
+    project_id: str | None = Query(default=None),
+    after: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
+    follow: bool = Query(default=False),
+    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+    brain: BrainCore = Depends(require_token),
+) -> StreamingResponse:
+    """Server-sent event feed over the hash-linked audit log.
+
+    Reconnection is deterministic: send ``Last-Event-ID`` (or ``after``) and the
+    stream resumes at the next audit sequence number.
+    """
+    if last_event_id:
+        try:
+            after = max(after, int(last_event_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=422,
+                                detail="Last-Event-ID must be an integer") from exc
+    if project_id is not None:
+        try:
+            brain.store.get_project(project_id)
+        except Exception as exc:
+            raise _translate(exc) from exc
+
+    def _frame(event: dict[str, Any]) -> str:
+        payload = json.dumps(event, ensure_ascii=False, sort_keys=True)
+        return f"id: {event['sequence']}\ndata: {payload}\n\n"
+
+    async def stream() -> AsyncIterator[str]:
+        cursor = after
+        emitted = 0
+        while True:
+            batch = brain.store.audit_events_since(project_id, after=cursor,
+                                                   limit=limit)
+            for event in batch:
+                cursor = int(event["sequence"])
+                emitted += 1
+                yield _frame(event)
+            if not follow or emitted >= limit:
+                return
+            if not batch:
+                await asyncio.sleep(0.25)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store"})
 
 
 @app.get("/memory")

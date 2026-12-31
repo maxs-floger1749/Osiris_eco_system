@@ -256,6 +256,30 @@ class StoreTestCase(unittest.TestCase):
                           "task_requeued"])
         self.assertTrue(self.store.verify_audit_chain())
 
+    def test_audit_events_since_supports_cursors_limits_and_project_scope(self):
+        self.store.add_task("p1", "t1", "status_report", "one")
+        self.store.add_task("p2", "t2", "status_report", "two")
+        every = self.store.audit_events()
+        self.assertEqual([event["sequence"] for event in every],
+                         sorted(event["sequence"] for event in every))
+
+        first_two = self.store.audit_events_since(after=0, limit=2)
+        self.assertEqual([event["sequence"] for event in first_two],
+                         [event["sequence"] for event in every[:2]])
+        tail = self.store.audit_events_since(after=first_two[-1]["sequence"])
+        self.assertEqual([event["sequence"] for event in tail],
+                         [event["sequence"] for event in every[2:]])
+        self.assertEqual(self.store.audit_events_since(after=every[-1]["sequence"]), [])
+        self.assertLessEqual(len(self.store.audit_events_since(after=0, limit=10_000)), 500)
+        self.assertEqual(len(self.store.audit_events_since(after=0, limit=0)), 1)
+
+        scoped = self.store.audit_events_since("p1", after=0, limit=500)
+        self.assertTrue(all(event["project_id"] in ("p1", None) for event in scoped))
+        self.assertIn("project_created",
+                      [event["event_type"] for event in scoped])
+        self.assertFalse([event for event in scoped if '"t2"' in event["payload_json"]])
+        self.assertTrue(self.store.verify_audit_chain())
+
     def test_requeue_rejects_running_and_completed_tasks(self):
         self.store.add_task("p1", "t1", "status_report", "one")
         with self.assertRaises(ValueError):

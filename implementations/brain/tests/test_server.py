@@ -1,3 +1,4 @@
+import json
 import sys
 import tempfile
 import unittest
@@ -340,6 +341,59 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(self.client.get("/progress", headers=HEADERS,
                                         params={"project_id": "ghost"}).status_code,
                          404)
+    def test_events_stream_is_cursor_based_and_resumable(self):
+        self.brain.ensure_project("api")
+        task = self.brain.store.add_task("api", "t1", kind="status_report",
+                                         title="stream me")
+        self.client.post("/tasks/cancel", headers=HEADERS, json={
+            "project_id": "api", "task_id": task["task_id"]})
+
+        with self.client.stream("GET", "/events", headers=HEADERS,
+                                params={"project_id": "api"}) as response:
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.headers["content-type"].startswith(
+                "text/event-stream"))
+            body = "".join(response.iter_text())
+
+        frames = [chunk for chunk in body.split("\n\n") if chunk.strip()]
+        self.assertTrue(frames)
+        ids = []
+        for frame in frames:
+            lines = dict(line.split(": ", 1) for line in frame.splitlines())
+            ids.append(int(lines["id"]))
+            payload = json.loads(lines["data"])
+            self.assertEqual(int(payload["sequence"]), int(lines["id"]))
+        self.assertEqual(ids, sorted(ids))
+        self.assertEqual(len(ids), len(set(ids)))
+
+        with self.client.stream("GET", "/events", headers=HEADERS,
+                                params={"project_id": "api"}) as response:
+            resumed = "".join(response.iter_text())
+        self.assertEqual(resumed, body)
+
+        with self.client.stream("GET", "/events", headers=HEADERS,
+                                params={"project_id": "api", "after": ids[1]}) as response:
+            tail = "".join(response.iter_text())
+        tail_ids = [int(line.split(": ", 1)[1])
+                    for line in tail.splitlines() if line.startswith("id: ")]
+        self.assertEqual(tail_ids, ids[2:])
+
+        with self.client.stream("GET", "/events", headers=HEADERS,
+                                params={"project_id": "api"}) as response:
+            self.assertEqual(response.status_code, 200)
+        with self.client.stream("GET", "/events",
+                                headers={**HEADERS, "Last-Event-ID": "nope"},
+                                params={"project_id": "api"}) as response:
+            self.assertEqual(response.status_code, 422)
+
+    def test_events_stream_rejects_unknown_project_and_missing_token(self):
+        with self.client.stream("GET", "/events",
+                                params={"project_id": "ghost"}) as response:
+            self.assertEqual(response.status_code, 401)
+        with self.client.stream("GET", "/events", headers=HEADERS,
+                                params={"project_id": "ghost"}) as response:
+            self.assertEqual(response.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

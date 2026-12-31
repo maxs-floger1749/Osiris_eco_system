@@ -1272,6 +1272,24 @@ class BrainStore:
                 ).fetchall()
         return [dict(row) for row in rows]
 
+    def audit_events_since(self, project_id: str | None = None, *,
+                           after: int = 0, limit: int = 100) -> list[dict[str, Any]]:
+        """Return audit events with sequence greater than ``after``, oldest first."""
+        limit = max(1, min(int(limit), 500))
+        with self._ro() as db:
+            if project_id is None:
+                rows = db.execute(
+                    "SELECT * FROM brain_events WHERE sequence > ? "
+                    "ORDER BY sequence LIMIT ?", (int(after), limit)).fetchall()
+            else:
+                project_id = _require_id(project_id, "project_id")
+                rows = db.execute(
+                    "SELECT * FROM brain_events WHERE sequence > ? "
+                    "AND (project_id=? OR project_id IS NULL) "
+                    "ORDER BY sequence LIMIT ?",
+                    (int(after), project_id, limit)).fetchall()
+        return [dict(row) for row in rows]
+
     def verify_audit_chain(self) -> bool:
         previous_hash = "GENESIS"
         for event in self.audit_events():
