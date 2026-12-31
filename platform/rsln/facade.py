@@ -4,8 +4,8 @@ from data_models import UserSettings
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 class AssistantFacade:
-    def __init__(self, profile='default', knowledge_file="config/knowledge.json", theme=None, language = 'ru'):
-      self.assistant = Assistant(profile=profile, knowledge_file=knowledge_file, theme=theme, language = language)
+    def __init__(self, profile='default', knowledge_file="config/knowledge.json", theme=None, language = 'ru', brain=None):
+      self.assistant = Assistant(profile=profile, knowledge_file=knowledge_file, theme=theme, language = language, brain=brain)
       self.theme = theme
       self.language = language
 
@@ -30,8 +30,8 @@ class AssistantFacade:
     async def get_calendar_events(self):
         return await self.assistant.get_calendar_events()
     def switch_profile(self, profile):
-        self.assistant.switch_profile(profile)
+        return self.assistant.switch_profile(profile)
     def switch_language(self, language):
-        self.assistant.switch_language(language)
+        return self.assistant.switch_language(language)
     async def record_audio_text(self):
         return await self.assistant.record_audio_text()
