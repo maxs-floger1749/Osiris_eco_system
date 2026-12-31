@@ -8,10 +8,11 @@ from __future__ import annotations
 import csv
 import io
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 SESSION_KINDS = ("strength", "cardio", "mobility", "skill", "recovery")
 DISCLAIMER = ("Журнал фиксирует записи и не заменяет консультацию врача; "
@@ -55,10 +56,18 @@ class TrainingJournal:
         self.db_path = Path(db_path)
         self._initialized = False
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self.db_path)
         connection.row_factory = sqlite3.Row
-        return connection
+        try:
+            yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
 
     def init(self) -> None:
         if self._initialized:

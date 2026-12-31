@@ -12,10 +12,11 @@ import json
 import re
 import shlex
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 KINDS = ("tool", "skill", "agent", "provider")
 STATUSES = ("screened", "trialled", "approved", "rejected")
@@ -117,10 +118,18 @@ class Catalog:
         self.db_path = Path(db_path)
         self._initialized = False
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self.db_path)
         connection.row_factory = sqlite3.Row
-        return connection
+        try:
+            yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
 
     def init(self) -> None:
         if self._initialized:

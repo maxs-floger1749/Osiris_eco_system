@@ -12,6 +12,7 @@ from implementations.brain.science import (  # noqa: E402
     Quantity,
     UnitError,
     dimensionless,
+    evaluate,
     parse_unit,
 )
 
@@ -139,6 +140,47 @@ class ClaimLedgerTestCase(unittest.TestCase):
     def test_projects_are_isolated(self):
         self.ledger.add("a", Claim("только для a", "fact"))
         self.assertEqual(self.ledger.list("b"), [])
+
+
+class CalculateTestCase(unittest.TestCase):
+    def test_arithmetic_folds_left_to_right_with_units(self):
+        self.assertEqual(repr(evaluate("3 m + 40 cm")), "3.4 m")
+        self.assertEqual(repr(evaluate("9.81 m/s^2 * 2 s")), "19.62 m/s")
+        self.assertEqual(repr(evaluate("10 kg * 9.81 m/s^2")), "98.1 N")
+        self.assertEqual(repr(evaluate("2 m * 3 m")), "6 m^2")
+        self.assertEqual(repr(evaluate("1 km / 1 s")), "1000 m/s")
+
+    def test_results_are_reported_in_the_conventional_unit(self):
+        # Without canonicalisation this reads `13.8889 km/h`, which hides that
+        # kilometres per hour is a speed, not a scaled kilometre.
+        self.assertEqual(repr(evaluate("100 km / 2 h")), "13.8889 m/s")
+
+    def test_a_dimension_mismatch_is_reported_not_guessed(self):
+        with self.assertRaises(UnitError):
+            evaluate("3 m + 2 s")
+
+    def test_division_by_zero_is_refused(self):
+        with self.assertRaises(UnitError):
+            evaluate("3 m / 0 s")
+
+    def test_unspaced_operators_are_refused_rather_than_misread(self):
+        # `3m+2m` would need a real parser; silently folding it wrong is worse
+        # than refusing it, and `m/s` must stay a unit.
+        with self.assertRaises(UnitError):
+            evaluate("3m+2m")
+
+    def test_non_numeric_input_never_reaches_eval(self):
+        for expression in ("__import__('os').system('id')", "open('/etc/passwd')",
+                           "1 m; rm -rf /", "", "   "):
+            with self.assertRaises(UnitError):
+                evaluate(expression)
+
+    def test_exponents_belong_to_the_unit(self):
+        self.assertEqual(repr(evaluate("1 m ** 2")), "1 m^2")
+        self.assertEqual(repr(evaluate("2 m^2 * 3 m")), "6 m^3")
+
+    def test_conversion_of_a_result(self):
+        self.assertEqual(repr(evaluate("3 m + 40 cm").to("cm")), "340 cm")
 
 
 if __name__ == "__main__":

@@ -59,10 +59,10 @@ decision, and superseding an unknown id are all refused. Read it back with
 | `sandbox.CommandSandbox` | Bounded command execution: allowlist, no shell, fresh run directory, scrubbed environment, timeout with process-group kill, output cap, `resource.prlimit` limits (CPU seconds, address space, file size, open files, processes) applied from the parent | Guarantee OS-level isolation (no namespaces, no egress blocking) or run non-allowlisted binaries |
 | `runtime.BrainRuntime` | Bounded cycles over several projects, pause handling, idle skip, failure isolation, cooperative stop; bounded by cycles and wall-clock seconds, stoppable through a stop file or SIGINT/SIGTERM, `status()` for operators, `runtime_started`/`runtime_cycle`/`runtime_stopped` audit events | Retry by itself or bypass the dispatcher |
 | `server` (`fastapi`) | Token-authenticated REST boundary: `/think`, `/projects`, `/goals`, `/run`, `/tasks`, `/tasks/cancel`, `/progress`, `/memory`, `/approvals`, `/spec`, `/metrics`, `/export`, `/tools*`, `/resources`, `/capabilities*`, `/claims*`, `/sync*`, `/projects/{id}/audit`, plus a resumable SSE feed `GET /events` (cursor via `after`/`Last-Event-ID`); domain errors map to 401/403/404/409/422 | Serve without a configured token |
-| `cli` (`python -m implementations.brain`) | Operator surface: init, goal, run, work, status, metrics, tasks, approvals, approve, spec, export, pause, simulate, benchmark, budget, convert, claim, scan-secrets, reconcile, catalog, sync, fitness, `--offline` | Talk to the network directly |
+| `cli` (`python -m implementations.brain`) | Operator surface: init, goal, run, work, status, metrics, tasks, approvals, approve, spec, export, pause, simulate, benchmark, budget, calculate, convert, claim, decisions, decision, scan-secrets, reconcile, catalog, sync, fitness, `--offline` | Talk to the network directly |
 | `benchmark` | Fixed offline capability suite (planning, review, comparison, summary, claim verification) with deterministic quality checks and per-provider scoring | Claim model quality beyond the checks it runs |
 | `economics` | Per-call cost estimation, project budgets, spend reconciliation and quota-stop modelling | Move money or contact a billing API |
-| `science` | Dimensional `Unit`/`Quantity` arithmetic with affine temperature conversion, and a typed claim ledger (fact, sourced, calculation, hypothesis, suggestion) | Present a hypothesis as a fact |
+| `science` | Dimensional `Unit`/`Quantity` arithmetic with affine temperature conversion, `evaluate()` for spaced-operator expressions with unit folding and no `eval`, and a typed claim ledger (fact, sourced, calculation, hypothesis, suggestion) | Present a hypothesis as a fact, execute an expression as code |
 | `secrets` | Credential scanning with redacted findings, placeholder allow-markers, protected-directory skip | Print, store or transmit a secret value |
 | `sync` | Per-project document revisions, idempotent operations, explicit conflict resolution, device registration and revocation | Merge conflicting edits silently |
 | `fitness` | Validated training journal, weekly aggregates, personal bests, least-squares trend, acute/chronic load band, CSV export | Give medical advice |
@@ -397,6 +397,7 @@ python -m implementations.brain --db /tmp/brain.db budget demo --budget 1.50
 
 # Units and claims
 python -m implementations.brain --offline convert 25 degC K
+python -m implementations.brain --offline calculate "10 kg * 9.81 m/s^2" --project demo
 python -m implementations.brain --offline claim demo "Небо синее" --kind fact
 
 # Secret scanning (values are never printed; exit 1 on any finding).

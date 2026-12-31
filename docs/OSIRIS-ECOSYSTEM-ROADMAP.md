@@ -79,12 +79,12 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 
 ### F. Scientific Intelligence
 - [ ] NOT STARTED — Create source-grounded research and citation workflow.
-- [ ] NOT STARTED — Add mathematics and numerical computation tools.
+- [x] COMPLETE (2026-12-31) — Add mathematics and numerical computation tools. Evidence: `science.Quantity`/`Unit` arithmetic and `science.evaluate()` fold `<quantity> <op> <quantity> ...` with dimensional checking, division-by-zero refusal and conventional-unit reporting (`9.81 m/s^2 * 2 s` → `19.62 m/s`, `10 kg * 9.81 m/s^2` → `98.1 N`, `100 km / 2 h` → `13.8889 m/s`). No expression is passed to `eval`; operators must be spaced so `m/s` stays a unit, and anything else is refused. Exposed as `brain calculate`, `POST /calculate`, and optionally recorded as a `calculation` claim. Tests: `test_science.py::CalculateTestCase` (7), `test_cli.py::test_calculate_evaluates_units_and_records_a_calculation_claim`, `test_server.py::test_calculate_endpoint_evaluates_units`.
 - [ ] NOT STARTED — Add physics, mechanics, and thermodynamics workflows.
 - [ ] NOT STARTED — Add chemistry and materials science workflows.
 - [ ] NOT STARTED — Add electronics, electrical engineering, and control systems workflows.
 - [ ] NOT STARTED — Add robotics, biology, astronomy, and other applied-science knowledge paths.
-- [ ] NOT STARTED — Add unit/dimensional checks and reproducible calculation notebooks/scripts.
+- [~] IN PROGRESS — Add unit/dimensional checks and reproducible calculation notebooks/scripts. Partial: dimensional checks and reproducibility of a calculation are implemented — `science.parse_unit`/`Quantity.to` reject dimension mismatches, and `brain calculate --project` records the expression, its inputs and the method as a `calculation` claim that the claim ledger requires to carry both, so any recorded number can be re-run and audited. Tests: `test_science.py` (unit parsing, conversion, mismatch refusal) and `test_cli.py::test_calculate_evaluates_units_and_records_a_calculation_claim`. Remaining: no notebook/script artifact format (a saved, re-runnable document of several calculations with shared inputs).
 - [ ] NOT STARTED — Distinguish verified facts, sourced claims, calculations, hypotheses, and model-generated suggestions.
 
 ### G. Voice Engine and conversational identity

@@ -17,10 +17,11 @@ import sqlite3
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
 from .agents import AgentRegistry, CommandAgent, ModelAgent, StatusReportAgent
 from .backup import BackupError, create_backup, restore_backup, verify_backup
@@ -1291,11 +1292,11 @@ def scenario_audit_reconcile(tmp: Path) -> ScenarioResult:
     brain.store.log_event("alpha", "task_unknown_kind", {"task_id": "keep"})
     with_unknown = reconcile(brain.store, "alpha")
 
-    with sqlite3.connect(str(db)) as raw:
+    with _raw(db) as raw:
         raw.execute("UPDATE brain_tasks SET status='queued' WHERE task_id='retry'")
     drifted = reconcile(brain.store, "alpha")
 
-    with sqlite3.connect(str(db)) as raw:
+    with _raw(db) as raw:
         raw.execute("UPDATE brain_tasks SET status='cancelled' WHERE task_id='retry'")
         raw.execute("DELETE FROM brain_events WHERE payload_json LIKE '%unknown_kind%'")
         raw.execute("DELETE FROM brain_events ORDER BY sequence DESC LIMIT 1")
@@ -1837,7 +1838,7 @@ def scenario_worker_pool(tmp: Path) -> ScenarioResult:
     brain.store.add_task("alpha", dead_task, "status_report", "Dead lease",
                          {"goal": "recover"})
     claimed = brain.store.claim_next("alpha", "dead-worker", 10)
-    with sqlite3.connect(str(brain.config.sqlite_path)) as db:
+    with _raw(brain.config.sqlite_path) as db:
         db.execute("UPDATE brain_task_leases SET expires_at=0")
     recovered = WorkerPool(brain.dispatcher, "alpha", workers=1,
                            idle_sleep=0.0).run_until_idle()
@@ -1944,10 +1945,27 @@ def scenario_github_governance(tmp: Path) -> ScenarioResult:
     return result
 
 
+@contextmanager
+def _raw(db_path: str | Path) -> Iterator[sqlite3.Connection]:
+    """Open the scenario database directly, committing and closing on exit.
+
+    `with sqlite3.connect(...)` commits but never closes, and these helpers run
+    inside long simulations, so they would leak a handle per tamper step.
+    """
+    connection = sqlite3.connect(str(db_path))
+    try:
+        yield connection
+        connection.commit()
+    finally:
+        connection.close()
+
+
 def _counts(db: Path) -> dict[str, int]:
     with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as connection:
-        return {"brain_tasks": int(connection.execute(
+        counts = {"brain_tasks": int(connection.execute(
             "SELECT COUNT(*) FROM brain_tasks").fetchone()[0])}
+    connection.close()
+    return counts
 
 
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {

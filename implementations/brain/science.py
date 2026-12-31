@@ -14,10 +14,11 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Sequence, Iterator
 
 # --------------------------------------------------------------- dimensions
 _DIMENSION_SYMBOLS = ("m", "kg", "s", "A", "K", "mol", "cd")
@@ -74,6 +75,24 @@ _UNITS: dict[str, Unit] = {
     # dimensionless
     "1": Unit("1", _dim()),
 }
+
+
+# The symbol a result is reported in, so `m/s^2*s` reads as `m/s`.
+_CANONICAL: dict[_Dimension, str] = {
+    _dim(): "1",
+    _dim(m=1): "m", _dim(m=2): "m^2", _dim(m=3): "m^3",
+    _dim(kg=1): "kg", _dim(s=1): "s", _dim(A=1): "A", _dim(K=1): "K",
+    _dim(m=1, s=-1): "m/s", _dim(m=1, s=-2): "m/s^2",
+    _dim(m=2, s=-1): "m^2/s",
+    _dim(m=1, kg=1, s=-2): "N", _dim(m=2, kg=1, s=-2): "J",
+    _dim(m=2, kg=1, s=-3): "W", _dim(m=-1, kg=1, s=-2): "Pa",
+    _dim(s=-1): "Hz",
+}
+
+
+def canonical_unit(dimension: _Dimension) -> Unit | None:
+    symbol = _CANONICAL.get(tuple(dimension))
+    return parse_unit(symbol) if symbol else None
 
 
 def _tokenize(expression: str) -> list[str]:
@@ -202,6 +221,13 @@ class Quantity:
                         Unit(f"{self.unit.symbol}^{exponent}", dimension,
                              self.unit.scale ** exponent))
 
+    def canonical(self) -> "Quantity":
+        """Restate the same physical value in the conventional unit."""
+        unit = canonical_unit(self.unit.dimension)
+        if unit is None:
+            return self
+        return Quantity(self.value * self.unit.scale + self.unit.offset, unit)
+
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Quantity):
             return NotImplemented
@@ -213,6 +239,48 @@ class Quantity:
 
     def __repr__(self) -> str:
         return f"{self.value:g} {self.unit.symbol}".strip()
+
+
+_OPERATOR_SPLIT = re.compile(r"\s+([+\-*/])\s+")
+_OPERAND = re.compile(r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(.*?)\s*$")
+
+
+def parse_quantity(text: str) -> Quantity:
+    """Read one `<number>[ <unit>]` operand, e.g. `9.81` or `40 cm`."""
+    match = _OPERAND.match(text or "")
+    if match is None:
+        raise UnitError(f"not a number with an optional unit: {text!r}")
+    value, unit = float(match.group(1)), match.group(2)
+    return Quantity.of(value, unit or "1")
+
+
+def evaluate(expression: str) -> Quantity:
+    """Fold `<quantity> <op> <quantity> ...` left to right.
+
+    Binary operators must be surrounded by spaces, which is what keeps a compound
+    unit such as `m/s^2` from being read as a division. Nothing is handed to
+    `eval`: the expression is split into operands and operators and folded with
+    the arithmetic defined on :class:`Quantity`, so a unit mismatch or a division
+    by zero is reported instead of executed.
+    """
+    text = (expression or "").strip()
+    if not text:
+        raise UnitError("expression is empty")
+    parts = _OPERATOR_SPLIT.split(text)
+    if len(parts) % 2 == 0:
+        raise UnitError("expression must be <quantity> <op> <quantity> [<op> ...]")
+    result = parse_quantity(parts[0])
+    for index in range(1, len(parts), 2):
+        operator, operand = parts[index], parse_quantity(parts[index + 1])
+        if operator == "+":
+            result = result + operand
+        elif operator == "-":
+            result = result - operand
+        elif operator == "*":
+            result = result * operand
+        else:
+            result = result / operand
+    return result.canonical()
 
 
 def dimensionless(quantity: Quantity) -> float:
@@ -271,10 +339,18 @@ class ClaimLedger:
         self.db_path = Path(db_path)
         self._initialized = False
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self.db_path)
         connection.row_factory = sqlite3.Row
-        return connection
+        try:
+            yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
 
     def init(self) -> None:
         if self._initialized:

@@ -25,7 +25,7 @@ from .benchmark import run_benchmark
 from .catalog import Capability
 from .tools import ToolSpec
 from .economics import project_budget
-from .science import Quantity
+from .science import Quantity, evaluate
 from .secrets import scan_paths
 from .orchestrator import BrainCore
 from .router import RouterError
@@ -322,6 +322,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("paths", nargs="*", default=[])
     p.add_argument("--root", default=".",
                    help="root used for relative paths in the report")
+
+    p = sub.add_parser("calculate",
+                       help="evaluate an expression with units, e.g. \"10 kg * 9.81 m/s^2\"")
+    p.add_argument("expression")
+    p.add_argument("--to", default="", help="restate the result in this unit")
+    p.add_argument("--project", default=None,
+                   help="record the result as a calculation claim in this project")
+    p.add_argument("--method", default="", help="how the calculation was performed")
 
     p = sub.add_parser("convert", help="convert a value between compatible units")
     p.add_argument("value", type=float)
@@ -749,6 +757,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             report = scan_paths(targets, root=root)
             _emit(report.to_dict())
             return 0 if report.ok else 1
+        elif args.command == "calculate":
+            quantity = evaluate(args.expression)
+            if args.to:
+                quantity = quantity.to(args.to)
+            result = {"value": quantity.value, "unit": quantity.unit.symbol,
+                      "expression": args.expression}
+            if args.project:
+                result["claim_id"] = brain.add_claim(
+                    args.project, f"{args.expression} = {quantity.value:g} "
+                                  f"{quantity.unit.symbol}",
+                    kind="calculation",
+                    method=args.method or f"brain calculate {args.expression}",
+                    inputs=[args.expression])
+            _emit(result)
         elif args.command == "convert":
             converted = Quantity.of(args.value, args.source).to(args.target)
             _emit({"value": converted.value, "unit": converted.unit.symbol})

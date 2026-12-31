@@ -105,6 +105,30 @@ class CliTestCase(unittest.TestCase):
         self.assertEqual(code, 2)
 
 
+    def test_calculate_evaluates_units_and_records_a_calculation_claim(self):
+        self.run_cli("init", "demo")
+        code, result = self.run_cli("calculate", "10 kg * 9.81 m/s^2")
+        self.assertEqual(code, 0)
+        self.assertAlmostEqual(result["value"], 98.1)
+        self.assertEqual(result["unit"], "N")
+
+        code, converted = self.run_cli("calculate", "3 m + 40 cm", "--to", "cm")
+        self.assertEqual(code, 0)
+        self.assertAlmostEqual(converted["value"], 340.0)
+
+        code, recorded = self.run_cli("calculate", "9.81 m/s^2 * 2 s",
+                                      "--project", "demo")
+        self.assertEqual(code, 0)
+        self.assertIn("claim_id", recorded)
+        claims = self.run_cli("claim", "demo", "--kind", "calculation")[1]["claims"]
+        self.assertEqual(len(claims), 1)
+        self.assertEqual(claims[0]["method"], "brain calculate 9.81 m/s^2 * 2 s")
+        self.assertIn("19.62 m/s", claims[0]["text"])
+
+    def test_calculate_refuses_mismatched_dimensions(self):
+        code, payload = self.run_cli("calculate", "3 m + 2 s")
+        self.assertNotEqual(code, 0)
+
     def test_decision_log_reads_back_and_tracks_supersession(self):
         self.run_cli("init", "demo")
         first = self.run_cli("decision", "demo", "Use a CDN",

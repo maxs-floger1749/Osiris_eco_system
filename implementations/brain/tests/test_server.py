@@ -156,6 +156,22 @@ class ServerTestCase(unittest.TestCase):
         anonymous = self.client.get("/projects/api/audit")
         self.assertEqual(anonymous.status_code, 401, anonymous.text)
 
+    def test_calculate_endpoint_evaluates_units(self):
+        ok = self.client.post("/calculate", json={"expression": "10 kg * 9.81 m/s^2"})
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertAlmostEqual(ok.json()["value"], 98.1)
+        self.assertEqual(ok.json()["unit"], "N")
+
+        converted = self.client.post("/calculate",
+                                     json={"expression": "1 h", "to": "min"})
+        self.assertEqual(converted.json()["value"], 60.0)
+
+        bad = self.client.post("/calculate", json={"expression": "3 m + 2 s"})
+        self.assertEqual(bad.status_code, 400)
+
+        empty = self.client.post("/calculate", json={"expression": ""})
+        self.assertEqual(empty.status_code, 422)
+
     def test_decision_endpoints_track_supersession(self):
         first = self.client.post("/decisions", headers=HEADERS, json={
             "project_id": "api", "decision": "Use a CDN",

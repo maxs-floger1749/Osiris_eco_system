@@ -19,6 +19,7 @@ from .github import GitHubDenied, GitHubError, GitHubTransportError
 from . import monitoring
 from .ratelimit import RateLimiter
 from .replay import reconcile
+from .science import evaluate
 from .resources import ResourceBlocked
 from .orchestrator import BrainCore
 from .store import (
@@ -138,6 +139,11 @@ class SpecRequest(BaseModel):
     kind: str = Field(..., pattern="^(requirement|constraint|rejected_option)$")
     title: str = Field(..., min_length=1, max_length=500)
     detail: str = Field(default="", max_length=4000)
+
+
+class CalculateRequest(BaseModel):
+    expression: str = Field(..., min_length=1, max_length=400)
+    to: str = Field(default="", max_length=64)
 
 
 class DecisionRequest(BaseModel):
@@ -436,6 +442,20 @@ def submit_goal(req: GoalRequest,
     try:
         return brain.submit_goal(req.project_id, req.goal, use_model=req.use_model,
                                  idempotency_key=req.idempotency_key)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/calculate")
+def calculate(req: CalculateRequest) -> dict[str, Any]:
+    """Evaluate an expression with units. Unauthenticated like `/health`: it
+    touches no state, no model and no filesystem."""
+    try:
+        quantity = evaluate(req.expression)
+        if req.to:
+            quantity = quantity.to(req.to)
+        return {"value": quantity.value, "unit": quantity.unit.symbol,
+                "expression": req.expression}
     except Exception as exc:
         raise _translate(exc) from exc
 
