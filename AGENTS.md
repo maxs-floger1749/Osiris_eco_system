@@ -75,3 +75,16 @@ Every task completion report must state:
 - approvals still required.
 
 A commit or file presence alone is not proof of feature completion.
+
+## Verification commands
+
+Run these before claiming completion:
+
+```
+python -m pyflakes implementations/brain          # static check, no vendor SDKs
+python -m pytest implementations/brain/tests -q   # full suite, offline, no network
+python -m implementations.brain --offline simulate  # deterministic scenarios
+```
+
+`simulate` must report `ok: true` with every scenario check passing; a green
+`pytest` run alone does not prove the integration scenarios still hold.
