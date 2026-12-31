@@ -1,0 +1,259 @@
+"""Revision-based document sync between OSIRIS devices.
+
+Every write carries the revision it was based on. A stale base is a conflict,
+never a silent overwrite, and the operator resolves it explicitly. Operations
+are idempotent by ``op_id`` so a retried request cannot double-apply, and a
+revoked device loses write access immediately.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+MAX_PAYLOAD_BYTES = 256_000
+RESOLUTIONS = ("server", "client")
+
+
+class SyncConflict(RuntimeError):
+    """The client wrote from a stale revision."""
+
+    def __init__(self, message: str, *, server_revision: int,
+                 server_payload: Any) -> None:
+        super().__init__(message)
+        self.server_revision = server_revision
+        self.server_payload = server_payload
+
+
+@dataclass(frozen=True)
+class ApplyResult:
+    status: str
+    revision: int
+    duplicate: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"status": self.status, "revision": self.revision,
+                "duplicate": self.duplicate}
+
+
+def _encode(payload: Any) -> str:
+    try:
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"payload is not JSON serialisable: {exc}") from exc
+    if len(encoded.encode("utf-8")) > MAX_PAYLOAD_BYTES:
+        raise ValueError(f"payload exceeds {MAX_PAYLOAD_BYTES} bytes")
+    return encoded
+
+
+class SyncStore:
+    """Documents, revisions, devices and the operation log."""
+
+    def __init__(self, db_path: Path | str) -> None:
+        self.db_path = Path(db_path)
+        self._initialized = False
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.db_path)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def init(self) -> None:
+        if self._initialized:
+            return
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as db:
+            db.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS sync_documents (
+                    project_id TEXT NOT NULL,
+                    doc_id TEXT NOT NULL,
+                    revision INTEGER NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    updated_by TEXT NOT NULL,
+                    PRIMARY KEY (project_id, doc_id)
+                );
+                CREATE TABLE IF NOT EXISTS sync_devices (
+                    device_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    registered TEXT NOT NULL,
+                    revoked INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS sync_ops (
+                    op_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    doc_id TEXT NOT NULL,
+                    device_id TEXT NOT NULL,
+                    base_revision INTEGER NOT NULL,
+                    result_revision INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created TEXT NOT NULL
+                );
+                """
+            )
+        self._initialized = True
+
+    # ------------------------------------------------------------- devices
+    def register_device(self, device_id: str, project_id: str) -> dict[str, Any]:
+        if not device_id.strip() or not project_id.strip():
+            raise ValueError("device_id and project_id are required")
+        self.init()
+        with self._connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO sync_devices(device_id, project_id,"
+                " registered, revoked) VALUES(?,?,datetime('now'),0)",
+                (device_id, project_id))
+        return {"device_id": device_id, "project_id": project_id,
+                "revoked": False}
+
+    def revoke_device(self, device_id: str) -> dict[str, Any]:
+        self.init()
+        with self._connect() as db:
+            cur = db.execute("UPDATE sync_devices SET revoked=1 WHERE device_id=?",
+                             (device_id,))
+            if cur.rowcount == 0:
+                raise KeyError(device_id)
+        return {"device_id": device_id, "revoked": True}
+
+    def _check_device(self, db: sqlite3.Connection, device_id: str,
+                      project_id: str) -> None:
+        row = db.execute("SELECT project_id, revoked FROM sync_devices"
+                         " WHERE device_id=?", (device_id,)).fetchone()
+        if row is None:
+            raise PermissionError(f"device {device_id!r} is not registered")
+        if row["project_id"] != project_id:
+            raise PermissionError(f"device {device_id!r} is bound to another project")
+        if row["revoked"]:
+            raise PermissionError(f"device {device_id!r} is revoked")
+
+    # ----------------------------------------------------------- documents
+    def get(self, project_id: str, doc_id: str) -> dict[str, Any]:
+        self.init()
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM sync_documents WHERE project_id=? AND doc_id=?",
+                (project_id, doc_id)).fetchone()
+        if row is None:
+            return {"project_id": project_id, "doc_id": doc_id, "revision": 0,
+                    "payload": None, "updated_at": None, "updated_by": ""}
+        return {"project_id": row["project_id"], "doc_id": row["doc_id"],
+                "revision": row["revision"],
+                "payload": json.loads(row["payload_json"]),
+                "updated_at": row["updated_at"], "updated_by": row["updated_by"]}
+
+    def list_documents(self, project_id: str) -> list[dict[str, Any]]:
+        self.init()
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT doc_id, revision, updated_at, updated_by FROM sync_documents"
+                " WHERE project_id=? ORDER BY doc_id", (project_id,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def apply(self, project_id: str, doc_id: str, device_id: str, *,
+              base_revision: int, payload: Any, op_id: str) -> ApplyResult:
+        """Apply a write; the same ``op_id`` twice is a no-op."""
+        if not doc_id.strip() or not op_id.strip():
+            raise ValueError("doc_id and op_id are required")
+        if base_revision < 0:
+            raise ValueError("base_revision must be >= 0")
+        encoded = _encode(payload)
+        self.init()
+        conflict: SyncConflict | None = None
+        with self._connect() as db:
+            self._check_device(db, device_id, project_id)
+            previous = db.execute("SELECT result_revision, status FROM sync_ops"
+                                  " WHERE op_id=?", (op_id,)).fetchone()
+            if previous is not None:
+                return ApplyResult(previous["status"], previous["result_revision"],
+                                   duplicate=True)
+            current = db.execute(
+                "SELECT revision, payload_json FROM sync_documents"
+                " WHERE project_id=? AND doc_id=?", (project_id, doc_id)).fetchone()
+            revision = current["revision"] if current else 0
+            if base_revision != revision:
+                server_payload = json.loads(current["payload_json"]) if current else None
+                db.execute(
+                    "INSERT INTO sync_ops(op_id, project_id, doc_id, device_id,"
+                    " base_revision, result_revision, status, payload_json, created)"
+                    " VALUES(?,?,?,?,?,?,?,?,datetime('now'))",
+                    (op_id, project_id, doc_id, device_id, base_revision, revision,
+                     "conflict", encoded))
+                conflict = SyncConflict(
+                    f"document {doc_id!r} is at revision {revision}, "
+                    f"client based on {base_revision}",
+                    server_revision=revision, server_payload=server_payload)
+            else:
+                new_revision = revision + 1
+                db.execute(
+                    "INSERT INTO sync_documents(project_id, doc_id, revision,"
+                    " payload_json, updated_at, updated_by)"
+                    " VALUES(?,?,?,?,datetime('now'),?)"
+                    " ON CONFLICT(project_id, doc_id) DO UPDATE SET"
+                    " revision=excluded.revision, payload_json=excluded.payload_json,"
+                    " updated_at=excluded.updated_at, updated_by=excluded.updated_by",
+                    (project_id, doc_id, new_revision, encoded, device_id))
+                db.execute(
+                    "INSERT INTO sync_ops(op_id, project_id, doc_id, device_id,"
+                    " base_revision, result_revision, status, payload_json, created)"
+                    " VALUES(?,?,?,?,?,?,?,?,datetime('now'))",
+                    (op_id, project_id, doc_id, device_id, base_revision,
+                     new_revision, "applied", encoded))
+                return ApplyResult("applied", new_revision)
+        if conflict is not None:
+            raise conflict
+        raise RuntimeError("unreachable sync state")
+
+    def resolve(self, project_id: str, doc_id: str, device_id: str, *,
+                op_id: str, resolution: str) -> ApplyResult:
+        """Resolve a recorded conflict by keeping the server or client version."""
+        if resolution not in RESOLUTIONS:
+            raise ValueError(f"resolution must be one of {RESOLUTIONS}")
+        self.init()
+        resolve_id = f"{op_id}#resolve"
+        with self._connect() as db:
+            self._check_device(db, device_id, project_id)
+            conflict = db.execute(
+                "SELECT * FROM sync_ops WHERE op_id=? AND project_id=? AND doc_id=?",
+                (op_id, project_id, doc_id)).fetchone()
+            if conflict is None:
+                raise KeyError(op_id)
+            if conflict["status"] not in {"conflict", "resolved"}:
+                raise ValueError(f"operation {op_id!r} is not a conflict")
+            previous = db.execute("SELECT status, result_revision FROM sync_ops"
+                                  " WHERE op_id=?", (resolve_id,)).fetchone()
+            if previous is not None:
+                return ApplyResult(previous["status"],
+                                   previous["result_revision"], duplicate=True)
+            current = db.execute(
+                "SELECT revision FROM sync_documents WHERE project_id=? AND doc_id=?",
+                (project_id, doc_id)).fetchone()
+            revision = current["revision"] if current else 0
+            if resolution == "client":
+                db.execute(
+                    "UPDATE sync_documents SET revision=?, payload_json=?,"
+                    " updated_at=datetime('now'), updated_by=?"
+                    " WHERE project_id=? AND doc_id=?",
+                    (revision + 1, conflict["payload_json"], device_id,
+                     project_id, doc_id))
+                revision += 1
+            db.execute("UPDATE sync_ops SET status='resolved' WHERE op_id=?", (op_id,))
+            db.execute(
+                "INSERT INTO sync_ops(op_id, project_id, doc_id, device_id,"
+                " base_revision, result_revision, status, payload_json, created)"
+                " VALUES(?,?,?,?,?,?,?,?,datetime('now'))",
+                (resolve_id, project_id, doc_id, device_id, conflict["base_revision"],
+                 revision, f"resolved_{resolution}", conflict["payload_json"]))
+        return ApplyResult(f"resolved_{resolution}", revision)
+
+    def history(self, project_id: str, doc_id: str) -> list[dict[str, Any]]:
+        self.init()
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT op_id, device_id, base_revision, result_revision, status,"
+                " created FROM sync_ops WHERE project_id=? AND doc_id=?"
+                " ORDER BY created, rowid", (project_id, doc_id)).fetchall()
+        return [dict(row) for row in rows]

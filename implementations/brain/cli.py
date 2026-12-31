@@ -106,6 +106,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--markdown", action="store_true",
                    help="render the report as markdown instead of JSON")
 
+    p = sub.add_parser("sync", help="device document sync")
+    p.add_argument("project")
+    p.add_argument("--device", default="")
+    p.add_argument("--document", default="")
+    p.add_argument("--base", type=int, default=0)
+    p.add_argument("--payload", default="")
+    p.add_argument("--op", default="")
+    p.add_argument("--resolution", default="", choices=["", "server", "client"])
+    p.add_argument("--revoke", action="store_true")
+
     p = sub.add_parser("scan-secrets",
                        help="scan files for credentials (values are redacted)")
     p.add_argument("paths", nargs="*", default=[])
@@ -254,6 +264,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(render_markdown(report), end="")
             else:
                 _emit(report)
+        elif args.command == "sync":
+            if not args.device:
+                _emit({"documents": brain.sync.list_documents(args.project)})
+            elif args.revoke:
+                _emit(brain.sync.revoke_device(args.device))
+            elif args.resolution:
+                _emit(brain.sync.resolve(args.project, args.document, args.device,
+                                         op_id=args.op,
+                                         resolution=args.resolution).to_dict())
+            elif args.payload:
+                _emit(brain.sync.apply(
+                    args.project, args.document, args.device,
+                    base_revision=args.base,
+                    payload=json.loads(args.payload), op_id=args.op).to_dict())
+            else:
+                _emit(brain.sync.register_device(args.device, args.project))
         elif args.command == "scan-secrets":
             root = Path(args.root).resolve()
             targets = [Path(item) for item in args.paths] or [root]

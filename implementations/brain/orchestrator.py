@@ -24,6 +24,7 @@ from .plan import Plan, Planner
 from .report import clarification_questions, progress_report
 from .router import ModelRouter
 from .science import Claim, ClaimLedger
+from .sync import SyncStore
 from .sandbox import CommandSandbox
 from .store import BrainStore, approval_scope
 from .verification import ResultVerifier
@@ -75,6 +76,8 @@ class BrainCore:
         self.memory.init()
         self.claims = ClaimLedger(self.config.sqlite_path)
         self.claims.init()
+        self.sync = SyncStore(self.config.sqlite_path)
+        self.sync.init()
         self.router = router if router is not None else ModelRouter(self.config.providers)
         self.sandbox: CommandSandbox | None = None
         if self.config.sandbox_enabled:

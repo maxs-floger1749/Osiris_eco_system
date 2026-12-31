@@ -30,6 +30,7 @@ from .plan import Plan, PlannedTask
 from .report import render_markdown
 from .science import Quantity, UnitError
 from .secrets import scan_paths
+from .sync import SyncConflict
 from .router import ModelRouter
 from .runtime import BrainRuntime
 from .sandbox import CommandSandbox
@@ -970,6 +971,65 @@ def scenario_secret_scan(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_device_sync(tmp: Path) -> ScenarioResult:
+    """Two devices converge only through explicit conflict resolution."""
+    result = ScenarioResult("device_sync")
+    brain = _brain(tmp / "sync.db")
+    brain.ensure_project("alpha", "Alpha")
+    brain.sync.register_device("laptop", "alpha")
+    brain.sync.register_device("phone", "alpha")
+
+    first = brain.sync.apply("alpha", "notes", "laptop", base_revision=0,
+                             payload={"text": "v1"}, op_id="op-1")
+    retry = brain.sync.apply("alpha", "notes", "laptop", base_revision=0,
+                             payload={"text": "v1"}, op_id="op-1")
+    conflict_message = ""
+    server_payload: Any = None
+    try:
+        brain.sync.apply("alpha", "notes", "phone", base_revision=0,
+                         payload={"text": "phone-edit"}, op_id="op-2")
+    except SyncConflict as exc:
+        conflict_message = str(exc)
+        server_payload = exc.server_payload
+    kept_server = brain.sync.get("alpha", "notes")
+    resolved = brain.sync.resolve("alpha", "notes", "phone", op_id="op-2",
+                                  resolution="client")
+    brain.sync.revoke_device("phone")
+    revoked_error = ""
+    try:
+        brain.sync.apply("alpha", "notes", "phone", base_revision=resolved.revision,
+                         payload={"text": "after-revoke"}, op_id="op-3")
+    except PermissionError as exc:
+        revoked_error = str(exc)
+
+    result.facts.update({
+        "first": first.to_dict(),
+        "retry": retry.to_dict(),
+        "conflict": conflict_message,
+        "server_payload": server_payload,
+        "resolved": resolved.to_dict(),
+        "revoked_error": revoked_error,
+        "final": brain.sync.get("alpha", "notes"),
+        "history": brain.sync.history("alpha", "notes"),
+    })
+    result.add("first_write_applies", first.status == "applied"
+               and first.revision == 1)
+    result.add("retry_is_idempotent", retry.duplicate and retry.revision == 1)
+    result.add("stale_write_is_a_conflict",
+               "is at revision" in conflict_message and server_payload == {"text": "v1"})
+    result.add("conflict_does_not_overwrite_server",
+               kept_server["payload"] == {"text": "v1"})
+    result.add("client_resolution_bumps_revision",
+               resolved.status == "resolved_client" and resolved.revision == 2)
+    result.add("resolved_document_holds_client_edit",
+               brain.sync.get("alpha", "notes")["payload"] == {"text": "phone-edit"})
+    result.add("revoked_device_cannot_write", "revoked" in revoked_error)
+    result.add("history_records_every_operation",
+               [item["status"] for item in result.facts["history"]]
+               == ["applied", "resolved", "resolved_client"])
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -986,6 +1046,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "economics": scenario_economics,
     "science_claims": scenario_science_claims,
     "secret_scan": scenario_secret_scan,
+    "device_sync": scenario_device_sync,
 }
 
 
