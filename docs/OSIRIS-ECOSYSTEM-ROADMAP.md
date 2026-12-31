@@ -93,7 +93,7 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 - [ ] NOT STARTED — Select an original, appropriately licensed voice; do not imitate a specific actor or protected character.
 - [ ] NOT STARTED — Support interruption, turn-taking, streaming responses, and text fallback.
 - [ ] NOT STARTED — Support voice-driven project discussion and context-aware follow-up questions.
-- [ ] NOT STARTED — Ensure voice engine failure does not disable text interaction.
+- [x] COMPLETE (2026-12-31) — Ensure voice engine failure does not disable text interaction. Evidence: `platform/rsln/assistant/facade.py` reports capability up front through `voice_status()` (`available: false` with the reason, so a UI can disable the microphone instead of discovering the failure at call time) and converts every backend error — including an unexpected `RuntimeError` from a future speech backend — into the single typed `AssistantUnavailable`. The text path (`handle_command` → `BrainCore.think`) shares no state with voice. Tests: `platform/rsln/tests/test_facade.py` — capability reported before use, one typed error on a voice attempt, text command answered after a voice failure, and a broken backend that cannot crash the facade (`16 passed`).
 
 ### H. Cross-device platform and synchronization
 - [~] IN PROGRESS (2026-12-31) — Define secure central server and client architecture. Partial: token-authenticated `server.py` is the only network boundary, and `sync.py` defines the storage contract. Remaining: no client architecture and no transport for sync.

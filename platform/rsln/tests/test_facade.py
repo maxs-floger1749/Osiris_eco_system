@@ -12,6 +12,7 @@ for path in (str(HERE), str(ROOT)):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+from assistant_core import AssistantUnavailable  # noqa: E402
 from facade import AssistantFacade  # noqa: E402
 from implementations.brain.config import BrainConfig  # noqa: E402
 from implementations.brain.orchestrator import BrainCore  # noqa: E402
@@ -104,6 +105,33 @@ class AssistantFacadeTestCase(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         result = run(second.handle_command("привет"))
         self.assertEqual(result["answer"], "Здравствуйте!")
+
+
+
+    def test_voice_capability_is_reported_before_it_is_used(self):
+        status = self.facade.voice_status()
+        self.assertFalse(status["available"])
+        self.assertIn("text commands work", status["reason"])
+
+    def test_a_voice_attempt_raises_one_typed_error(self):
+        with self.assertRaises(AssistantUnavailable):
+            run(self.facade.record_audio_text())
+
+    def test_text_commands_still_work_after_a_voice_failure(self):
+        with self.assertRaises(AssistantUnavailable):
+            run(self.facade.record_audio_text())
+        result = run(self.facade.handle_command("Как дела с проектом?"))
+        self.assertTrue(result["answer"])
+
+    def test_a_broken_voice_backend_cannot_crash_the_facade(self):
+        async def broken() -> str:
+            raise RuntimeError("microphone device disappeared")
+
+        self.facade.assistant.record_audio_text = broken
+        with self.assertRaises(AssistantUnavailable) as caught:
+            run(self.facade.record_audio_text())
+        self.assertIn("microphone device disappeared", str(caught.exception))
+        self.assertTrue(run(self.facade.handle_command("Напомни про отчёт"))["answer"])
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 import logging
-from assistant_core import Assistant
+from assistant_core import Assistant, AssistantUnavailable
 from data_models import UserSettings
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -33,5 +33,16 @@ class AssistantFacade:
         return self.assistant.switch_profile(profile)
     def switch_language(self, language):
         return self.assistant.switch_language(language)
+    def voice_status(self):
+        return self.assistant.voice_status()
+
     async def record_audio_text(self):
-        return await self.assistant.record_audio_text()
+        # A voice backend is optional and may be absent, misconfigured or down.
+        # The text path must never depend on it, so every failure is reported as
+        # one typed error the caller can catch, not as whatever the backend threw.
+        try:
+            return await self.assistant.record_audio_text()
+        except AssistantUnavailable:
+            raise
+        except Exception as exc:
+            raise AssistantUnavailable(f"voice input failed: {exc}") from exc

@@ -185,7 +185,11 @@ class Assistant:
         self.language = str(language)
         return {"ok": True, "language": self.language}
 
+    def voice_status(self) -> dict[str, Any]:
+        """Report voice capability up front, so a UI can disable the microphone."""
+        return {"available": False,
+                "reason": "this build has no audio capture or speech recognition; "
+                          "text commands work without it"}
+
     async def record_audio_text(self) -> str:
-        raise AssistantUnavailable(
-            "audio capture is not part of this build: pass text to "
-            "handle_command instead of recording it")
+        raise AssistantUnavailable(self.voice_status()["reason"])
