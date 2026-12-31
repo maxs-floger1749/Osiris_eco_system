@@ -28,6 +28,7 @@ from .config import BrainConfig, ProviderSpec
 from .orchestrator import BrainCore
 from .plan import Plan, PlannedTask
 from .report import render_markdown
+from .science import Quantity, UnitError
 from .router import ModelRouter
 from .runtime import BrainRuntime
 from .sandbox import CommandSandbox
@@ -874,6 +875,68 @@ def scenario_economics(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_science_claims(tmp: Path) -> ScenarioResult:
+    """Units are checked and claim kinds stay separate and auditable."""
+    result = ScenarioResult("science_claims")
+    brain = _brain(tmp / "science.db")
+    brain.ensure_project("alpha", "Alpha")
+    brain.ensure_project("beta", "Beta")
+
+    force = Quantity.of(2, "kg") * Quantity.of(3, "m/s^2")
+    speed = Quantity.of(72, "km/h").to("m/s")
+    mismatch = ""
+    try:
+        Quantity.of(1, "m") + Quantity.of(1, "s")
+    except UnitError as exc:
+        mismatch = str(exc)
+
+    hypothesis = brain.add_claim("alpha", "Вероятно, SQLite достаточно",
+                                 kind="hypothesis", confidence=0.4)
+    brain.add_claim("alpha", "Документация SQLite",
+                    kind="sourced", source_url="https://sqlite.org/docs.html",
+                    source_date="2026-01-01", confidence=0.9)
+    calculation = brain.add_claim("alpha", "Сила = 6 Н", kind="calculation",
+                                  method="F = m*a", inputs=("m=2 kg", "a=3 m/s^2"))
+    rejected = ""
+    try:
+        brain.add_claim("alpha", "Без даты", kind="sourced",
+                        source_url="https://example.org/x")
+    except ValueError as exc:
+        rejected = str(exc)
+    verified = brain.verify_claim("alpha", calculation, by="operator",
+                                  evidence="пересчитано вручную")
+    hypothesis_rejected = ""
+    try:
+        brain.verify_claim("alpha", hypothesis, by="operator", evidence="ок")
+    except ValueError as exc:
+        hypothesis_rejected = str(exc)
+    summary = brain.claim_summary("alpha")
+
+    result.facts.update({
+        "force": repr(force.to("N")),
+        "speed": repr(speed),
+        "mismatch": mismatch,
+        "rejected_sourced": rejected,
+        "hypothesis_verification": hypothesis_rejected,
+        "summary": summary,
+    })
+    result.add("derived_unit_converts", abs(force.to("N").value - 6.0) < 1e-9)
+    result.add("speed_conversion_is_correct", abs(speed.value - 20.0) < 1e-9)
+    result.add("dimension_mismatch_is_refused", "dimension mismatch" in mismatch)
+    result.add("sourced_claim_needs_date", "source date" in rejected)
+    result.add("calculation_is_verified_with_evidence",
+               verified["verified"] and verified["verified_by"] == "operator")
+    result.add("hypothesis_cannot_be_verified",
+               "hypothesis cannot be marked verified" in hypothesis_rejected)
+    result.add("claim_kinds_are_counted_separately",
+               summary["by_kind"]["hypothesis"] == 1
+               and summary["by_kind"]["sourced"] == 1
+               and summary["by_kind"]["calculation"] == 1, summary)
+    result.add("other_project_has_no_claims", brain.list_claims("beta") == [])
+    result.add("audit_chain_still_valid", brain.store.verify_audit_chain())
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -888,6 +951,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "collaboration": scenario_collaboration,
     "model_benchmark": scenario_model_benchmark,
     "economics": scenario_economics,
+    "science_claims": scenario_science_claims,
 }
 
 

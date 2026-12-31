@@ -111,6 +111,26 @@ class CliTestCase(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(answered["status"], "answered")
 
+    def test_convert_and_claim_commands(self):
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = main(["--db", self.db, "--offline", "convert", "72",
+                         "km/h", "m/s"])
+        self.assertEqual(code, 0)
+        self.assertAlmostEqual(json.loads(buffer.getvalue())["value"], 20.0)
+        self.run_cli("init", "demo")
+        code, payload = self.run_cli("claim", "demo", "--add", "Проверено",
+                                     "--kind", "fact")
+        self.assertEqual(code, 0)
+        claim_id = payload["claim_id"]
+        code, payload = self.run_cli("claim", "demo")
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["summary"]["total"], 1)
+        code, payload = self.run_cli("claim", "demo", "--verify", str(claim_id),
+                                     "--by", "operator", "--evidence", "тест")
+        self.assertEqual(code, 0)
+        self.assertTrue(payload["verified"])
+
     def test_budget_reports_recorded_spend(self):
         self.run_cli("init", "demo")
         code, payload = self.run_cli("budget", "demo", "--budget", "1.0")

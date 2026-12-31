@@ -15,6 +15,7 @@ from typing import Any, Sequence
 from .config import BrainConfig
 from .benchmark import run_benchmark
 from .economics import project_budget
+from .science import Quantity
 from .orchestrator import BrainCore
 from .router import RouterError
 from .report import render_markdown
@@ -103,6 +104,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("project")
     p.add_argument("--markdown", action="store_true",
                    help="render the report as markdown instead of JSON")
+
+    p = sub.add_parser("convert", help="convert a value between compatible units")
+    p.add_argument("value", type=float)
+    p.add_argument("source")
+    p.add_argument("target")
+
+    p = sub.add_parser("claim", help="add, list or verify a typed claim")
+    p.add_argument("project")
+    p.add_argument("--add", default=None)
+    p.add_argument("--kind", default=None,
+                   choices=["fact", "sourced", "calculation", "hypothesis",
+                            "suggestion"], help="claim kind (default: fact)")
+    p.add_argument("--source-url", default="")
+    p.add_argument("--source-date", default="")
+    p.add_argument("--method", default="")
+    p.add_argument("--input", action="append", default=[])
+    p.add_argument("--confidence", type=float, default=0.0)
+    p.add_argument("--verify", type=int, default=None)
+    p.add_argument("--by", default="operator")
+    p.add_argument("--evidence", default="")
 
     p = sub.add_parser("budget", help="recorded spend and remaining project budget")
     p.add_argument("project")
@@ -226,6 +247,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(render_markdown(report), end="")
             else:
                 _emit(report)
+        elif args.command == "convert":
+            converted = Quantity.of(args.value, args.source).to(args.target)
+            _emit({"value": converted.value, "unit": converted.unit.symbol})
+        elif args.command == "claim":
+            if args.add:
+                claim_id = brain.add_claim(
+                    args.project, args.add, kind=args.kind or "fact",
+                    source_url=args.source_url, source_date=args.source_date,
+                    method=args.method, inputs=tuple(args.input),
+                    confidence=args.confidence)
+                _emit({"claim_id": claim_id})
+            elif args.verify is not None:
+                _emit(brain.verify_claim(args.project, args.verify,
+                                         by=args.by, evidence=args.evidence))
+            else:
+                _emit({"claims": brain.list_claims(args.project, kind=args.kind
+                                                   if args.kind else None),
+                       "summary": brain.claim_summary(args.project)})
         elif args.command == "budget":
             _emit(project_budget(brain.store, args.project, budget=args.budget))
         elif args.command == "benchmark":

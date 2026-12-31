@@ -13,7 +13,7 @@ import hashlib
 import time
 from datetime import datetime
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Sequence
 
 from .agents import AgentRegistry, default_registry
 from .config import BrainConfig
@@ -23,6 +23,7 @@ from .memory import BrainMemory
 from .plan import Plan, Planner
 from .report import clarification_questions, progress_report
 from .router import ModelRouter
+from .science import Claim, ClaimLedger
 from .sandbox import CommandSandbox
 from .store import BrainStore, approval_scope
 from .verification import ResultVerifier
@@ -72,6 +73,8 @@ class BrainCore:
         self.store = BrainStore(self.config.sqlite_path)
         self.memory = BrainMemory(self.config.sqlite_path)
         self.memory.init()
+        self.claims = ClaimLedger(self.config.sqlite_path)
+        self.claims.init()
         self.router = router if router is not None else ModelRouter(self.config.providers)
         self.sandbox: CommandSandbox | None = None
         if self.config.sandbox_enabled:
@@ -418,6 +421,27 @@ class BrainCore:
         return {"project_id": project_id,
                 "questions": clarification_questions(self.store, self.memory,
                                                      project_id)}
+
+    def add_claim(self, project_id: str, text: str, kind: str = "fact", *,
+                  source_url: str = "", source_date: str = "", method: str = "",
+                  inputs: Sequence[str] = (), confidence: float = 0.0) -> int:
+        self.ensure_project(project_id)
+        return self.claims.add(project_id, Claim(
+            text=text, kind=kind, source_url=source_url, source_date=source_date,
+            method=method, inputs=tuple(inputs), confidence=confidence))
+
+    def list_claims(self, project_id: str, kind: str | None = None) -> list[dict[str, Any]]:
+        self.store.get_project(project_id)
+        return self.claims.list(project_id, kind=kind)
+
+    def verify_claim(self, project_id: str, claim_id: int, *, by: str,
+                     evidence: str) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        return self.claims.verify(project_id, claim_id, by=by, evidence=evidence)
+
+    def claim_summary(self, project_id: str) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        return self.claims.summary(project_id)
 
     def project_spec(self, project_id: str, kind: str | None = None) -> list[dict[str, Any]]:
         self.store.get_project(project_id)
