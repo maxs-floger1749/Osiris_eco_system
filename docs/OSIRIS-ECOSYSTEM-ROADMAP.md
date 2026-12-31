@@ -66,9 +66,9 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 - [ ] NOT STARTED — Add human approval gates for consequential actions.
 
 ### E. Simulation Engine
-- [ ] NOT STARTED — Define a pluggable simulation interface and reproducible run format.
-- [ ] NOT STARTED — Add software/code sandbox simulation and test workflows.
-- [ ] NOT STARTED — Add project/scenario simulation.
+- [~] IN PROGRESS — Define a pluggable simulation interface and reproducible run format. Partial: `implementations/brain/simulation.py` defines `ScenarioResult`/`Check` plus `run_scenario`/`run_all` and a JSON report with `ok`, per-check evidence and facts; scenarios are deterministic and use temporary SQLite databases. Evidence: `tests/test_simulation.py`. Remaining: a persisted, versioned run manifest and replay of recorded runs.
+- [x] COMPLETE (2026-12-31) — Add software/code sandbox simulation and test workflows. Evidence: the `approval_gate` scenario proves nothing executes before approval, that denial executes nothing, and that an approved command runs once inside `sandbox.CommandSandbox` with captured output; the `verification_rejects` scenario proves stub output never reaches memory; `tests/test_simulation.py` includes a negative control that fails the parallel check when the dispatcher is forced to serial.
+- [~] IN PROGRESS — Add project/scenario simulation. Partial: ten orchestration scenarios (`greenfield`, `diamond_parallel`, `provider_outage`, `approval_gate`, `crash_recovery`, `multi_project`, `quota`, `verification_rejects`, `restart_continuity`, `stress_mixed`) assert 101 invariants over the real Brain. Remaining: user-authored scenario definitions and domain (non-Brain) project simulation.
 - [ ] NOT STARTED — Integrate physics and engineering solvers where appropriate.
 - [ ] NOT STARTED — Add robotics kinematics, dynamics, collision, and navigation simulation.
 - [ ] NOT STARTED — Explore material/thermal/fluid simulation adapters.
@@ -395,13 +395,14 @@ Changed and added modules:
 - `implementations/brain/sandbox.py` — bounded command execution boundary: allowlist, no shell, fresh run directory, scrubbed environment, timeout with process-group kill, output cap; `CommandAgent` is the only agent allowed to run processes and is gated by the `run_command` approval.
 - `implementations/brain/runtime.py` — `BrainRuntime`: bounded cycles over several projects with pause/idle handling, failure isolation and cooperative stop.
 - `implementations/brain/cli.py` — operator CLI (`python -m implementations.brain`) for init, goal, run, work, status, metrics, tasks, approvals, approve, spec, export and pause, with `--offline` for deployments with no model provider.
-- `implementations/brain/tests/` — 114 tests covering queue atomicity, concurrency, dependency order, retries, recovery, isolation, approval scope and single use, audit tampering, parallel execution, planner validation, router fallback/health/cost order, verification, project specs, idempotent goals, the sandbox, the runtime loop, the CLI, cost accounting and spend quotas, end-to-end goal execution, and the HTTP API.
+- `implementations/brain/tests/` — 135 tests covering queue atomicity, concurrency, dependency order, retries, recovery, isolation, approval scope and single use, audit tampering, parallel execution, planner validation, router fallback/health/cost order, verification, project specs, idempotent goals, the sandbox, the runtime loop, the CLI, cost accounting and spend quotas, operator requeue, end-to-end goal execution, the nine simulation scenarios and their invariants, and the HTTP API.
 - `implementations/autonomous_developer/` — fixed four stale tests that still described the pre-hardening lease API, corrected protected-path validation order, and replaced the placeholder orchestrator with a cycle that really claims tasks and stages validated files (blocking for human review when no reviewed adapter exists). 79 tests pass.
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest implementations/brain/tests -q` → 114 passed.
-- `python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests -q` → 114 tests OK.
+- `python -m pytest implementations/brain/tests -q` → 135 passed.
+- `python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests -q` → 135 tests OK.
+- `python -m implementations.brain --offline simulate` → `ok: true`, 10 scenarios, 101 checks passed, exit 0.
 - `cd implementations/autonomous_developer && python -m pytest -q` → 79 passed, 13 subtests passed (previously 4 failed).
 - `python -m uvicorn implementations.brain.server:app` + curl: `/health` returns provider health; `/goals` plans a goal; `/run` executes it; an unauthenticated `/goals` request returns 401.
 - `python -m osiris_autonomous_developer --db <tmp> cycle` → claims and blocks the task with an explicit reason; audit chain valid.

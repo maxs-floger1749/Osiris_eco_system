@@ -32,6 +32,7 @@ Before making changes, read:
 - The HTTP boundary needs `OSIRIS_BRAIN_TOKEN`; without it, mutating endpoints return 503 by design.
 - Operator entry points that need no server and no network: `python -m implementations.brain --db <path> --offline init|goal|run|work|status|metrics|spec ...`. Command tasks always run inside `implementations/brain/sandbox.py` and only after the `run_command` approval is granted.
 - When adding a Brain feature, extend the existing module and add a test in `implementations/brain/tests/`; do not create parallel stores, routers, or queues.
+- End-to-end proof of Brain behaviour lives in `implementations/brain/simulation.py`: `python -m implementations.brain --offline simulate` must print `"ok": true`. Extend a scenario when you change orchestration behaviour, and keep the negative controls in `tests/test_simulation.py`.
 
 ## Collaboration rules
 

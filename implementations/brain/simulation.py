@@ -1,0 +1,733 @@
+"""Deterministic end-to-end simulations of the unified Brain.
+
+Each scenario drives the real store, planner, dispatcher, router, sandbox,
+verification and approval gate against an isolated SQLite database with injected
+model transports. Nothing touches the network: providers are local functions and
+the deterministic scenarios run with no providers at all.
+
+    python -m implementations.brain --offline simulate
+    python -m implementations.brain --offline simulate --scenario approval_gate
+"""
+from __future__ import annotations
+
+import json
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+from .agents import AgentRegistry, CommandAgent, ModelAgent, StatusReportAgent
+from .config import BrainConfig, ProviderSpec
+from .orchestrator import BrainCore
+from .plan import Plan, PlannedTask
+from .router import ModelRouter
+from .runtime import BrainRuntime
+from .sandbox import CommandSandbox
+
+CAPABILITIES = ("reasoning", "planning", "coding", "research",
+                "verification", "summarization")
+
+
+@dataclass
+class Check:
+    name: str
+    ok: bool
+    detail: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "ok": self.ok, "detail": self.detail}
+
+
+@dataclass
+class ScenarioResult:
+    name: str
+    checks: list[Check] = field(default_factory=list)
+    facts: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def ok(self) -> bool:
+        return bool(self.checks) and all(check.ok for check in self.checks)
+
+    def add(self, name: str, ok: Any, detail: Any = "") -> None:
+        self.checks.append(Check(name, bool(ok), str(detail)))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"scenario": self.name, "ok": self.ok,
+                "checks": [check.to_dict() for check in self.checks],
+                "facts": self.facts}
+
+
+class ScriptedProvider:
+    """Local transport: counts calls and fails on demand (a provider outage)."""
+
+    def __init__(self, text: str = "Подробный ответ модели: данные, расчёты и гипотезы.",
+                 fail_first: int = 0) -> None:
+        self.text = text
+        self.fail_first = int(fail_first)
+        self.calls = 0
+        self._lock = threading.Lock()
+
+    def __call__(self, url: str, payload: dict[str, Any], headers: dict[str, str],
+                 timeout: float, max_bytes: int) -> dict[str, Any]:
+        with self._lock:
+            self.calls += 1
+            failing = self.fail_first > 0
+            if failing:
+                self.fail_first -= 1
+        if failing:
+            raise OSError("simulated provider outage")
+        return {"choices": [{"message": {"content": self.text}}]}
+
+    def heal(self) -> None:
+        with self._lock:
+            self.fail_first = 0
+
+
+class BarrierProvider:
+    """Prove real concurrency: the first N calls must be in flight together."""
+
+    def __init__(self, text: str = "Подробный ответ модели: данные, расчёты и гипотезы.",
+                 parties: int = 2, timeout: float = 5.0) -> None:
+        self.text = text
+        self.parties = int(parties)
+        self.timeout = float(timeout)
+        self.entered = 0
+        self.released = False
+        self.broken = False
+        self.calls = 0
+        self._barrier = threading.Barrier(self.parties)
+        self._lock = threading.Lock()
+
+    def __call__(self, url: str, payload: dict[str, Any], headers: dict[str, str],
+                 timeout: float, max_bytes: int) -> dict[str, Any]:
+        with self._lock:
+            self.calls += 1
+            self.entered += 1
+            must_wait = self.entered <= self.parties
+        if must_wait:
+            try:
+                self._barrier.wait(timeout=self.timeout)
+                with self._lock:
+                    self.released = True
+            except threading.BrokenBarrierError:
+                with self._lock:
+                    self.broken = True
+        return {"choices": [{"message": {"content": self.text}}]}
+
+
+def _provider(name: str, cost: float = 0.0) -> ProviderSpec:
+    return ProviderSpec(name=name, kind="openai_compatible", model=f"{name}-1",
+                        base_url=f"http://{name}.sim.local/v1", api_key="sim-key",
+                        capabilities=CAPABILITIES, cost_per_1k_tokens=cost)
+
+
+def _config(db: Path, *, parallel: int = 4, attempts: int = 2, quota: float = 0.0,
+            providers: Iterable[ProviderSpec] = (),
+            lease_seconds: int = 300) -> BrainConfig:
+    providers = tuple(providers)
+    return BrainConfig(sqlite_path=Path(db), providers=providers,
+                       max_parallel=parallel, max_attempts=attempts,
+                       backoff_seconds=0.0, max_tasks_per_run=50,
+                       max_plan_tasks=8, auth_token="sim-token", require_auth=True,
+                       lease_seconds=lease_seconds, max_cost_per_project=quota,
+                       offline=not providers)
+
+
+def _brain(db: Path, *, registry: AgentRegistry | None = None,
+           transport: Callable[..., Any] | None = None,
+           cost: float = 0.0, **kwargs: Any) -> BrainCore:
+    providers = (_provider("paid" if cost else "sim", cost),) if transport else ()
+    router = ModelRouter(providers, transport=transport) if transport else None
+    return BrainCore(config=_config(db, providers=providers, **kwargs),
+                     router=router, registry=registry)
+
+
+KIND_CAPABILITY = (("analysis", "reasoning"), ("research", "research"),
+                   ("coding", "coding"), ("planning", "planning"),
+                   ("summarization", "summarization"),
+                   ("verification", "verification"))
+
+
+class ExecutionLog:
+    def __init__(self) -> None:
+        self.spans: dict[str, tuple[float, float]] = {}
+        self._lock = threading.Lock()
+
+    def record(self, task_id: str, started: float, ended: float) -> None:
+        with self._lock:
+            self.spans[task_id] = (started, ended)
+
+    def overlap(self, first: str, second: str) -> bool:
+        a_start, a_end = self.spans[first]
+        b_start, b_end = self.spans[second]
+        return a_start < b_end and b_start < a_end
+
+
+class RecordingAgent:
+    """Wrap an agent and record when it ran, to prove real concurrency."""
+
+    def __init__(self, inner: Any, log: ExecutionLog) -> None:
+        self.inner = inner
+        self.kinds = inner.kinds
+        self.log = log
+
+    def run(self, task: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        started = time.perf_counter()
+        try:
+            return self.inner.run(task, context)
+        finally:
+            self.log.record(task["task_id"], started, time.perf_counter())
+
+
+def _model_registry(router: ModelRouter, log: ExecutionLog | None = None) -> AgentRegistry:
+    registry = AgentRegistry()
+    registry.register(StatusReportAgent())
+    for kind, capability in KIND_CAPABILITY:
+        agent = ModelAgent(router, frozenset({kind}), capability, "system")
+        registry.register(RecordingAgent(agent, log) if log else agent)
+    return registry
+
+
+class CountingSandbox(CommandSandbox):
+    """Sandbox that counts invocations so refusal can be proven by omission."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.calls = 0
+
+    def run(self, argv: Any, **kwargs: Any) -> Any:
+        self.calls += 1
+        return super().run(argv, **kwargs)
+
+
+def _events(brain: BrainCore, project_id: str) -> list[dict[str, Any]]:
+    return brain.store.audit_events(project_id)
+
+
+def _sequence(brain: BrainCore, project_id: str, event_type: str, task_id: str,
+              status: str | None = None) -> float:
+    for event in _events(brain, project_id):
+        if event["event_type"] != event_type:
+            continue
+        payload = json.loads(event["payload_json"])
+        if payload.get("task_id") != task_id:
+            continue
+        if status is not None and payload.get("status") != status:
+            continue
+        return float(event["sequence"])
+    return float("inf")
+
+
+def _completed_ids(brain: BrainCore, project_id: str) -> list[str]:
+    ids: list[str] = []
+    for event in _events(brain, project_id):
+        if event["event_type"] != "task_finished":
+            continue
+        payload = json.loads(event["payload_json"])
+        if payload.get("status") == "completed":
+            ids.append(payload["task_id"])
+    return ids
+
+
+def _common_checks(brain: BrainCore, result: ScenarioResult, project_id: str) -> None:
+    result.add(f"{project_id}:audit_chain_valid", brain.store.verify_audit_chain())
+    tasks = brain.store.list_tasks(project_id)
+    completed = [task for task in tasks if task["status"] == "completed"]
+    result.add(f"{project_id}:completed_tasks_have_results",
+               all(task.get("result") for task in completed), len(completed))
+    result.add(f"{project_id}:completed_tasks_have_evidence",
+               all((task.get("result") or {}).get("evidence") for task in completed))
+    ids = _completed_ids(brain, project_id)
+    result.add(f"{project_id}:no_duplicate_completions",
+               len(ids) == len(set(ids)), ids)
+
+
+def scenario_greenfield(tmp: Path) -> ScenarioResult:
+    """Offline goal → deterministic plan → dependency-ordered execution."""
+    result = ScenarioResult("greenfield")
+    brain = _brain(tmp / "greenfield.db", parallel=2)
+    submission = brain.submit_goal("alpha", "Подготовить план", use_model=False)
+    run = brain.run("alpha")
+    tasks = brain.store.list_tasks("alpha")
+    first, second = submission["task_ids"]
+
+    result.facts.update({"tasks": [task["task_id"] for task in tasks],
+                         "completed": run["completed"],
+                         "stop_reason": run["stop_reason"]})
+    result.add("plan_has_two_dependent_tasks",
+               len(submission["task_ids"]) == 2
+               and tasks[1]["depends_on"] == [first])
+    result.add("both_tasks_completed", run["completed"] == 2, run)
+    result.add("no_provider_configured", brain.router.health_snapshot() == {})
+    result.add("dependency_completed_before_dependent_started",
+               _sequence(brain, "alpha", "task_finished", first, "completed")
+               < _sequence(brain, "alpha", "task_leased", second))
+    result.add("evidence_kinds_recorded",
+               [item["kind"] for task in tasks
+                for item in (task.get("result") or {}).get("evidence", [])]
+               == ["store_snapshot", "store_snapshot"])
+    result.add("artifacts_written_to_memory",
+               brain.memory.stats("alpha")["memory"] >= 2,
+               brain.memory.stats("alpha"))
+    _common_checks(brain, result, "alpha")
+    return result
+
+
+def scenario_diamond_parallel(tmp: Path) -> ScenarioResult:
+    """Diamond dependency graph a → (b, c) → d plus one independent task."""
+    result = ScenarioResult("diamond_parallel")
+    log = ExecutionLog()
+    transport = BarrierProvider(parties=2)
+    providers = (_provider("sim"),)
+    router = ModelRouter(providers, transport=transport)
+    brain = BrainCore(config=_config(tmp / "diamond.db", parallel=3,
+                                     providers=providers),
+                      router=router, registry=_model_registry(router, log))
+    plan = Plan(goal="Релиз", summary="Ромб", source="sim", tasks=(
+        PlannedTask("a", "status_report", "Собрать факты"),
+        PlannedTask("b", "coding", "Реализовать ветку b", depends_on=("a",)),
+        PlannedTask("c", "research", "Исследовать ветку c", depends_on=("a",)),
+        PlannedTask("d", "summarization", "Свести результат", depends_on=("b", "c")),
+        PlannedTask("e", "status_report", "Отчёт по проекту"),
+    ))
+    brain.submit_goal("alpha", "Релиз", plan=plan)
+    run = brain.run("alpha", max_parallel=3)
+    tasks = {task["task_id"]: task for task in brain.store.list_tasks("alpha")}
+
+    result.facts.update({"completed": run["completed"],
+                         "statuses": {key: value["status"]
+                                      for key, value in tasks.items()},
+                         "spans": {key: [round(span[0], 4), round(span[1], 4)]
+                                   for key, span in log.spans.items()}})
+    result.add("all_five_tasks_completed", run["completed"] == 5, run)
+    result.add("every_model_task_ran_once", set(log.spans) == {"b", "c", "d"},
+               sorted(log.spans))
+    result.add("deterministic_task_ran_without_provider", "e" not in log.spans)
+    result.add("both_branches_were_in_flight", transport.released
+               and not transport.broken,
+               {"released": transport.released, "broken": transport.broken,
+                "calls": transport.calls})
+    result.add("children_start_after_parent_finished",
+               _sequence(brain, "alpha", "task_finished", "a", "completed")
+               < _sequence(brain, "alpha", "task_leased", "b")
+               and _sequence(brain, "alpha", "task_finished", "a", "completed")
+               < _sequence(brain, "alpha", "task_leased", "c"))
+    result.add("join_waits_for_both_branches",
+               max(_sequence(brain, "alpha", "task_finished", "b"),
+                   _sequence(brain, "alpha", "task_finished", "c"))
+               < _sequence(brain, "alpha", "task_leased", "d"))
+    result.add("branches_ran_concurrently", log.overlap("b", "c"))
+    result.add("independent_task_completed", tasks["e"]["status"] == "completed")
+    _common_checks(brain, result, "alpha")
+    return result
+
+
+def scenario_provider_outage(tmp: Path) -> ScenarioResult:
+    """Outage → bounded retries → blocked → operator requeue → success."""
+    result = ScenarioResult("provider_outage")
+    transport = ScriptedProvider(fail_first=10_000)
+    brain = _brain(tmp / "outage.db", transport=transport, attempts=1)
+    brain.submit_goal("alpha", "Цель", plan=Plan(
+        goal="Цель", summary="Одна задача", source="sim",
+        tasks=(PlannedTask("t1", "analysis", "Анализ данных"),)))
+
+    first = brain.run("alpha")
+    task = brain.store.get_task("alpha", "t1")
+    result.facts["outage"] = {"stop_reason": first["stop_reason"],
+                              "status": task["status"],
+                              "error": (task["error"] or "")[:160],
+                              "provider_calls": transport.calls}
+    result.add("blocked_after_retries", task["status"] == "blocked", task["status"])
+    result.add("error_names_the_provider", "sim" in (task["error"] or ""),
+               task["error"])
+    result.add("no_result_stored", task["result"] is None)
+
+    transport.heal()
+    requeued = brain.store.requeue_blocked("alpha", actor="sim-operator")
+    second = brain.run("alpha")
+    task = brain.store.get_task("alpha", "t1")
+    result.facts["recovery"] = {"requeued": requeued["requeued"],
+                                "completed": second["completed"],
+                                "attempts": task["attempts"]}
+    result.add("requeue_returned_the_task", requeued["requeued"] == ["t1"])
+    result.add("completed_after_recovery",
+               task["status"] == "completed" and second["completed"] == 1)
+    result.add("single_completion", _completed_ids(brain, "alpha") == ["t1"])
+    _common_checks(brain, result, "alpha")
+    return result
+
+
+def scenario_approval_gate(tmp: Path) -> ScenarioResult:
+    """Command tasks wait for approval; denial runs nothing; approval runs once."""
+    result = ScenarioResult("approval_gate")
+    sandbox = CountingSandbox(tmp / "approval.db.sandbox",
+                              allowlist=("python", "python3"), timeout_sec=10.0)
+    registry = AgentRegistry()
+    registry.register(StatusReportAgent())
+    registry.register(CommandAgent(sandbox))
+    brain = _brain(tmp / "approval.db", registry=registry)
+    plan = Plan(goal="Проверка", summary="Команда", source="sim", tasks=(
+        PlannedTask("t1", "command", "Проверить окружение",
+                    payload={"argv": ["python", "-c", "print('sim-ok')"]},
+                    approval_action="run_command"),))
+
+    submission = brain.submit_goal("alpha", "Проверка", plan=plan)
+    blocked = brain.run("alpha")
+    result.facts["before_approval"] = {"stop_reason": blocked["stop_reason"],
+                                       "awaiting": blocked["awaiting_approval"],
+                                       "sandbox_calls": sandbox.calls}
+    result.add("run_stops_for_approval",
+               blocked["stop_reason"] == "awaiting_approval"
+               and blocked["awaiting_approval"] == ["t1"])
+    result.add("nothing_executed_before_approval", sandbox.calls == 0)
+
+    denied = brain.approve("alpha", submission["approval_ids"][0], False,
+                           "sim-operator", "не разрешено")
+    after_denial = brain.run("alpha")
+    task = brain.store.get_task("alpha", "t1")
+    result.facts["after_denial"] = {"approval": denied["status"],
+                                    "task": task["status"],
+                                    "sandbox_calls": sandbox.calls,
+                                    "stop_reason": after_denial["stop_reason"]}
+    result.add("denied_task_did_not_run",
+               sandbox.calls == 0 and task["result"] is None)
+    result.add("denied_task_is_terminal",
+               task["status"] in {"blocked", "failed", "cancelled"}, task["status"])
+
+    second = brain.submit_goal("alpha", "Проверка", plan=Plan(
+        goal="Проверка", summary="Команда", source="sim", tasks=(
+            PlannedTask("t2", "command", "Проверить окружение",
+                        payload={"argv": ["python", "-c", "print('sim-ok')"]},
+                        approval_action="run_command"),)))
+    brain.approve("alpha", second["approval_ids"][0], True, "sim-operator", "ок")
+    run = brain.run("alpha")
+    task = brain.store.get_task("alpha", "t2")
+    result.facts["after_approval"] = {"stop_reason": run["stop_reason"],
+                                      "sandbox_calls": sandbox.calls,
+                                      "task": task["status"]}
+    result.add("approved_task_executed_once",
+               sandbox.calls == 1 and task["status"] == "completed")
+    result.add("sandbox_evidence_recorded",
+               (task["result"] or {}).get("evidence", [{}])[0].get("kind")
+               == "sandbox_command")
+    result.add("command_output_captured",
+               "sim-ok" in (task["result"] or {}).get("output", ""))
+    result.add("approval_cannot_be_reused",
+               brain.store.get_approval("alpha", second["approval_ids"][0])["status"]
+               == "consumed")
+    _common_checks(brain, result, "alpha")
+    return result
+
+
+def _age_lease(brain: BrainCore, task_id: str) -> None:
+    """Simulated clock jump: the worker holding the lease never comes back."""
+    with brain.store._tx() as db:
+        db.execute("UPDATE brain_task_leases SET expires_at=? WHERE task_id=?",
+                   (time.time() - 1.0, task_id))
+
+
+def scenario_crash_recovery(tmp: Path) -> ScenarioResult:
+    """A worker dies mid-task: the lease expires and the task is retried once."""
+    result = ScenarioResult("crash_recovery")
+    brain = _brain(tmp / "crash.db", attempts=3)
+    submission = brain.submit_goal("alpha", "Подготовить план", use_model=False)
+    first, second = submission["task_ids"]
+
+    claimed = brain.store.claim_task("alpha", first, "sim-worker", lease_seconds=30)
+    result.facts["claimed"] = {"task": claimed["task_id"],
+                               "fencing_token": claimed["fencing_token"],
+                               "attempts": claimed["attempts"]}
+    _age_lease(brain, first)
+
+    run = brain.run("alpha")
+    task = brain.store.get_task("alpha", first)
+    result.facts["recovered"] = {"requeued": run["recovered"]["requeued"],
+                                 "completed": run["completed"],
+                                 "attempts": task["attempts"],
+                                 "stop_reason": run["stop_reason"]}
+    result.add("expired_lease_was_requeued", first in run["recovered"]["requeued"])
+    result.add("project_finished_after_crash", run["completed"] == 2, run)
+    result.add("retry_was_counted", task["attempts"] == 2, task["attempts"])
+    result.add("no_duplicate_completion",
+               _completed_ids(brain, "alpha").count(first) == 1)
+    result.add("dependent_ran_after_recovery",
+               brain.store.get_task("alpha", second)["status"] == "completed")
+    stale = None
+    try:
+        brain.store.finish_task("alpha", first, "sim-worker",
+                                claimed["fencing_token"], "completed",
+                                result={"output": "stale worker write",
+                                        "evidence": [{"kind": "stale"}]})
+    except Exception as exc:  # the dead worker must not be able to write
+        stale = type(exc).__name__
+    result.add("crashed_worker_cannot_write", stale is not None, stale)
+    _common_checks(brain, result, "alpha")
+    return result
+
+
+def scenario_multi_project(tmp: Path) -> ScenarioResult:
+    """Two projects share one Brain but never share tasks, memory or spend."""
+    result = ScenarioResult("multi_project")
+    brain = _brain(tmp / "multi.db", parallel=2)
+    brain.ensure_project("alpha", "Alpha")
+    brain.ensure_project("beta", "Beta")
+    brain.add_requirement("alpha", "Требование Alpha")
+    brain.add_constraint("beta", "Ограничение Beta")
+    brain.memory.remember("alpha-secret-note", kind="note", project_id="alpha")
+    brain.memory.remember("beta-note", kind="note", project_id="beta")
+    brain.submit_goal("alpha", "Подготовить план Alpha", use_model=False)
+    brain.submit_goal("beta", "Подготовить план Beta", use_model=False)
+
+    report = BrainRuntime(brain, interval_sec=0).run_once(["alpha", "beta"])
+    alpha_ids = [task["task_id"] for task in brain.store.list_tasks("alpha")]
+    beta_ids = [task["task_id"] for task in brain.store.list_tasks("beta")]
+    beta_spec = brain.project_spec("beta")
+
+    result.facts.update({"alpha_tasks": alpha_ids, "beta_tasks": beta_ids,
+                         "beta_spec": [item["title"] for item in beta_spec]})
+    result.add("both_projects_completed",
+               all(entry["run"]["completed"] == 2 for entry in report.projects),
+               [entry["run"]["completed"] for entry in report.projects])
+    result.add("task_ids_are_disjoint", not set(alpha_ids) & set(beta_ids))
+    result.add("specs_do_not_leak",
+               [item["title"] for item in beta_spec] == ["Ограничение Beta"])
+    recalled = brain.memory.recall_relevant("beta", "alpha-secret-note")
+    result.add("memory_does_not_leak",
+               all("alpha-secret-note" not in json.dumps(item) for item in recalled),
+               len(recalled))
+    result.add("usage_is_per_project",
+               brain.store.usage_summary("alpha")["requests"] == 0
+               and brain.store.usage_summary("beta")["requests"] == 0)
+    cross = None
+    try:
+        brain.store.get_task("beta", alpha_ids[0])
+    except Exception as exc:  # cross-project reads must fail closed
+        cross = type(exc).__name__
+    result.add("cross_project_task_read_fails", cross is not None, cross)
+    _common_checks(brain, result, "alpha")
+    _common_checks(brain, result, "beta")
+    return result
+
+
+def scenario_quota(tmp: Path) -> ScenarioResult:
+    """A hard spend cap stops the run; raising it lets the work resume."""
+    result = ScenarioResult("quota")
+    transport = ScriptedProvider()
+    db = tmp / "quota.db"
+    brain = _brain(db, transport=transport, cost=5.0, quota=0.000001, parallel=1)
+    brain.submit_goal("alpha", "Цель", plan=Plan(
+        goal="Цель", summary="Цепочка", source="sim", tasks=(
+            PlannedTask("t1", "analysis", "Первый анализ"),
+            PlannedTask("t2", "analysis", "Второй анализ", depends_on=("t1",)),
+        )))
+    first = brain.run("alpha")
+    usage = brain.store.usage_summary("alpha")
+    counts = brain.store.task_counts("alpha")
+    result.facts["first_run"] = {"stop_reason": first["stop_reason"],
+                                 "completed": first["completed"],
+                                 "cost": usage["cost"], "counts": counts}
+    result.add("stops_with_quota_exceeded", first["stop_reason"] == "quota_exceeded")
+    result.add("work_is_parked_not_lost",
+               first["completed"] == 1 and counts["queued"] == 1)
+    result.add("spend_recorded_per_provider",
+               usage["cost"] > 0 and usage["by_provider"][0]["provider"] == "paid")
+
+    resumed = _brain(db, transport=transport, cost=5.0, quota=0.0, parallel=1)
+    second = resumed.run("alpha")
+    result.facts["resumed_run"] = {"stop_reason": second["stop_reason"],
+                                   "completed": second["completed"],
+                                   "cost": resumed.store.usage_summary("alpha")["cost"]}
+    result.add("resumes_when_cap_is_raised", second["completed"] == 1, second)
+    result.add("two_completions_total",
+               _completed_ids(resumed, "alpha") == ["t1", "t2"])
+    _common_checks(resumed, result, "alpha")
+    return result
+
+
+def scenario_verification_rejects(tmp: Path) -> ScenarioResult:
+    """A stub answer must never be stored as a completed result."""
+    result = ScenarioResult("verification_rejects")
+    transport = ScriptedProvider(text="TODO: implement")
+    brain = _brain(tmp / "verify.db", transport=transport, attempts=1)
+    brain.submit_goal("alpha", "Цель", plan=Plan(
+        goal="Цель", summary="Одна задача", source="sim",
+        tasks=(PlannedTask("t1", "analysis", "Анализ"),)))
+    run = brain.run("alpha")
+    task = brain.store.get_task("alpha", "t1")
+    remembered = [item for item in brain.memory.recall_relevant("alpha", "TODO")
+                  if "TODO" in json.dumps(item)]
+    result.facts["run"] = {"stop_reason": run["stop_reason"],
+                           "status": task["status"],
+                           "error": (task["error"] or "")[:160]}
+    result.add("task_not_completed", task["status"] != "completed", task["status"])
+    result.add("verification_error_reported",
+               "verification failed" in (task["error"] or ""), task["error"])
+    result.add("no_result_stored", task["result"] is None)
+    result.add("nothing_written_to_memory", not remembered, len(remembered))
+    _common_checks(brain, result, "alpha")
+    return result
+
+
+def scenario_restart_continuity(tmp: Path) -> ScenarioResult:
+    """A fresh process on the same database keeps memory, spec and audit intact."""
+    result = ScenarioResult("restart_continuity")
+    db = tmp / "restart.db"
+    first = _brain(db)
+    first.ensure_project("alpha", "Alpha")
+    first.add_requirement("alpha", "Работать офлайн")
+    first.reject_option("alpha", "Зависеть от облака", "нет сети")
+    first.submit_goal("alpha", "Подготовить план", use_model=False)
+    first.run("alpha")
+    before = first.export_project("alpha")
+
+    second = _brain(db)
+    status = second.project_status("alpha")
+    result.facts["before"] = {"memory": len(before.get("memory", [])),
+                              "tasks": len(before.get("tasks", []))}
+    result.add("memory_survives_restart", status["memory"]["memory"] > 0)
+    result.add("spec_survives_restart",
+               [item["title"] for item in status["spec"]["requirements"]]
+               == ["Работать офлайн"]
+               and [item["title"] for item in status["spec"]["rejected_options"]]
+               == ["Зависеть от облака"])
+    result.add("tasks_survive_restart", status["tasks"]["completed"] == 2)
+    result.add("audit_chain_survives_restart", status["audit_chain_valid"])
+    result.add("second_run_is_a_noop", second.run("alpha")["completed"] == 0)
+    result.add("snapshot_is_stable",
+               second.export_project("alpha")["tasks"] == before["tasks"])
+    return result
+
+
+MIXED_KINDS = ("analysis", "research", "coding", "summarization", "status_report")
+
+
+def scenario_stress_mixed(tmp: Path) -> ScenarioResult:
+    """Seeded heterogeneous load: many tasks, DAG edges, flaky provider."""
+    import random
+
+    result = ScenarioResult("stress_mixed")
+    rng = random.Random(2026)
+    projects = ("alpha", "beta", "gamma")
+    per_project = 25
+    transport = ScriptedProvider()
+    failures_left = {"count": 0}
+
+    def flaky(url: str, payload: dict[str, Any], headers: dict[str, str],
+              timeout: float, max_bytes: int) -> dict[str, Any]:
+        if failures_left["count"] > 0:
+            failures_left["count"] -= 1
+            raise OSError("simulated flaky provider")
+        return transport(url, payload, headers, timeout, max_bytes)
+
+    brain = _brain(tmp / "stress.db", transport=flaky, parallel=4, attempts=2)
+    for project in projects:
+        tasks: list[Any] = []
+        ids: list[str] = []
+        for index in range(per_project):
+            task_id = f"{project}-{index:02d}"
+            kind = MIXED_KINDS[rng.randrange(len(MIXED_KINDS))]
+            dependencies: tuple[str, ...] = ()
+            if ids and rng.random() < 0.45:
+                depth = min(len(ids), 3)
+                dependencies = tuple(sorted(rng.sample(ids, rng.randint(1, depth))))
+            title = f"{kind} задача {index} проекта {project}"
+            tasks.append(PlannedTask(task_id, kind, title, depends_on=dependencies))
+            ids.append(task_id)
+        plan = Plan(goal=f"Цель {project}", summary="Нагрузка", source="sim",
+                    tasks=tuple(tasks))
+        brain.submit_goal(project, f"Цель {project}", plan=plan)
+
+    failures_left["count"] = 9
+    runs = 0
+    recoveries = 0
+    stop_reasons: list[str] = []
+    while runs < 10:
+        run = brain.run("alpha", max_parallel=4)
+        runs += 1
+        stop_reasons.append(run["stop_reason"])
+        if not brain.store.ready_tasks("alpha"):
+            blocked = brain.store.task_counts("alpha")["blocked"]
+            if blocked == 0 or recoveries >= 5:
+                break
+            # An operator fixes the cause, clears the cool-down and retries.
+            brain.reset_providers()
+            brain.store.requeue_blocked("alpha", actor="sim-operator",
+                                        note="provider recovered")
+            recoveries += 1
+
+    tasks = {task["task_id"]: task for task in brain.store.list_tasks("alpha")}
+    counts = brain.store.task_counts("alpha")
+    order_violations = [
+        (task_id, dep) for task_id, task in tasks.items()
+        for dep in task["depends_on"]
+        if tasks[dep]["status"] == "completed"
+        and task["status"] == "completed"
+        and _sequence(brain, "alpha", "task_finished", dep, "completed")
+        > _sequence(brain, "alpha", "task_finished", task_id, "completed")
+    ]
+    result.facts.update({"runs": runs, "recoveries": recoveries,
+                         "stop_reasons": stop_reasons, "counts": counts,
+                         "total": len(tasks),
+                         "order_violations": order_violations[:5]})
+    result.add("every_task_reached_a_terminal_state",
+               counts["queued"] == 0 and counts["in_progress"] == 0,
+               counts)
+    result.add("no_task_was_lost",
+               sum(counts[key] for key in
+                   ("completed", "blocked", "failed", "cancelled")) == per_project,
+               counts)
+    result.add("all_work_completed_after_recovery",
+               counts["completed"] == per_project and counts["blocked"] == 0, counts)
+    result.add("dependency_order_preserved", not order_violations,
+               order_violations[:3])
+    result.add("failures_were_retried_not_duplicated",
+               len(_completed_ids(brain, "alpha")) == counts["completed"])
+    others = {project: brain.store.task_counts(project)["queued"]
+              for project in projects[1:]}
+    result.facts["other_projects"] = others
+    result.add("other_projects_untouched",
+               all(value == per_project for value in others.values()), others)
+    _common_checks(brain, result, "alpha")
+    return result
+
+
+SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
+    "greenfield": scenario_greenfield,
+    "diamond_parallel": scenario_diamond_parallel,
+    "provider_outage": scenario_provider_outage,
+    "approval_gate": scenario_approval_gate,
+    "crash_recovery": scenario_crash_recovery,
+    "multi_project": scenario_multi_project,
+    "quota": scenario_quota,
+    "verification_rejects": scenario_verification_rejects,
+    "restart_continuity": scenario_restart_continuity,
+    "stress_mixed": scenario_stress_mixed,
+}
+
+
+def run_scenario(name: str, root: Path | None = None) -> ScenarioResult:
+    if name not in SCENARIOS:
+        raise ValueError(f"unknown scenario {name!r}; available: "
+                         + ", ".join(sorted(SCENARIOS)))
+    if root is None:
+        with tempfile.TemporaryDirectory() as tmp:
+            return SCENARIOS[name](Path(tmp))
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    return SCENARIOS[name](root)
+
+
+def run_all(root: Path | None = None) -> dict[str, Any]:
+    results = [run_scenario(name, root) for name in SCENARIOS]
+    return {
+        "ok": all(result.ok for result in results),
+        "scenarios": [result.to_dict() for result in results],
+        "checks_passed": sum(1 for result in results for check in result.checks
+                             if check.ok),
+        "checks_failed": [{"scenario": result.name, "check": check.name,
+                           "detail": check.detail}
+                          for result in results for check in result.checks
+                          if not check.ok],
+    }

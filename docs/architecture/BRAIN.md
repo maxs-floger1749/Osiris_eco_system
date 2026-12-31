@@ -40,7 +40,8 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `orchestrator.BrainCore` | Single entry point: projects, goals, runs, approvals, status, export/delete | Bypass the approval gate |
 | `sandbox.CommandSandbox` | Bounded command execution: allowlist, no shell, fresh run directory, scrubbed environment, timeout with process-group kill, output cap | Guarantee OS-level isolation or run non-allowlisted binaries |
 | `runtime.BrainRuntime` | Bounded cycles over several projects, pause handling, idle skip, failure isolation, cooperative stop | Retry by itself or bypass the dispatcher |
-| `cli` (`python -m implementations.brain`) | Operator surface: init, goal, run, work, status, metrics, tasks, approvals, approve, spec, export, pause, `--offline` | Talk to the network directly |
+| `cli` (`python -m implementations.brain`) | Operator surface: init, goal, run, work, status, metrics, tasks, approvals, approve, spec, export, pause, simulate, `--offline` | Talk to the network directly |
+| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, router, sandbox, verification and approvals on temporary databases, and assert 101 invariants | Reach the network or touch a real project database |
 | `server` (FastAPI) | Token-authenticated HTTP boundary with project scoping | Serve without a configured token |
 
 ## 3. Task lifecycle
@@ -131,6 +132,57 @@ python -m implementations.brain --db /tmp/brain.db metrics demo
 
 export OSIRIS_BRAIN_TOKEN=change-me
 python -m uvicorn implementations.brain.server:app --host 127.0.0.1 --port 8090
+```
+
+### 8.1 Simulations
+
+`simulation.py` is the executable end-to-end contract of the Brain. It runs the
+real components on throwaway SQLite databases with injected model transports, so
+it never needs a provider, a token, or a network.
+
+```bash
+python -m implementations.brain --offline simulate              # JSON report, exit 1 on failure
+python -m implementations.brain --offline simulate --scenario approval_gate
+python -m implementations.brain --offline simulate --report-dir /tmp/sim
+```
+
+| Scenario | What it proves |
+|---|---|
+| `greenfield` | Offline goal → deterministic plan → dependency-ordered completion, evidence and memory artifacts |
+| `diamond_parallel` | `a → (b, c) → d` order plus a barrier provider that only releases when both branches are genuinely in flight |
+| `provider_outage` | Bounded retries → `blocked` → operator requeue → completion, with a single completion event |
+| `approval_gate` | Nothing executes before approval, denial executes nothing, an approved command runs once inside the sandbox and its approval is consumed |
+| `crash_recovery` | An expired lease is requeued, the task retries once, dependents still complete, and the dead worker cannot write |
+| `multi_project` | Shared Brain, disjoint task ids, no spec/memory/task leakage, per-project spend |
+| `quota` | `stop_reason: quota_exceeded` parks the remaining task, and raising the cap resumes it |
+| `verification_rejects` | A stub model answer is blocked by the verifier and never reaches memory |
+| `restart_continuity` | A new process keeps spec, memory, tasks and the audit chain, and a re-run is a no-op |
+| `stress_mixed` | Seed 2026: 25 heterogeneous tasks with random DAG edges under a flaky provider — every task reaches a terminal state, dependency order holds, and a single operator recovery round clears the parked work |
+
+`tests/test_simulation.py` runs them all and adds a negative control: forcing the
+dispatcher to run serially must make the parallel check fail.
+
+### 8.2 Recovering parked work
+
+Blocked tasks stay parked until an operator releases them, which keeps
+fail-closed behaviour explicit:
+
+```bash
+python -m implementations.brain --offline tasks demo --status blocked
+# store.requeue_task(project, task_id, actor)      → single task
+# store.requeue_blocked(project, actor)            → every blocked task in a project
+```
+
+Both operations are audited (`task_requeued`, `tasks_requeued`) and reset the
+attempt counter so the task can be retried after the cause is fixed.
+
+A provider that failed repeatedly stays in cool-down, so a retry inside that
+window is rejected immediately. After the cause is fixed, clear it explicitly:
+
+```bash
+python -m implementations.brain providers                   # health snapshot
+python -m implementations.brain providers --reset           # all providers
+python -m implementations.brain providers --reset --name gemini
 ```
 
 Command tasks (`kind: "command"`) always carry `approval_action: "run_command"`

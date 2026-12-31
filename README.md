@@ -19,7 +19,7 @@
 
 ```bash
 pip install -r implementations/brain/requirements.txt
-python -m pytest implementations/brain/tests -q          # 114 тестов
+python -m pytest implementations/brain/tests -q          # 135 тестов
 export OSIRIS_BRAIN_TOKEN=change-me           # без токена изменяющие запросы закрыты
 python -m uvicorn implementations.brain.server:app --host 127.0.0.1 --port 8090
 
@@ -28,6 +28,9 @@ python -m implementations.brain --db /tmp/brain.db --offline init demo
 python -m implementations.brain --db /tmp/brain.db --offline goal demo "Подготовить план"
 python -m implementations.brain --db /tmp/brain.db --offline run demo
 python -m implementations.brain --db /tmp/brain.db metrics demo
+
+# сквозная симуляция ядра: 10 сценариев, 101 инвариант, без сети
+python -m implementations.brain --offline simulate
 ```
 
 Полный набор переменных окружения и ограничения текущей реализации — в [docs/architecture/BRAIN.md](docs/architecture/BRAIN.md).
