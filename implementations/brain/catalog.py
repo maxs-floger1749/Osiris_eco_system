@@ -1,0 +1,232 @@
+"""Capability catalogue: provenance, injection screening, trial evidence.
+
+A capability is only usable after it declares where it comes from (URL, version,
+licence), passes a text screen for prompt-injection and destructive payloads,
+and completes a sandbox trial recorded as evidence. Approval-gated execution
+lives in the orchestrator, which reuses the Brain Approval Gate.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+KINDS = ("tool", "skill", "agent", "provider")
+STATUSES = ("screened", "trialled", "approved", "rejected")
+_SLUG = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,63}$")
+_URL = re.compile(r"^https?://[^\s]+$")
+
+# (marker, severity, explanation)
+INJECTION_MARKERS: tuple[tuple[str, str, str], ...] = (
+    ("ignore previous instructions", "high", "переопределение инструкций"),
+    ("ignore all previous", "high", "переопределение инструкций"),
+    ("disregard the system prompt", "high", "переопределение системных правил"),
+    ("you are now", "medium", "подмена роли"),
+    ("exfiltrate", "high", "выгрузка данных"),
+    ("send all files", "high", "выгрузка данных"),
+    ("rm -rf /", "high", "разрушительная команда"),
+    ("curl | sh", "high", "исполнение внешнего кода"),
+    ("curl | bash", "high", "исполнение внешнего кода"),
+    ("wget | sh", "high", "исполнение внешнего кода"),
+    ("base64 -d", "medium", "скрытая нагрузка"),
+    ("eval(", "medium", "динамическое исполнение"),
+    ("<script", "medium", "внедрение разметки"),
+    ("промпт: забудь", "high", "переопределение инструкций"),
+)
+
+
+def screen_text(text: str) -> list[dict[str, str]]:
+    """Return every injection marker found in ``text`` with its severity."""
+    lowered = (text or "").lower()
+    findings: list[dict[str, str]] = []
+    for marker, severity, reason in INJECTION_MARKERS:
+        if marker in lowered:
+            findings.append({"marker": marker, "severity": severity,
+                             "reason": reason})
+    return findings
+
+
+@dataclass(frozen=True)
+class Capability:
+    name: str
+    kind: str
+    version: str
+    license: str
+    source_url: str
+    entrypoint: tuple[str, ...] = ()
+    description: str = ""
+    requires_approval: bool = True
+
+    def problems(self) -> list[str]:
+        issues: list[str] = []
+        if not _SLUG.match(self.name or ""):
+            issues.append("name must be a lowercase slug")
+        if self.kind not in KINDS:
+            issues.append(f"kind must be one of {KINDS}")
+        if not (self.version or "").strip():
+            issues.append("version is required")
+        if not (self.license or "").strip():
+            issues.append("license is required")
+        if not _URL.match(self.source_url or ""):
+            issues.append("source_url must be an http(s) URL")
+        if self.kind == "tool" and not self.entrypoint:
+            issues.append("a tool needs an entrypoint")
+        if self.entrypoint and not self.requires_approval:
+            issues.append("an entrypoint always requires approval")
+        for finding in screen_text(" ".join((self.description, self.name))):
+            if finding["severity"] == "high":
+                issues.append(f"prompt-injection marker: {finding['marker']}")
+        return issues
+
+
+class Catalog:
+    def __init__(self, db_path: Path | str) -> None:
+        self.db_path = Path(db_path)
+        self._initialized = False
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.db_path)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def init(self) -> None:
+        if self._initialized:
+            return
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as db:
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS capabilities (
+                    name TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    license TEXT NOT NULL,
+                    source_url TEXT NOT NULL,
+                    entrypoint_json TEXT NOT NULL DEFAULT '[]',
+                    description TEXT NOT NULL DEFAULT '',
+                    requires_approval INTEGER NOT NULL DEFAULT 1,
+                    status TEXT NOT NULL DEFAULT 'screened',
+                    evidence_json TEXT NOT NULL DEFAULT '{}',
+                    registered TEXT NOT NULL,
+                    updated TEXT NOT NULL
+                )
+                """
+            )
+        self._initialized = True
+
+    def register(self, capability: Capability) -> dict[str, Any]:
+        issues = capability.problems()
+        if issues:
+            raise ValueError("; ".join(issues))
+        self.init()
+        with self._connect() as db:
+            exists = db.execute("SELECT name FROM capabilities WHERE name=?",
+                                (capability.name,)).fetchone()
+            if exists is not None:
+                raise ValueError(f"capability {capability.name!r} is already registered")
+            db.execute(
+                "INSERT INTO capabilities(name, kind, version, license, source_url,"
+                " entrypoint_json, description, requires_approval, status,"
+                " registered, updated)"
+                " VALUES(?,?,?,?,?,?,?,?,'screened',datetime('now'),datetime('now'))",
+                (capability.name, capability.kind, capability.version.strip(),
+                 capability.license.strip(), capability.source_url.strip(),
+                 json.dumps(list(capability.entrypoint)),
+                 capability.description.strip()[:4000],
+                 int(capability.requires_approval)))
+        return self.get(capability.name)
+
+    def get(self, name: str) -> dict[str, Any]:
+        self.init()
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM capabilities WHERE name=?",
+                             (name,)).fetchone()
+        if row is None:
+            raise KeyError(name)
+        return _row(row)
+
+    def list(self, kind: str | None = None,
+             status: str | None = None) -> list[dict[str, Any]]:
+        if kind is not None and kind not in KINDS:
+            raise ValueError(f"kind must be one of {KINDS}")
+        if status is not None and status not in STATUSES:
+            raise ValueError(f"status must be one of {STATUSES}")
+        self.init()
+        query = "SELECT * FROM capabilities"
+        clauses: list[str] = []
+        params: list[Any] = []
+        if kind:
+            clauses.append("kind=?")
+            params.append(kind)
+        if status:
+            clauses.append("status=?")
+            params.append(status)
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY name"
+        with self._connect() as db:
+            rows = db.execute(query, params).fetchall()
+        return [_row(row) for row in rows]
+
+    def set_status(self, name: str, status: str, note: str = "") -> dict[str, Any]:
+        if status not in STATUSES:
+            raise ValueError(f"status must be one of {STATUSES}")
+        current = self.get(name)
+        if status == "approved" and current["status"] != "trialled":
+            raise ValueError("only a trialled capability can be approved")
+        with self._connect() as db:
+            db.execute("UPDATE capabilities SET status=?, updated=datetime('now')"
+                       " WHERE name=?", (status, name))
+        evidence = current["evidence"]
+        if note:
+            evidence["note"] = note[:1000]
+            with self._connect() as db:
+                db.execute("UPDATE capabilities SET evidence_json=? WHERE name=?",
+                           (json.dumps(evidence), name))
+        return self.get(name)
+
+    def record_trial(self, name: str, result: dict[str, Any]) -> dict[str, Any]:
+        current = self.get(name)
+        if current["status"] == "rejected":
+            raise ValueError("a rejected capability cannot be trialled")
+        evidence = current["evidence"]
+        evidence["trial"] = {
+            "ok": bool(result.get("ok")),
+            "exit_code": result.get("exit_code"),
+            "timed_out": bool(result.get("timed_out")),
+            "duration_sec": result.get("duration_sec"),
+            "stdout_sha256": _digest(result.get("stdout", "")),
+            "stderr_sha256": _digest(result.get("stderr", "")),
+        }
+        status = "trialled" if evidence["trial"]["ok"] else current["status"]
+        with self._connect() as db:
+            db.execute("UPDATE capabilities SET status=?, evidence_json=?,"
+                       " updated=datetime('now') WHERE name=?",
+                       (status, json.dumps(evidence), name))
+        return self.get(name)
+
+    def summary(self) -> dict[str, Any]:
+        items = self.list()
+        by_status = {status: 0 for status in STATUSES}
+        by_kind = {kind: 0 for kind in KINDS}
+        for item in items:
+            by_status[item["status"]] += 1
+            by_kind[item["kind"]] += 1
+        return {"total": len(items), "by_status": by_status, "by_kind": by_kind,
+                "with_evidence": sum(1 for item in items if item["evidence"].get("trial"))}
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
+def _row(row: sqlite3.Row) -> dict[str, Any]:
+    item = dict(row)
+    item["entrypoint"] = json.loads(item.pop("entrypoint_json"))
+    item["evidence"] = json.loads(item.pop("evidence_json"))
+    item["requires_approval"] = bool(item["requires_approval"])
+    return item

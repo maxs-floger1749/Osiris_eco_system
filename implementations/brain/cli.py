@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import Any, Sequence
 
 from .config import BrainConfig
 from .benchmark import run_benchmark
+from .catalog import Capability
 from .economics import project_budget
 from .science import Quantity
 from .secrets import scan_paths
@@ -105,6 +107,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("project")
     p.add_argument("--markdown", action="store_true",
                    help="render the report as markdown instead of JSON")
+
+    p = sub.add_parser("catalog", help="capability catalogue and sandbox trials")
+    p.add_argument("--kind", default=None, choices=["tool", "skill", "agent",
+                                                    "provider"])
+    p.add_argument("--status", default=None,
+                   choices=["screened", "trialled", "approved", "rejected"])
+    p.add_argument("--register", default=None, metavar="NAME")
+    p.add_argument("--version", default="")
+    p.add_argument("--license", dest="license_name", default="")
+    p.add_argument("--source-url", default="")
+    p.add_argument("--entrypoint", default="")
+    p.add_argument("--description", default="")
+    p.add_argument("--project", default="")
+    p.add_argument("--request-trial", default=None, metavar="NAME")
+    p.add_argument("--run-trial", default=None, metavar="APPROVAL_ID")
+    p.add_argument("--approve", default=None, metavar="NAME")
+    p.add_argument("--note", default="")
 
     p = sub.add_parser("fitness", help="training journal")
     p.add_argument("--athlete", required=True)
@@ -275,6 +294,29 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(render_markdown(report), end="")
             else:
                 _emit(report)
+        elif args.command == "catalog":
+            if args.register:
+                entrypoint = tuple(shlex.split(args.entrypoint)) if args.entrypoint else ()
+                _emit(brain.register_capability(Capability(
+                    name=args.register, kind=args.kind or "tool",
+                    version=args.version, license=args.license_name,
+                    source_url=args.source_url, entrypoint=entrypoint,
+                    description=args.description)))
+            elif args.request_trial:
+                if not args.project:
+                    raise ValueError("--project is required to request a trial")
+                _emit(brain.request_capability_trial(args.project,
+                                                     args.request_trial))
+            elif args.run_trial:
+                if not args.project:
+                    raise ValueError("--project is required to run a trial")
+                _emit(brain.run_capability_trial(args.project, args.run_trial))
+            elif args.approve:
+                _emit(brain.approve_capability(args.approve, note=args.note))
+            else:
+                _emit({"capabilities": brain.capabilities(kind=args.kind,
+                                                          status=args.status),
+                       "summary": brain.catalog.summary()})
         elif args.command == "fitness":
             if args.date:
                 _emit({"session_id": brain.log_training(

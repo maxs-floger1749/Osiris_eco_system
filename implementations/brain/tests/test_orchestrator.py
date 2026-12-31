@@ -7,7 +7,62 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 import support  # noqa: E402
+from implementations.brain.catalog import Capability  # noqa: E402
 from implementations.brain.plan import Plan, PlannedTask  # noqa: E402
+from implementations.brain.store import ApprovalRequired  # noqa: E402
+
+
+class CapabilityTrialTestCase(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.brain = support.make_brain(Path(self.temp.name) / "brain.db")
+        self.brain.ensure_project("p1")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _register(self):
+        return self.brain.register_capability(Capability(
+            name="echo-tool", kind="tool", version="1.0", license="MIT",
+            source_url="https://example.org/repo",
+            entrypoint=("python3", "-c", "print(7)"),
+            description="Печатает число"))
+
+    def test_trial_requires_approval_then_records_evidence(self):
+        self._register()
+        approval = self.brain.request_capability_trial("p1", "echo-tool")
+        self.assertEqual(approval["status"], "pending")
+        with self.assertRaises(ApprovalRequired):
+            self.brain.run_capability_trial("p1", approval["approval_id"])
+        self.brain.store.decide_approval("p1", approval["approval_id"], True,
+                                         "operator", "ок")
+        result = self.brain.run_capability_trial("p1", approval["approval_id"])
+        self.assertEqual(result["sandbox"]["stdout"].strip(), "7")
+        self.assertEqual(result["catalog"]["status"], "trialled")
+        with self.assertRaises(ApprovalRequired):
+            self.brain.run_capability_trial("p1", approval["approval_id"])
+
+    def test_approval_is_project_scoped(self):
+        self._register()
+        self.brain.ensure_project("p2")
+        approval = self.brain.request_capability_trial("p1", "echo-tool")
+        self.brain.store.decide_approval("p1", approval["approval_id"], True,
+                                         "operator", "ок")
+        with self.assertRaises(PermissionError):
+            self.brain.run_capability_trial("p2", approval["approval_id"])
+
+    def test_capability_without_entrypoint_cannot_be_trialled(self):
+        self.brain.register_capability(Capability(
+            name="skill-x", kind="skill", version="0.1", license="MIT",
+            source_url="https://example.org/skill", requires_approval=False))
+        with self.assertRaises(ValueError):
+            self.brain.request_capability_trial("p1", "skill-x")
+
+    def test_catalog_summary_is_exposed(self):
+        self._register()
+        summary = self.brain.catalog.summary()
+        self.assertEqual(summary["by_kind"]["tool"], 1)
+        self.assertEqual(len(self.brain.capabilities(kind="tool")), 1)
 
 
 class BrainOrchestratorTestCase(unittest.TestCase):

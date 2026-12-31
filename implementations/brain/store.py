@@ -1175,6 +1175,17 @@ class BrainStore:
                 ).fetchall()
         return [dict(row) for row in rows]
 
+    def consume_approval(
+        self, project_id: str, approval_id: str, scope: dict[str, Any],
+    ) -> None:
+        """Consume an approved, in-scope approval for a non-task action."""
+        project_id = _require_id(project_id, "project_id")
+        approval_id = _require_id(approval_id, "approval_id")
+        if not isinstance(scope, dict):
+            raise ValueError("scope must be an object")
+        with self._tx() as db:
+            self._consume_approval_locked(db, project_id, approval_id, scope)
+
     def _consume_approval_locked(
         self, db: sqlite3.Connection, project_id: str, approval_id: str,
         scope: dict[str, Any],

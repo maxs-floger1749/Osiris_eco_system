@@ -10,24 +10,27 @@ until a human approval record exists.
 from __future__ import annotations
 
 import hashlib
+import json
 import time
-from datetime import datetime
+import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Sequence
 
 from .agents import AgentRegistry, default_registry
+from .catalog import Capability, Catalog
 from .config import BrainConfig
 from .dispatch import Dispatcher, RunReport
+from .fitness import Session as TrainingSession, TrainingJournal
 from .guard import build_system_prompt, redact_mapping, requires_approval
 from .memory import BrainMemory
 from .plan import Plan, Planner
 from .report import clarification_questions, progress_report
 from .router import ModelRouter
-from .science import Claim, ClaimLedger
-from .fitness import Session as TrainingSession, TrainingJournal
-from .sync import SyncStore
 from .sandbox import CommandSandbox
-from .store import BrainStore, approval_scope
+from .science import Claim, ClaimLedger
+from .store import ApprovalRequired, BrainStore, approval_scope
+from .sync import SyncStore
 from .verification import ResultVerifier
 
 
@@ -81,6 +84,8 @@ class BrainCore:
         self.sync.init()
         self.journal = TrainingJournal(self.config.sqlite_path)
         self.journal.init()
+        self.catalog = Catalog(self.config.sqlite_path)
+        self.catalog.init()
         self.router = router if router is not None else ModelRouter(self.config.providers)
         self.sandbox: CommandSandbox | None = None
         if self.config.sandbox_enabled:
@@ -446,6 +451,52 @@ class BrainCore:
             "load": self.journal.load_summary(athlete),
             "trend": self.journal.trend(athlete, "load", weeks=weeks),
         }
+
+    # ----------------------------------------------------------- capabilities
+    def register_capability(self, capability: Capability) -> dict[str, Any]:
+        return self.catalog.register(capability)
+
+    def capabilities(self, kind: str | None = None,
+                     status: str | None = None) -> list[dict[str, Any]]:
+        return self.catalog.list(kind=kind, status=status)
+
+    def request_capability_trial(self, project_id: str, name: str, *,
+                                 approval_id: str = "") -> dict[str, Any]:
+        """Ask the Approval Gate for permission to run a sandboxed trial."""
+        capability = self.catalog.get(name)
+        if not capability["entrypoint"]:
+            raise ValueError(f"capability {name!r} has no entrypoint to trial")
+        approval_id = approval_id or f"trial-{name}-{uuid.uuid4().hex[:8]}"
+        scope = approval_scope("capability_trial", capability["kind"],
+                               f"trial {name}",
+                               {"capability": name,
+                                "argv": list(capability["entrypoint"])})
+        return self.store.request_approval(project_id, approval_id,
+                                           scope["action"], details=scope)
+
+    def run_capability_trial(self, project_id: str,
+                             approval_id: str) -> dict[str, Any]:
+        """Execute an approved trial inside the sandbox and record evidence."""
+        approval = self.store.get_approval(project_id, approval_id)
+        if approval["status"] != "approved":
+            raise ApprovalRequired(f"approval is {approval['status']}, not approved")
+        scope = json.loads(approval["details_json"] or "{}")
+        payload = scope.get("payload") or {}
+        name = str(payload.get("capability") or "")
+        argv = list(payload.get("argv") or [])
+        capability = self.catalog.get(name)
+        if argv != list(capability["entrypoint"]):
+            raise ApprovalRequired("approval does not cover this argv")
+        if self.sandbox is None:
+            raise ValueError("sandbox is disabled; a trial cannot run")
+        self.store.consume_approval(project_id, approval_id, scope)
+        result = self.sandbox.run(argv)
+        evidence = self.catalog.record_trial(name, result.to_dict())
+        return {"capability": name, "approval_id": approval_id,
+                "sandbox": result.to_dict(), "catalog": evidence}
+
+    def approve_capability(self, name: str, *, note: str = "") -> dict[str, Any]:
+        return self.catalog.set_status(name, "approved", note=note)
 
     def add_claim(self, project_id: str, text: str, kind: str = "fact", *,
                   source_url: str = "", source_date: str = "", method: str = "",
