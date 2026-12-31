@@ -33,6 +33,7 @@ from .plan import Plan, PlannedTask
 from .report import render_markdown
 from .science import Quantity, UnitError
 from .secrets import scan_paths
+from .tools import ToolDenied, ToolError, ToolSpec
 from .store import ApprovalRequired
 from .sync import MAX_OUTBOX_ATTEMPTS, SyncConflict
 from .router import ModelRouter
@@ -1339,6 +1340,84 @@ def scenario_capability_discovery(tmp: Path) -> ScenarioResult:
     return result
 
 
+
+def scenario_tool_registry(tmp: Path) -> ScenarioResult:
+    """A declared tool stays inside its permission scope and its approval scope."""
+    result = ScenarioResult("tool_registry")
+    brain = _brain(tmp / "tools.db")
+    brain.ensure_project("alpha", "Alpha")
+    brain.ensure_project("beta", "Beta")
+    brain.register_tool(ToolSpec(
+        name="echo", description="Печатает аргумент",
+        argv=("python3", "-c", "import sys;print(sys.argv[1])", "{value}"),
+        parameters=("value",),
+        projects=("alpha",)))
+    brain.register_tool(ToolSpec(
+        name="free-echo", description="Только чтение",
+        argv=("python3", "-c", "print(0)"), requires_approval=False))
+
+    foreign = None
+    try:
+        brain.request_tool_run("beta", "echo", values={"value": "1"})
+    except ToolDenied as exc:
+        foreign = str(exc)
+
+    unknown_action = None
+    try:
+        brain.request_tool_run("alpha", "echo", action="deploy",
+                               values={"value": "1"})
+    except ToolDenied as exc:
+        unknown_action = str(exc)
+
+    unsafe = None
+    try:
+        brain.request_tool_run("alpha", "echo", values={"value": "x" * 600})
+    except ToolError as exc:
+        unsafe = str(exc)
+
+    request = brain.request_tool_run("alpha", "echo", values={"value": "7"})
+    pre_execution = None
+    try:
+        brain.run_tool("alpha", request["approval_id"])
+    except ApprovalRequired as exc:
+        pre_execution = str(exc)
+
+    brain.store.decide_approval("alpha", request["approval_id"], True,
+                                decided_by="operator", note="ok")
+    run = brain.run_tool("alpha", request["approval_id"])
+    replay = None
+    try:
+        brain.run_tool("alpha", request["approval_id"])
+    except ApprovalRequired as exc:
+        replay = str(exc)
+
+    free = brain.request_tool_run("alpha", "free-echo")
+    events = [event["event_type"] for event in brain.store.audit_events("alpha")]
+
+    result.facts.update({
+        "tool_request": {key: request[key] for key in ("tool", "status", "argv")}
+        if "tool" in request else
+        {key: request[key] for key in ("status", "approval_id", "details")},
+        "run": run["sandbox"],
+        "events": events,
+        "free": free["status"],
+    })
+    result.add("foreign_project_is_denied_before_an_approval_exists",
+               foreign is not None and brain.store.list_approvals("beta") == [])
+    result.add("undeclared_action_is_denied", unknown_action is not None)
+    result.add("oversized_parameter_is_refused", unsafe is not None)
+    result.add("approval_is_required_before_execution", pre_execution is not None)
+    result.add("approved_run_executes_and_returns_output",
+               run["sandbox"]["ok"] and run["sandbox"]["stdout"].strip() == "7")
+    result.add("consumed_approval_cannot_be_replayed", replay is not None)
+    result.add("read_only_tool_reports_no_approval_needed",
+               free["status"] == "not_required" and free["approval_id"] == "")
+    result.add("tool_run_is_audited_with_its_argv",
+               "tool_run" in events and "tool_registered" in events
+               and brain.store.verify_audit_chain())
+    return result
+
+
 def _counts(db: Path) -> dict[str, int]:
     with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as connection:
         return {"brain_tasks": int(connection.execute(
@@ -1367,6 +1446,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "backup_restore": scenario_backup_restore,
     "sync_outbox": scenario_sync_outbox,
     "capability_discovery": scenario_capability_discovery,
+    "tool_registry": scenario_tool_registry,
 }
 
 

@@ -394,6 +394,57 @@ class ServerTestCase(unittest.TestCase):
                                 params={"project_id": "ghost"}) as response:
             self.assertEqual(response.status_code, 404)
 
+    def test_tool_endpoints_scope_and_gate_execution(self):
+        self.brain.ensure_project("api")
+        self.brain.ensure_project("beta")
+        created = self.client.post("/tools", headers=HEADERS, json={
+            "name": "http-echo", "description": "prints a constant",
+            "argv": ["python3", "-c", "print(5)"], "projects": ["api"]})
+        self.assertEqual(created.status_code, 200, created.text)
+        self.assertEqual(created.json()["actions"], ["run"])
+
+        self.assertEqual([item["name"] for item in
+                          self.client.get("/tools", headers=HEADERS).json()["items"]],
+                         ["http-echo"])
+        self.assertEqual(self.client.get("/tools/http-echo",
+                                         headers=HEADERS).status_code, 200)
+        self.assertEqual(self.client.get("/tools/ghost",
+                                         headers=HEADERS).status_code, 404)
+        self.assertEqual(self.client.post("/tools", headers=HEADERS, json={
+            "name": "http-echo", "description": "dup",
+            "argv": ["python3", "-c", "print(5)"]}).status_code, 422)
+
+        request = self.client.post("/tools/request", headers=HEADERS, json={
+            "project_id": "api", "name": "http-echo"})
+        self.assertEqual(request.status_code, 200, request.text)
+        approval_id = request.json()["approval_id"]
+
+        blocked = self.client.post("/tools/run", headers=HEADERS, json={
+            "project_id": "api", "name": "http-echo", "approval_id": approval_id})
+        self.assertEqual(blocked.status_code, 403, blocked.text)
+
+        self.brain.store.decide_approval("api", approval_id, True,
+                                        decided_by="api-operator", note="ok")
+        executed = self.client.post("/tools/run", headers=HEADERS, json={
+            "project_id": "api", "name": "http-echo", "approval_id": approval_id})
+        self.assertEqual(executed.status_code, 200, executed.text)
+        self.assertEqual(executed.json()["sandbox"]["stdout"].strip(), "5")
+
+        replay = self.client.post("/tools/run", headers=HEADERS, json={
+            "project_id": "api", "name": "http-echo", "approval_id": approval_id})
+        self.assertEqual(replay.status_code, 403, replay.text)
+
+        other_project = self.client.post("/tools/request", headers=HEADERS, json={
+            "project_id": "beta", "name": "http-echo"})
+        self.assertEqual(other_project.status_code, 403, other_project.text)
+
+        self.assertEqual(self.client.post("/tools/run", headers=HEADERS, json={
+            "project_id": "api", "name": "http-echo"}).status_code, 422)
+        self.assertEqual(self.client.delete("/tools/http-echo",
+                                           headers=HEADERS).status_code, 200)
+        self.assertEqual(self.client.get("/tools/http-echo",
+                                        headers=HEADERS).status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

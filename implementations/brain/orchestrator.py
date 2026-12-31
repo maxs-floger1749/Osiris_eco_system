@@ -31,6 +31,7 @@ from .router import ModelRouter
 from .sandbox import CommandSandbox
 from .science import Claim, ClaimLedger
 from .store import ApprovalRequired, BrainStore, approval_scope
+from .tools import ToolError, ToolRegistry, ToolSpec, verify_argv
 from .sync import OutboxQueue, SyncStore
 from .verification import ResultVerifier
 
@@ -89,6 +90,8 @@ class BrainCore:
         self.journal.init()
         self.catalog = Catalog(self.config.sqlite_path)
         self.catalog.init()
+        self.tools = ToolRegistry(self.config.sqlite_path)
+        self.tools.init()
         self.router = router if router is not None else ModelRouter(self.config.providers)
         self.sandbox: CommandSandbox | None = None
         if self.config.sandbox_enabled:
@@ -513,6 +516,70 @@ class BrainCore:
 
     def approve_capability(self, name: str, *, note: str = "") -> dict[str, Any]:
         return self.catalog.set_status(name, "approved", note=note)
+
+    # ----------------------------------------------------------- tool registry
+    def register_tool(self, spec: ToolSpec) -> dict[str, Any]:
+        """Declare an executable tool with an explicit permission scope."""
+        record = self.tools.register(spec)
+        self.store.log_event(None, "tool_registered",
+                             {"tool": record["name"],
+                              "actions": list(record["actions"]),
+                              "projects": list(record["projects"])})
+        return record
+
+    def tools_list(self) -> list[dict[str, Any]]:
+        return self.tools.list()
+
+    def delete_tool(self, name: str) -> None:
+        self.tools.delete(name)
+        self.store.log_event(None, "tool_removed", {"tool": name})
+
+    def request_tool_run(self, project_id: str, name: str, *,
+                         action: str = "run",
+                         values: dict[str, str] | None = None,
+                         approval_id: str = "") -> dict[str, Any]:
+        """Authorise a tool call and either request or consume an approval.
+
+        The approval scope is bound to the exact argv that will execute, so an
+        approval for one call can never authorise a different one.
+        """
+        self.store.get_project(project_id)
+        tool = self.tools.authorize(name, project_id, action)
+        argv = self.tools.build_argv(tool, action, values or {})
+        approval_id = approval_id or f"tool-{name}-{uuid.uuid4().hex[:8]}"
+        scope = approval_scope("tool_run", "tool", f"{name} {action}",
+                               {"tool": name, "action": action, "argv": argv})
+        if tool.requires_approval:
+            record = self.store.request_approval(project_id, approval_id,
+                                                 scope["action"], details=scope)
+            return {**record, "details": scope}
+        return {"approval_id": "", "status": "not_required", "action": scope["action"],
+                "details": scope, "argv": argv, "tool": name}
+
+    def run_tool(self, project_id: str, approval_id: str) -> dict[str, Any]:
+        """Execute an approved tool call inside the sandbox."""
+        approval = self.store.get_approval(project_id, approval_id)
+        if approval["status"] != "approved":
+            raise ApprovalRequired(f"approval is {approval['status']}, not approved")
+        scope = json.loads(approval["details_json"] or "{}")
+        payload = scope.get("payload") or {}
+        name = str(payload.get("tool") or "")
+        argv = [str(part) for part in payload.get("argv") or []]
+        tool = self.tools.authorize(name, project_id,
+                                    str(payload.get("action") or "run"))
+        try:
+            verify_argv(tool, argv)
+        except ToolError as exc:
+            raise ApprovalRequired(f"approval does not cover this argv: {exc}") from exc
+        if self.sandbox is None:
+            raise ValueError("sandbox is disabled; a tool cannot run")
+        self.store.consume_approval(project_id, approval_id, scope)
+        result = self.sandbox.run(argv)
+        self.store.log_event(project_id, "tool_run", {
+            "tool": name, "argv": argv, "ok": result.ok,
+            "exit_code": result.exit_code, "timed_out": result.timed_out})
+        return {"tool": name, "approval_id": approval_id,
+                "argv": argv, "sandbox": result.to_dict()}
 
     def add_claim(self, project_id: str, text: str, kind: str = "fact", *,
                   source_url: str = "", source_date: str = "", method: str = "",

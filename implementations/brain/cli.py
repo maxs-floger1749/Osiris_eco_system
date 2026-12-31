@@ -17,6 +17,7 @@ from .backup import BackupError, create_backup, restore_backup, verify_backup
 from .config import BrainConfig
 from .benchmark import run_benchmark
 from .catalog import Capability
+from .tools import ToolSpec
 from .economics import project_budget
 from .science import Quantity
 from .secrets import scan_paths
@@ -35,6 +36,11 @@ def _brain(args: argparse.Namespace) -> BrainCore:
         changes["offline"] = True
         changes["providers"] = ()
     return BrainCore(config=replace(config, **changes))
+
+
+def _csv(value: str, default: str = "") -> tuple[str, ...]:
+    parts = tuple(part.strip() for part in (value or "").split(",") if part.strip())
+    return parts or ((default,) if default else ())
 
 
 def _emit(payload: Any) -> None:
@@ -131,6 +137,27 @@ def build_parser() -> argparse.ArgumentParser:
                    help="register every valid candidate from a local JSON index")
     p.add_argument("--assess", default=None, metavar="NAME",
                    help="score a registered capability from its evidence")
+
+    p = sub.add_parser("tool", help="tool registry, permission scopes and runs")
+    p.add_argument("--register", default=None, metavar="NAME")
+    p.add_argument("--description", default="")
+    p.add_argument("--argv", default="",
+                   help="shell-quoted argv template, e.g. 'python3 -c print(1)'")
+    p.add_argument("--actions", default="run",
+                   help="comma-separated actions the tool exposes")
+    p.add_argument("--projects", default="*",
+                   help="comma-separated project ids allowed to use the tool")
+    p.add_argument("--parameters", default="",
+                   help="comma-separated placeholder names used by argv")
+    p.add_argument("--timeout", type=int, default=30)
+    p.add_argument("--no-approval", action="store_true",
+                   help="declare a read-only tool that needs no approval")
+    p.add_argument("--project", default="")
+    p.add_argument("--request", default=None, metavar="NAME")
+    p.add_argument("--values", default="",
+                   help="comma-separated key=value parameter values")
+    p.add_argument("--run", default=None, metavar="APPROVAL_ID")
+    p.add_argument("--delete", default=None, metavar="NAME")
 
     p = sub.add_parser("fitness", help="training journal")
     p.add_argument("--athlete", required=True)
@@ -354,6 +381,34 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit({"capabilities": brain.capabilities(kind=args.kind,
                                                           status=args.status),
                        "summary": brain.catalog.summary()})
+        elif args.command == "tool":
+            if args.register:
+                _emit(brain.register_tool(ToolSpec(
+                    name=args.register, description=args.description,
+                    argv=tuple(shlex.split(args.argv)),
+                    actions=_csv(args.actions, "run"),
+                    projects=_csv(args.projects, "*"),
+                    parameters=_csv(args.parameters),
+                    requires_approval=not args.no_approval,
+                    timeout_seconds=args.timeout)))
+            elif args.request:
+                if not args.project:
+                    raise ValueError("--project is required to request a tool run")
+                values = {}
+                for pair in (part for part in args.values.split(",") if part):
+                    key, _, value = pair.partition("=")
+                    values[key.strip()] = value.strip()
+                _emit(brain.request_tool_run(args.project, args.request,
+                                             values=values))
+            elif args.run:
+                if not args.project:
+                    raise ValueError("--project is required to run a tool")
+                _emit(brain.run_tool(args.project, args.run))
+            elif args.delete:
+                brain.delete_tool(args.delete)
+                _emit({"deleted": args.delete})
+            else:
+                _emit({"tools": brain.tools_list()})
         elif args.command == "fitness":
             if args.chart:
                 print(brain.training_chart(args.athlete, metric=args.chart,

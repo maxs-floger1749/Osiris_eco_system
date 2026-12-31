@@ -129,6 +129,39 @@ class CliTestCase(unittest.TestCase):
                          str(Path(self.db).parent / "missing.py")])
         self.assertEqual(code, 0)
 
+    def test_tool_commands_register_list_request_and_delete(self):
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = main(["--db", self.db, "--offline", "tool",
+                         "--register", "cli-echo", "--description", "prints 1",
+                         "--argv", "python3 -c print(1)"])
+        self.assertEqual(code, 0, buffer.getvalue())
+        self.assertEqual(json.loads(buffer.getvalue())["name"], "cli-echo")
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            self.assertEqual(main(["--db", self.db, "--offline", "tool"]), 0)
+        self.assertEqual([item["name"] for item in json.loads(buffer.getvalue())["tools"]],
+                         ["cli-echo"])
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            main(["--db", self.db, "--offline", "init", "demo"])
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            self.assertEqual(main(["--db", self.db, "--offline", "tool",
+                                   "--request", "cli-echo", "--project", "demo"]), 0)
+        payload = json.loads(buffer.getvalue())
+        self.assertEqual(payload["status"], "pending")
+        self.assertEqual(payload["details"]["payload"]["argv"],
+                         ["python3", "-c", "print(1)"])
+
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            self.assertEqual(main(["--db", self.db, "--offline", "tool",
+                                   "--delete", "cli-echo"]), 0)
+        self.assertEqual(json.loads(buffer.getvalue()), {"deleted": "cli-echo"})
+
     def test_convert_and_claim_commands(self):
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):

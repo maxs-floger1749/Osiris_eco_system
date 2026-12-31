@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .catalog import Capability, CatalogStateError
+from .tools import ToolError, ToolSpec
 from .guard import constant_time_token_match
 from .orchestrator import BrainCore
 from .store import (
@@ -67,6 +68,8 @@ def _translate(exc: Exception) -> HTTPException:
         return HTTPException(status_code=403, detail=str(exc))
     if isinstance(exc, CatalogStateError):
         return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, ToolError):
+        return HTTPException(status_code=422, detail=str(exc))
     if isinstance(exc, (ProjectNotFound, TaskNotFound, KeyError)):
         return HTTPException(status_code=404, detail=str(exc))
     if isinstance(exc, ValueError):
@@ -194,6 +197,25 @@ class CapabilityRequest(BaseModel):
     monthly_cost_usd: float = Field(default=0.0, ge=0.0)
     quota_note: str = Field(default="", max_length=500)
     reliability: float = Field(default=0.5, ge=0.0, le=1.0)
+
+
+class ToolRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=64)
+    description: str = Field(..., min_length=1, max_length=2000)
+    argv: list[str] = Field(..., min_length=1, max_length=64)
+    actions: list[str] = Field(default_factory=lambda: ["run"], max_length=32)
+    projects: list[str] = Field(default_factory=lambda: ["*"], max_length=64)
+    parameters: list[str] = Field(default_factory=list, max_length=32)
+    requires_approval: bool = True
+    timeout_seconds: int = Field(default=30, ge=1, le=3600)
+
+
+class ToolRunRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    name: str = Field(..., min_length=2, max_length=64)
+    action: str = Field(default="run", min_length=1, max_length=64)
+    values: dict[str, str] = Field(default_factory=dict)
+    approval_id: str = Field(default="", max_length=128)
 
 
 class CapabilityTrialRequest(BaseModel):
@@ -402,6 +424,64 @@ def capability_trial(req: CapabilityTrialRequest,
         if req.approval_id:
             return brain.run_capability_trial(req.project_id, req.approval_id)
         return brain.request_capability_trial(req.project_id, req.name)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/tools")
+def tools_list(brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    return {"items": brain.tools_list()}
+
+
+@app.post("/tools")
+def tools_register(req: ToolRequest,
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.register_tool(ToolSpec(
+            name=req.name, description=req.description, argv=tuple(req.argv),
+            actions=tuple(req.actions), projects=tuple(req.projects),
+            parameters=tuple(req.parameters),
+            requires_approval=req.requires_approval,
+            timeout_seconds=req.timeout_seconds))
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/tools/{name}")
+def tools_get(name: str, brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.tools.get(name)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.delete("/tools/{name}")
+def tools_delete(name: str, brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        brain.delete_tool(name)
+    except Exception as exc:
+        raise _translate(exc) from exc
+    return {"deleted": name}
+
+
+@app.post("/tools/request")
+def tools_request(req: ToolRunRequest,
+                  brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.request_tool_run(req.project_id, req.name,
+                                      action=req.action, values=req.values,
+                                      approval_id=req.approval_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/tools/run")
+def tools_run(req: ToolRunRequest,
+              brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    if not req.approval_id:
+        raise HTTPException(status_code=422, detail="approval_id is required")
+    try:
+        return brain.run_tool(req.project_id, req.approval_id)
     except Exception as exc:
         raise _translate(exc) from exc
 

@@ -1304,6 +1304,12 @@ class BrainStore:
             previous_hash = event["event_hash"]
         return True
 
+    def log_event(self, project_id: str | None, event_type: str,
+                  payload: dict[str, Any] | None = None) -> None:
+        """Append one audit event from outside a store transaction."""
+        with self._tx() as db:
+            self._append_event(db, project_id, event_type, payload or {})
+
     @staticmethod
     def _append_event(db: sqlite3.Connection, project_id: str | None,
                       event_type: str, payload: dict[str, Any]) -> None:
