@@ -17,7 +17,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -1030,6 +1030,58 @@ def scenario_device_sync(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_fitness_journal(tmp: Path) -> ScenarioResult:
+    """The journal aggregates, ranks and warns without inventing medical advice."""
+    result = ScenarioResult("fitness_journal")
+    brain = _brain(tmp / "fitness.db")
+    today = date.today()
+    brain.log_training("anna", (today - timedelta(days=1)).isoformat(), "cardio",
+                       45, distance_km=8.0, load=120.0)
+    brain.log_training("anna", (today - timedelta(days=8)).isoformat(), "cardio",
+                       60, distance_km=12.0, load=150.0)
+    brain.log_training("anna", (today - timedelta(days=15)).isoformat(), "strength",
+                       50, load=200.0)
+    brain.log_training("boris", today.isoformat(), "mobility", 20, load=30.0)
+    rejected = ""
+    try:
+        brain.log_training("anna", today.isoformat(), "yoga", 30)
+    except ValueError as exc:
+        rejected = str(exc)
+
+    summary = brain.training_summary("anna", weeks=4)
+    result.facts.update({
+        "weekly": summary["weekly"],
+        "bests": summary["personal_bests"],
+        "load": summary["load"],
+        "trend": summary["trend"],
+        "rejected": rejected,
+        "csv_head": brain.journal.export_csv("anna").splitlines()[0],
+        "boris_week": brain.training_summary("boris", weeks=1)["weekly"][-1],
+    })
+    result.add("sessions_are_aggregated",
+               sum(item["sessions"] for item in summary["weekly"]) == 3,
+               summary["weekly"])
+    result.add("distance_best_is_kept",
+               summary["personal_bests"]["cardio"]["distance_km"] == 12.0)
+    result.add("strength_has_no_distance_best",
+               "distance_km" not in summary["personal_bests"]["strength"])
+    result.add("unknown_kind_is_rejected", "kind must be one of" in rejected)
+    result.add("trend_direction_is_reported",
+               summary["trend"]["direction"] in {"растёт", "падает", "стабильно"})
+    result.add("load_band_is_explained",
+               summary["load"]["band"] in {"ниже привычного",
+                                           "в привычном диапазоне",
+                                           "выше привычного", "нет данных"})
+    result.add("medical_disclaimer_present",
+               "не заменяет консультацию врача" in summary["load"]["disclaimer"])
+    result.add("athletes_are_isolated",
+               result.facts["boris_week"]["sessions"] == 1
+               and result.facts["boris_week"]["load"] == 30.0)
+    result.add("csv_export_has_header",
+               result.facts["csv_head"] == "day,kind,duration_min,distance_km,load,notes")
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -1047,6 +1099,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "science_claims": scenario_science_claims,
     "secret_scan": scenario_secret_scan,
     "device_sync": scenario_device_sync,
+    "fitness_journal": scenario_fitness_journal,
 }
 
 

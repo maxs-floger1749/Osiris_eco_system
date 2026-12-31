@@ -106,6 +106,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--markdown", action="store_true",
                    help="render the report as markdown instead of JSON")
 
+    p = sub.add_parser("fitness", help="training journal")
+    p.add_argument("--athlete", required=True)
+    p.add_argument("--date", default="")
+    p.add_argument("--kind", default="cardio")
+    p.add_argument("--minutes", type=float, default=0.0)
+    p.add_argument("--distance", type=float, default=None)
+    p.add_argument("--load", type=float, default=None)
+    p.add_argument("--notes", default="")
+    p.add_argument("--weeks", type=int, default=8)
+    p.add_argument("--export", action="store_true")
+
     p = sub.add_parser("sync", help="device document sync")
     p.add_argument("project")
     p.add_argument("--device", default="")
@@ -264,6 +275,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(render_markdown(report), end="")
             else:
                 _emit(report)
+        elif args.command == "fitness":
+            if args.date:
+                _emit({"session_id": brain.log_training(
+                    args.athlete, args.date, args.kind, args.minutes,
+                    distance_km=args.distance, load=args.load, notes=args.notes)})
+            elif args.export:
+                print(brain.journal.export_csv(args.athlete), end="")
+            else:
+                _emit(brain.training_summary(args.athlete, weeks=args.weeks))
         elif args.command == "sync":
             if not args.device:
                 _emit({"documents": brain.sync.list_documents(args.project)})

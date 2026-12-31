@@ -24,6 +24,7 @@ from .plan import Plan, Planner
 from .report import clarification_questions, progress_report
 from .router import ModelRouter
 from .science import Claim, ClaimLedger
+from .fitness import Session as TrainingSession, TrainingJournal
 from .sync import SyncStore
 from .sandbox import CommandSandbox
 from .store import BrainStore, approval_scope
@@ -78,6 +79,8 @@ class BrainCore:
         self.claims.init()
         self.sync = SyncStore(self.config.sqlite_path)
         self.sync.init()
+        self.journal = TrainingJournal(self.config.sqlite_path)
+        self.journal.init()
         self.router = router if router is not None else ModelRouter(self.config.providers)
         self.sandbox: CommandSandbox | None = None
         if self.config.sandbox_enabled:
@@ -424,6 +427,25 @@ class BrainCore:
         return {"project_id": project_id,
                 "questions": clarification_questions(self.store, self.memory,
                                                      project_id)}
+
+    def log_training(self, athlete: str, day: str, kind: str,
+                     duration_min: float, *, distance_km: float | None = None,
+                     load: float | None = None, notes: str = "") -> int:
+        from datetime import date as _date
+
+        return self.journal.log(TrainingSession(
+            athlete=athlete, day=_date.fromisoformat(day), kind=kind,
+            duration_min=duration_min, distance_km=distance_km, load=load,
+            notes=notes))
+
+    def training_summary(self, athlete: str, *, weeks: int = 8) -> dict[str, Any]:
+        return {
+            "athlete": athlete,
+            "weekly": self.journal.weekly(athlete, weeks=weeks),
+            "personal_bests": self.journal.personal_bests(athlete),
+            "load": self.journal.load_summary(athlete),
+            "trend": self.journal.trend(athlete, "load", weeks=weeks),
+        }
 
     def add_claim(self, project_id: str, text: str, kind: str = "fact", *,
                   source_url: str = "", source_date: str = "", method: str = "",
