@@ -24,6 +24,13 @@ Before making changes, read:
 - Prefer evaluating mature, maintained, compatible open-source components before implementing a subsystem from scratch. Reuse must comply with license, attribution, security, privacy, and dependency review; do not disguise copied code by superficial renaming or license evasion. Record upstream URL, exact version/commit, license, changes, and obligations.
 - Keep the OSIRIS ecosystem distinct from any single task-execution agent. The agent is an execution capability, not the whole platform.
 
+## Core brain (single coordinator)
+
+- `core/brain/` is the one Brain, memory, task queue, planner, router, dispatcher and approval gate. Do not add a competing implementation; extend these modules.
+- Contracts, environment variables and known limitations: `docs/architecture/BRAIN.md`.
+- Tests (no network, no model provider required): `python -m pytest core/brain/tests -q` or `python -m unittest discover -s core/brain/tests -t core/brain/tests -q`.
+- The HTTP boundary needs `OSIRIS_BRAIN_TOKEN`; without it, mutating endpoints return 503 by design.
+
 ## Collaboration rules
 
 - Work in a dedicated branch; do not commit directly to protected/default branch when branch workflow is available.

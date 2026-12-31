@@ -379,7 +379,7 @@ The GitHub search is a rolling discovery process, not a literal exhaustive scan 
 
 ### 2026-12-31 — Unified Brain vertical slice implemented
 
-Implemented and tested the shared orchestration loop described in §9.3 items 1–6, inside the existing `core/brain/` package. No new runtime dependency was added to the core: the store, memory, planner, dispatcher, verifier, and router use the Python standard library; FastAPI/uvicorn were already required by the HTTP boundary.
+Implemented and tested the shared orchestration loop described in §9.3, inside the existing `core/brain/` package: project creation (1), persisted specification/decisions/tasks/evidence (2), bounded task routing to an available model (3), resumable progress reporting (5), and a consequential action blocked pending explicit approval (6). Item 4 is only partly satisfied: a worker produces an artifact and a verification report, but it runs in-process and there is no OS/container sandbox for code execution. No new runtime dependency was added to the core: the store, memory, planner, dispatcher, verifier, and router use the Python standard library; FastAPI/uvicorn were already required by the HTTP boundary.
 
 Changed and added modules:
 
