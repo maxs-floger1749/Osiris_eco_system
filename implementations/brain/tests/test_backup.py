@@ -1,7 +1,10 @@
 import json
+import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -11,6 +14,8 @@ import support  # noqa: E402
 
 from implementations.brain import backup  # noqa: E402
 from implementations.brain.cli import main  # noqa: E402
+from implementations.brain.store import BrainStore  # noqa: E402
+from implementations.brain.worker import WorkerPool  # noqa: E402
 
 
 class BackupTestCase(unittest.TestCase):
@@ -118,6 +123,56 @@ class BackupTestCase(unittest.TestCase):
         path.with_name(path.name + "-wal").write_bytes(b"x" * 64)
         with self.assertRaises(backup.BackupError):
             backup.verify_backup(path)
+
+    def test_backup_of_a_running_queue_restores_an_intact_chain(self):
+        class SlowAgent:
+            kinds = frozenset({"slow_report"})
+
+            def run(self, task, context):
+                time.sleep(0.05)
+                return {"output": "Отчёт по задаче собран полностью.",
+                        "evidence": [{"kind": "slow", "provider": "test"}]}
+
+        brain = support.make_brain(self.db, registry=support.registry_with(SlowAgent()),
+                                   max_parallel=2, max_attempts=1)
+        brain.store.add_tasks("demo", [
+            {"task_id": f"live{i}", "kind": "slow_report", "title": f"live {i}"}
+            for i in range(1, 13)
+        ])
+        pool = WorkerPool(brain.dispatcher, "demo", workers=2)
+        worker = threading.Thread(target=pool.run_until_idle)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 60
+            while (brain.store.task_counts("demo")["completed"] < 3
+                   and time.monotonic() < deadline):
+                time.sleep(0.02)
+            info = backup.create_backup(self.db, self.dest, label="live")
+        finally:
+            worker.join(timeout=120)
+        self.assertEqual(brain.store.task_counts("demo")["completed"], 12)
+
+        self.assertTrue(backup.verify_backup(info["backup"])["ok"])
+        copy = self.root / "copy" / "brain.db"
+        copy.parent.mkdir()
+        shutil.copy2(info["backup"], copy)
+        snapshot = BrainStore(copy)
+        counts = snapshot.task_counts("demo")
+        self.assertEqual(sum(counts.values()), 12, counts)
+        self.assertGreaterEqual(counts["completed"], 3, counts)
+        self.assertTrue(snapshot.verify_audit_chain())
+        finished = [event for event in snapshot.audit_events("demo")
+                    if event["event_type"] == "task_finished"]
+        self.assertEqual(len(finished), counts["completed"])
+
+        live = self.root / "restored.db"
+        receipt = backup.restore_backup(info["backup"], live, confirm=True)
+        self.assertTrue(receipt["restored"])
+        after = BrainStore(live)
+        self.assertTrue(after.verify_audit_chain())
+        self.assertEqual(sum(after.task_counts("demo").values()), 12)
+        after.add_task("demo", "after-restore", "status_report", "continue")
+        self.assertEqual(after.get_task("demo", "after-restore")["status"], "queued")
 
 
 if __name__ == "__main__":
