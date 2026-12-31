@@ -29,6 +29,7 @@ from .orchestrator import BrainCore
 from .plan import Plan, PlannedTask
 from .report import render_markdown
 from .science import Quantity, UnitError
+from .secrets import scan_paths
 from .router import ModelRouter
 from .runtime import BrainRuntime
 from .sandbox import CommandSandbox
@@ -937,6 +938,38 @@ def scenario_science_claims(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_secret_scan(tmp: Path) -> ScenarioResult:
+    """A leaked token is reported without its value; protected dirs stay unread."""
+    result = ScenarioResult("secret_scan")
+    workspace = tmp / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "clean.py").write_text("print('ok')\n", encoding="utf-8")
+    (workspace / ".osiris_data").mkdir(exist_ok=True)
+    fake = "ghp_" + "Zx9" * 10
+    (workspace / ".osiris_data" / "state.txt").write_text(
+        f"token = '{fake}'", encoding="utf-8")
+    (workspace / "settings.py").write_text(f"GITHUB_TOKEN = '{fake}'\n",
+                                           encoding="utf-8")
+
+    report = scan_paths([workspace], root=workspace)
+    payload = json.dumps(report.to_dict(), ensure_ascii=False)
+    clean = scan_paths([workspace / "clean.py"], root=workspace)
+
+    result.facts.update({
+        "findings": report.to_dict()["findings"],
+        "files_scanned": report.files_scanned,
+        "counts": report.to_dict()["counts"],
+    })
+    result.add("leak_is_detected", not report.ok and report.findings, report.findings)
+    result.add("finding_names_the_file",
+               any(item.path == "settings.py" for item in report.findings))
+    result.add("secret_value_is_not_echoed", fake not in payload)
+    result.add("protected_data_dir_is_not_read",
+               not any(".osiris_data" in item.path for item in report.findings))
+    result.add("clean_file_passes", clean.ok and clean.files_scanned == 1)
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -952,6 +985,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "model_benchmark": scenario_model_benchmark,
     "economics": scenario_economics,
     "science_claims": scenario_science_claims,
+    "secret_scan": scenario_secret_scan,
 }
 
 

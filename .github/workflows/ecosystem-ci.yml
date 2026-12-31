@@ -86,6 +86,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install -r implementations/brain/requirements.txt pytest httpx
+      - run: pip install -r implementations/brain/requirements.txt pytest httpx pyflakes
       - run: python -m pytest implementations/brain/tests -q
       - run: python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests -q
+      - name: Lint
+        run: python -m pyflakes implementations/brain
+      - name: Deterministic end-to-end simulation
+        run: |
+          mkdir -p .ci-artifacts
+          python -m implementations.brain --offline simulate \
+            --report-dir .ci-artifacts/simulation | tee .ci-artifacts/simulation.json
+          python -m implementations.brain --offline verify-run .ci-artifacts/simulation
+      - name: Secret scan (values are never printed)
+        run: python -m implementations.brain --offline scan-secrets .
+      - name: Upload simulation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: brain-simulation
+          path: .ci-artifacts/
+          if-no-files-found: warn

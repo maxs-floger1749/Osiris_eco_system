@@ -111,6 +111,24 @@ class CliTestCase(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(answered["status"], "answered")
 
+    def test_scan_secrets_reports_and_redacts(self):
+        target = Path(self.db).parent / "leak.py"
+        fake = "ghp_" + "Q7" * 12
+        target.write_text(f"TOKEN = '{fake}'\n", encoding="utf-8")
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = main(["--db", self.db, "--offline", "scan-secrets",
+                         str(target)])
+        self.assertEqual(code, 1)
+        payload = json.loads(buffer.getvalue())
+        self.assertFalse(payload["ok"])
+        self.assertNotIn(fake, buffer.getvalue())
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = main(["--db", self.db, "--offline", "scan-secrets",
+                         str(Path(self.db).parent / "missing.py")])
+        self.assertEqual(code, 0)
+
     def test_convert_and_claim_commands(self):
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):

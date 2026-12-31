@@ -16,6 +16,7 @@ from .config import BrainConfig
 from .benchmark import run_benchmark
 from .economics import project_budget
 from .science import Quantity
+from .secrets import scan_paths
 from .orchestrator import BrainCore
 from .router import RouterError
 from .report import render_markdown
@@ -104,6 +105,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("project")
     p.add_argument("--markdown", action="store_true",
                    help="render the report as markdown instead of JSON")
+
+    p = sub.add_parser("scan-secrets",
+                       help="scan files for credentials (values are redacted)")
+    p.add_argument("paths", nargs="*", default=[])
+    p.add_argument("--root", default=".",
+                   help="root used for relative paths in the report")
 
     p = sub.add_parser("convert", help="convert a value between compatible units")
     p.add_argument("value", type=float)
@@ -247,6 +254,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(render_markdown(report), end="")
             else:
                 _emit(report)
+        elif args.command == "scan-secrets":
+            root = Path(args.root).resolve()
+            targets = [Path(item) for item in args.paths] or [root]
+            report = scan_paths(targets, root=root)
+            _emit(report.to_dict())
+            return 0 if report.ok else 1
         elif args.command == "convert":
             converted = Quantity.of(args.value, args.source).to(args.target)
             _emit({"value": converted.value, "unit": converted.unit.symbol})
