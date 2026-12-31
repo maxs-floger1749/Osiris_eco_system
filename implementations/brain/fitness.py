@@ -189,6 +189,16 @@ class TrainingJournal:
             "disclaimer": DISCLAIMER,
         }
 
+    def delete_athlete(self, athlete: str, *, confirm: bool = False) -> dict[str, Any]:
+        """Remove every session of one athlete; requires explicit confirmation."""
+        if not confirm:
+            raise ValueError("deletion requires confirm=True")
+        self.init()
+        with self._connect() as db:
+            cur = db.execute("DELETE FROM fitness_sessions WHERE athlete=?",
+                             (athlete.strip(),))
+        return {"athlete": athlete, "deleted": int(cur.rowcount)}
+
     def export_csv(self, athlete: str) -> str:
         buffer = io.StringIO()
         writer = csv.writer(buffer, lineterminator="\n")

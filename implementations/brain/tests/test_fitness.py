@@ -118,6 +118,17 @@ class TrainingJournalTestCase(unittest.TestCase):
         self.assertAlmostEqual(summary["ratio"], 1.0, places=2)
         self.assertEqual(summary["band"], "в привычном диапазоне")
 
+    def test_deletion_requires_confirmation_and_is_scoped(self):
+        self._log(TODAY)
+        self.journal.log(Session("boris", TODAY, "cardio", 30, load=50))
+        with self.assertRaises(ValueError):
+            self.journal.delete_athlete("anna")
+        self.assertEqual(len(self.journal.sessions("anna")), 1)
+        removed = self.journal.delete_athlete("anna", confirm=True)
+        self.assertEqual(removed["deleted"], 1)
+        self.assertEqual(self.journal.sessions("anna"), [])
+        self.assertEqual(len(self.journal.sessions("boris")), 1)
+
     def test_csv_export_has_header_and_rows(self):
         self._log(TODAY)
         self._log(TODAY - timedelta(days=1), "strength", load=80, distance=None)

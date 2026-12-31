@@ -135,6 +135,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--notes", default="")
     p.add_argument("--weeks", type=int, default=8)
     p.add_argument("--export", action="store_true")
+    p.add_argument("--delete", action="store_true")
+    p.add_argument("--confirm", action="store_true")
 
     p = sub.add_parser("sync", help="device document sync")
     p.add_argument("project")
@@ -318,7 +320,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                                                           status=args.status),
                        "summary": brain.catalog.summary()})
         elif args.command == "fitness":
-            if args.date:
+            if args.delete:
+                _emit(brain.delete_training(args.athlete, confirm=args.confirm))
+            elif args.date:
                 _emit({"session_id": brain.log_training(
                     args.athlete, args.date, args.kind, args.minutes,
                     distance_km=args.distance, load=args.load, notes=args.notes)})

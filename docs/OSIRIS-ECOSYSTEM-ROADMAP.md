@@ -1,7 +1,7 @@
 # OSIRIS Ecosystems — Master Roadmap
 
 **Status:** Living roadmap / canonical cross-agent work queue  
-**Last updated:** 2026-12-31  
+**Last updated:** 2026-12-31 (workstreams B, C, E, F, H, I, L, M advanced)  
 **Product principle:** Collaborative Autonomy  
 **Target repository:** https://github.com/maxs-floger1749/Osiris_eco_system
 
@@ -45,15 +45,15 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 - [x] COMPLETE (2026-12-31) — Add capability registry, health checks, fallback, timeouts, and graceful degradation. Evidence: `ModelRouter.health_snapshot`, failure thresholds with cool-down, two attempts per provider, per-provider timeouts and response-size limits; tests `implementations/brain/tests/test_router.py`.
 - [x] COMPLETE (2026-12-31) — Track licensing, cost, quotas, privacy, latency, hardware requirements, and availability. Evidence: `ProviderSpec.cost_per_1k_tokens` with per-provider request/token/cost counters in `ModelRouter.health_snapshot`, per-call `estimated_cost`/`estimated_tokens` on `RouteResult`, latency measured per call, availability exposed as `available` after failure cool-down. Tests: `test_router.py::CostAwareRoutingTestCase`. Licensing and privacy remain documentation-only records in the candidate register, not enforced code.
 - [x] COMPLETE (2026-12-31) — Establish free-first selection without bypassing service restrictions or assuming unlimited free usage. Evidence: `ModelRouter(preference="free_first")` (default) orders candidates by declared cost then configured order, `preference="configured"` keeps operator order, and `OSIRIS_BRAIN_OFFLINE=true`/`--offline` disables every network provider instead of assuming free capacity. Tests: `test_router.py` (free provider preferred, paid fallback on failure, forced configured order).
-- [ ] NOT STARTED — Add reproducible benchmark tasks and routing evaluation.
+- [x] COMPLETE (2026-12-31) — Add reproducible benchmark tasks and routing evaluation. Evidence: `implementations/brain/benchmark.py` runs five fixed capability tasks (`plan_steps`, `code_review`, `reasoning_compare`, `research_summary`, `verify_claim`) through any provider with deterministic quality checks (required terms, minimum length, stub rejection); `router.complete_with` exposes a single provider for comparison, `simulate --scenario provider_comparison` compares two providers, and `tests/test_benchmark.py` asserts the checks reject stub answers. Limitation: a small deterministic suite, not an accuracy benchmark (see BRAIN.md §9).
 
 ### C. AI Discovery and web research
-- [ ] NOT STARTED — Build a discovery catalogue for models, tools, websites, and open-source projects.
-- [ ] NOT STARTED — Assess candidate tools using documented capabilities, terms, license, price, quotas, security, and reliability.
-- [ ] NOT STARTED — Add browser-assisted research using permitted interfaces and human-approved account access.
-- [ ] NOT STARTED — Add safe sandbox trials before enabling a new tool.
-- [ ] NOT STARTED — Store source links, evaluation date, evidence, and confidence for each catalogue entry.
-- [ ] NOT STARTED — Prevent prompt injection and untrusted web content from changing system policy or permissions.
+- [~] IN PROGRESS (2026-12-31) — Build a discovery catalogue for models, tools, websites, and open-source projects. Partial: `implementations/brain/catalog.py` stores kind (`tool|skill|agent|provider`), version, licence, source URL, description, status and evidence, with CLI `catalog` and 16 tests. Remaining: automated discovery of candidates, and price/quota/reliability fields.
+- [~] IN PROGRESS (2026-12-31) — Assess candidate tools using documented capabilities, terms, license, price, quotas, security, and reliability. Partial: licence, source, capability text and security screening are enforced at registration. Remaining: terms-of-service, price, quota and reliability assessment are not modelled.
+- [ ] NOT STARTED — Add browser-assisted research using permitted interfaces and human-approved account access. Blocker: no approved account scope and no browser automation in the Brain.
+- [x] COMPLETE (2026-12-31) — Add safe sandbox trials before enabling a new tool. Evidence: `orchestrator.request_capability_trial` creates a `capability_trial` approval bound to the exact argv, `run_capability_trial` refuses pending/consumed approvals, executes through `sandbox.CommandSandbox`, records hashed evidence, and a replay is rejected. Tests: `test_orchestrator.py::CapabilityTrialTestCase`, scenario `capability_trial`. Limitation: the sandbox bounds how a command runs, not OS isolation.
+- [~] IN PROGRESS (2026-12-31) — Store source links, evaluation date, evidence, and confidence for each catalogue entry. Partial: source URL, registration/update timestamps, trial exit code and sha256 digests of stdout/stderr are stored. Remaining: an explicit confidence score and multi-source evidence.
+- [~] IN PROGRESS (2026-12-31) — Prevent prompt injection and untrusted web content from changing system policy or permissions. Partial: `catalog.screen_text` blocks high-severity injection/exfiltration markers at registration, the verifier rejects credential material and stubs in model output, and untrusted content never enters the system prompt. Remaining: no web-content ingestion pipeline exists yet, so no live untrusted-page path is covered. See [SECURITY-MODEL.md](architecture/SECURITY-MODEL.md) T1/T12.
 
 ### D. Collaborative Project Intelligence
 - [ ] NOT STARTED — Accept project goals through voice and text.
@@ -96,21 +96,21 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 - [ ] NOT STARTED — Ensure voice engine failure does not disable text interaction.
 
 ### H. Cross-device platform and synchronization
-- [ ] NOT STARTED — Define secure central server and client architecture.
-- [ ] NOT STARTED — Define authenticated REST/WebSocket contracts.
-- [ ] NOT STARTED — Synchronize authorized conversations, project state, tasks, and selected memory across desktop and Android.
-- [ ] NOT STARTED — Add conflict resolution, offline queueing, and reconnection behavior.
-- [ ] NOT STARTED — Add encryption, access control, audit logging, and device/session revocation.
+- [~] IN PROGRESS (2026-12-31) — Define secure central server and client architecture. Partial: token-authenticated `server.py` is the only network boundary, and `sync.py` defines the storage contract. Remaining: no client architecture and no transport for sync.
+- [~] IN PROGRESS (2026-12-31) — Define authenticated REST/WebSocket contracts. Partial: REST endpoints for projects, goals, runs, tasks, memory, approvals, specs, metrics and export are implemented and tested (`tests/test_server.py`). Remaining: no sync endpoints and no WebSocket/streaming contract.
+- [~] IN PROGRESS (2026-12-31) — Synchronize authorized conversations, project state, tasks, and selected memory across desktop and Android. Partial: `sync.SyncStore` synchronizes JSON documents per project with monotonic revisions. Remaining: conversations, tasks and memory are not exposed as sync documents, and no Android/desktop client exists.
+- [~] IN PROGRESS (2026-12-31) — Add conflict resolution, offline queueing, and reconnection behavior. Partial: stale-base writes raise `SyncConflict` with the server revision/payload, resolution is explicit (`server|client`) and recorded as its own operation, and operations are idempotent by `op_id`. Remaining: no client-side offline queue or reconnect logic. Tests: `tests/test_sync.py` (11), scenario `device_sync`.
+- [~] IN PROGRESS (2026-12-31) — Add encryption, access control, audit logging, and device/session revocation. Partial: devices are registered per project, foreign/revoked devices are refused, and every operation is logged in `sync_ops`. Remaining: payload encryption and session tokens for devices.
 - [ ] NOT STARTED — Determine actual server resources and hosting capability; a DNS name alone is not compute hosting.
 
 ### I. Fitness Intelligence
-- [ ] NOT STARTED — Design an opt-in training journal for running and strength exercises.
-- [ ] NOT STARTED — Support voice/text entries for distance, pace, repetitions, sets, and subjective effort.
-- [ ] NOT STARTED — Add trend charts, personal records, and progress summaries.
-- [ ] NOT STARTED — Add optional authorized wearable/health data integrations.
-- [ ] NOT STARTED — Develop cautious training suggestions that account for recovery and user feedback.
-- [ ] NOT STARTED — Add privacy controls, data export, and deletion.
-- [ ] NOT STARTED — Clearly distinguish coaching suggestions from medical advice; do not diagnose.
+- [x] COMPLETE (2026-12-31) — Design an opt-in training journal for running and strength exercises. Evidence: `implementations/brain/fitness.py` stores validated sessions (kind, duration, distance, load, notes) per athlete in the local brain database; nothing is logged unless the operator logs it. Tests: `tests/test_fitness.py`.
+- [~] IN PROGRESS (2026-12-31) — Support voice/text entries for distance, pace, repetitions, sets, and subjective effort. Partial: text entry through the CLI/`BrainCore.log_training` with validation of duration, distance and load; pace, sets and repetitions are not separate fields. Remaining: voice entry (workstream G) and per-set structure.
+- [~] IN PROGRESS (2026-12-31) — Add trend charts, personal records, and progress summaries. Partial: weekly ISO-week aggregates, personal bests per kind, least-squares trend with an explicit stable band, acute/chronic load band, JSON summary and CSV export. Remaining: charts/UI.
+- [ ] NOT STARTED — Add optional authorized wearable/health data integrations. Blocker: no approved provider scope and no device credentials.
+- [~] IN PROGRESS (2026-12-31) — Develop cautious training suggestions that account for recovery and user feedback. Partial: the load summary reports a descriptive band only; no suggestions are generated and no recovery model exists.
+- [x] COMPLETE (2026-12-31) — Add privacy controls, data export, and deletion. Evidence: athletes are isolated in every query, `export_csv` exports one athlete, `delete_athlete` requires `confirm=True` and removes only that athlete, and the CLI exposes `--export`/`--delete --confirm`. Tests: `test_fitness.py::test_deletion_requires_confirmation_and_is_scoped`, `test_athletes_are_isolated`; scenario `fitness_journal`.
+- [x] COMPLETE (2026-12-31) — Clearly distinguish coaching suggestions from medical advice; do not diagnose. Evidence: `fitness.DISCLAIMER` is attached to every load summary and asserted by `test_load_summary_without_data` and scenario check `medical_disclaimer_present`; no diagnostic or prescriptive output exists in the module.
 
 ### J. Robotics Engine and physical systems
 - [ ] NOT STARTED — Define modular robotics architecture, communications, telemetry, and safety interfaces.
@@ -139,14 +139,14 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 - [ ] NOT STARTED — Add monitored background scheduling and stop/recovery controls before any 24/7 operation.
 
 ### L. Security, governance, and reliability
-- [ ] NOT STARTED — Establish threat model and least-privilege permission model.
-- [ ] NOT STARTED — Sandbox code execution and untrusted model/tool output.
-- [ ] NOT STARTED — Add secrets handling and repository scanning without exposing secret values.
-- [ ] NOT STARTED — Add audit trails for agent actions, approvals, and external effects.
-- [ ] NOT STARTED — Define approval gates for production, money, contracts, communications, data migrations, and hardware.
-- [ ] NOT STARTED — Add service health checks, monitoring, backups, and recovery procedures.
-- [ ] NOT STARTED — Verify each service is authenticated before network exposure.
-- [ ] NOT STARTED — Keep unattended operation disabled until sandbox and approval gates are proven.
+- [x] COMPLETE (2026-12-31) — Establish threat model and least-privilege permission model. Evidence: [SECURITY-MODEL.md](architecture/SECURITY-MODEL.md) lists assets, five trust boundaries, twelve threats with the control and test that covers each, least-privilege rules (no credentials on disk, scrubbed child environment, approval forced whenever an entrypoint exists) and six accepted residual risks.
+- [x] COMPLETE (2026-12-31) — Sandbox code execution and untrusted model/tool output. Evidence: `sandbox.CommandSandbox` (allowlist, no shell, fresh run directory, scrubbed env, timeout with process-group kill, output cap) plus `verification.ResultVerifier` rejecting stubs, policy violations and credential material; command tasks and capability trials are approval-gated. Tests: `test_sandbox.py`, `test_verification.py`, scenarios `approval_gate`, `verification_rejects`, `capability_trial`. Limitation: no OS-level isolation (SECURITY-MODEL §5.1).
+- [x] COMPLETE (2026-12-31) — Add secrets handling and repository scanning without exposing secret values. Evidence: `secrets.py` detects private-key blocks (header plus body), AWS/GitHub/OpenAI/Slack/Google tokens, JWTs, bearer headers and assigned secrets, reports only kind/path/line/length marker, skips placeholders and protected directories, and never prints a value; `guard.redact_mapping` redacts before storage; CLI `scan-secrets` exits 1 on findings and the repository scans clean (427 files). Tests: `test_secrets.py` (10), `test_cli.py::test_scan_secrets_reports_and_redacts`, scenario `secret_scan`.
+- [x] COMPLETE (2026-12-31) — Add audit trails for agent actions, approvals, and external effects. Evidence: hash-linked `brain_audit` with `store.verify_audit_chain`, approval request/decision/consumption events, task and run events, and sync operation history. Tests: `test_store.py` (tamper detection), scenario `capability_trial` (`audit_chain_still_valid`).
+- [x] COMPLETE (2026-12-31) — Define approval gates for production, money, contracts, communications, data migrations, and hardware. Evidence: `guard.requires_approval` classifies consequential actions, `plan.Planner` refuses a gated task without `approval_action`, `store` enforces single-use scope-hashed approvals, and capability trials reuse the same gate. Tests: `test_guard.py`, `test_plan.py`, `test_approvals.py`, `test_orchestrator.py::CapabilityTrialTestCase`. Limitation: money/contract/hardware actions have no execution path at all, so the gate is the only thing that exists for them.
+- [~] IN PROGRESS (2026-12-31) — Add service health checks, monitoring, backups, and recovery procedures. Partial: `/health` provider snapshot, per-project metrics, expired-lease recovery, operator requeue, pause control, and `verify-run` manifest checks. Remaining: database backup/restore tooling and a metrics exporter.
+- [x] COMPLETE (2026-12-31) — Verify each service is authenticated before network exposure. Evidence: `server.py` requires a bearer token with constant-time comparison, returns 401 without it, and scopes every request to a project; `test_server.py` covers the unauthenticated rejection and project isolation. Limitation: TLS termination is deployment-side and not provided by the app.
+- [x] COMPLETE (2026-12-31) — Keep unattended operation disabled until sandbox and approval gates are proven. Evidence: no daemon, supervisor unit, cron or auto-start ships; `runtime.BrainRuntime` is a library loop an operator starts explicitly, and every consequential action still requires an approval record.
 
 ### M. Repository integration and migration
 - [ ] NOT STARTED — Maintain source-to-destination file map and source commit provenance.
@@ -155,7 +155,7 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 - [ ] NOT STARTED — Integrate and reconcile OSIRIS, Autoearn, All_source, OSIRIS-Ultimate, OSIRIS-BRIDGE, autonomous developer, Osirisa, and RSLN according to documented boundaries; TitanOS is explicitly excluded and must not be reintroduced.
 - [ ] NOT STARTED — Keep OSIRIS-CORE as an external source while the existing no-download/no-unpack restriction applies; document integration contracts and dependency status.
 - [ ] NOT STARTED — Reconcile duplicate Brain/Memory implementations without discarding unique capabilities.
-- [ ] NOT STARTED — Add per-module build/test instructions and CI jobs.
+- [x] COMPLETE (2026-12-31) — Add per-module build/test instructions and CI jobs. Evidence: `.github/workflows/ecosystem-ci.yml` runs per-module jobs (osiris, autoearn, autonomous_developer, brain) with path filters, and the brain job runs pytest, unittest, pyflakes, the deterministic simulation with `verify-run` and the secret scan, then uploads the run artefacts. Instructions: [BRAIN.md](architecture/BRAIN.md) §8.
 - [ ] NOT STARTED — Document binary, Git LFS, history, licensing, and excluded-file gaps.
 - [ ] NOT STARTED — Verify imported files and update migration status with evidence.
 
@@ -431,3 +431,57 @@ Known limitations recorded in [BRAIN.md](architecture/BRAIN.md) §9: in-process 
 4. [ ] NOT STARTED — Decide canonical architecture and integration boundaries, explicitly excluding Titan.
 5. [ ] NOT STARTED — Implement the smallest end-to-end collaborative OSIRIS slice using selected existing components rather than unnecessary rewrites.
 6. [ ] NOT STARTED — Expand the remaining ecosystem workstreams using the same evidence and reuse process.
+
+### 2026-12-31 — Ecosystem workstreams advanced inside the Brain package
+
+Second implementation round, still inside the existing `implementations/brain/`
+package. No new runtime dependency was added; everything below is standard
+library only and runs without a network or a model provider.
+
+Added modules:
+
+- `benchmark.py` — five fixed capability tasks with deterministic quality checks
+  and per-provider scoring (`router.complete_with` added for single-provider
+  comparison).
+- `economics.py` — per-call cost estimation, per-project budgets and spend
+  reconciliation.
+- `simulation.py` — `MANIFEST_VERSION=1`, canonical-JSON sha256 digest,
+  `build_manifest()`/`write_run()`, `verify-run` CLI, plus six new scenarios.
+- `science.py` — dimensional `Unit`/`Quantity` with affine temperature
+  conversion and a typed `ClaimLedger`.
+- `secrets.py` — credential scanning that reports only kind, path, line and a
+  length marker.
+- `sync.py` — revision-based document sync with idempotent operations, recorded
+  conflicts, explicit resolution and device revocation.
+- `fitness.py` — validated training journal with weekly aggregates, personal
+  bests, least-squares trend, load band, CSV export and confirmed deletion.
+- `catalog.py` — capability provenance, prompt-injection screening, trial
+  evidence digests and a `screened → trialled → approved/rejected` status flow.
+- `store.consume_approval` — public transactional approval consumption for
+  non-task actions, reusing the same scope-hash checks as task execution.
+- `docs/architecture/SECURITY-MODEL.md` — assets, trust boundaries, twelve
+  threats with controls and covering tests, least privilege and residual risks.
+- `.github/workflows/ecosystem-ci.yml` — the brain job now also runs pyflakes,
+  the deterministic simulation with `verify-run`, and the secret scan, and
+  uploads the run artefacts.
+
+Evidence (commands actually run on 2026-12-31, Python 3.13):
+
+- `python -m pytest implementations/brain/tests -q` → 248 passed, 1 warning.
+- `python -m pyflakes implementations/brain` → no findings.
+- `python -m implementations.brain --offline simulate` → `ok: true`,
+  18 scenarios, 173 checks passed, exit 0.
+- `python -m implementations.brain --offline verify-run <report-dir>` → `ok: true`.
+- `python -m implementations.brain --offline scan-secrets .` → `ok: true`,
+  427 files scanned, 0 findings.
+
+Honest status: benchmark, economics, science, secrets scanning, sandbox trials,
+audit trails, approval gates, authenticated boundary, fitness journal/export/
+deletion, and CI jobs are complete with evidence. Cross-device sync, the
+capability catalogue, prompt-injection defence and fitness suggestions are
+partial: the storage contracts, screening and aggregation exist, but transports,
+clients, discovery, wearable integration, charts and confidence scoring do not.
+Browser-assisted research, wearable data and hosting decisions remain blocked or
+not started. Full limitations: [BRAIN.md](architecture/BRAIN.md) §9 and
+[SECURITY-MODEL.md](architecture/SECURITY-MODEL.md) §5.
+

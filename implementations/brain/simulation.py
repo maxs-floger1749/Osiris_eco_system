@@ -1081,6 +1081,18 @@ def scenario_fitness_journal(tmp: Path) -> ScenarioResult:
                and result.facts["boris_week"]["load"] == 30.0)
     result.add("csv_export_has_header",
                result.facts["csv_head"] == "day,kind,duration_min,distance_km,load,notes")
+    unconfirmed = ""
+    try:
+        brain.delete_training("anna")
+    except ValueError as exc:
+        unconfirmed = str(exc)
+    removed = brain.delete_training("anna", confirm=True)
+    result.facts["deletion"] = {"unconfirmed_error": unconfirmed, "removed": removed}
+    result.add("deletion_requires_confirmation", "confirm=True" in unconfirmed)
+    result.add("deletion_removes_only_that_athlete",
+               removed["deleted"] == 3
+               and brain.journal.sessions("anna") == []
+               and len(brain.journal.sessions("boris")) == 1)
     return result
 
 

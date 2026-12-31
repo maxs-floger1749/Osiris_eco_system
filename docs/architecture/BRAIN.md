@@ -40,8 +40,15 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `orchestrator.BrainCore` | Single entry point: projects, goals, runs, approvals, status, export/delete | Bypass the approval gate |
 | `sandbox.CommandSandbox` | Bounded command execution: allowlist, no shell, fresh run directory, scrubbed environment, timeout with process-group kill, output cap | Guarantee OS-level isolation or run non-allowlisted binaries |
 | `runtime.BrainRuntime` | Bounded cycles over several projects, pause handling, idle skip, failure isolation, cooperative stop | Retry by itself or bypass the dispatcher |
-| `cli` (`python -m implementations.brain`) | Operator surface: init, goal, run, work, status, metrics, tasks, approvals, approve, spec, export, pause, simulate, `--offline` | Talk to the network directly |
-| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, router, sandbox, verification and approvals on temporary databases, and assert 101 invariants | Reach the network or touch a real project database |
+| `cli` (`python -m implementations.brain`) | Operator surface: init, goal, run, work, status, metrics, tasks, approvals, approve, spec, export, pause, simulate, benchmark, budget, convert, claim, scan-secrets, catalog, sync, fitness, `--offline` | Talk to the network directly |
+| `benchmark` | Fixed offline capability suite (planning, review, comparison, summary, claim verification) with deterministic quality checks and per-provider scoring | Claim model quality beyond the checks it runs |
+| `economics` | Per-call cost estimation, project budgets, spend reconciliation and quota-stop modelling | Move money or contact a billing API |
+| `science` | Dimensional `Unit`/`Quantity` arithmetic with affine temperature conversion, and a typed claim ledger (fact, sourced, calculation, hypothesis, suggestion) | Present a hypothesis as a fact |
+| `secrets` | Credential scanning with redacted findings, placeholder allow-markers, protected-directory skip | Print, store or transmit a secret value |
+| `sync` | Per-project document revisions, idempotent operations, explicit conflict resolution, device registration and revocation | Merge conflicting edits silently |
+| `fitness` | Validated training journal, weekly aggregates, personal bests, least-squares trend, acute/chronic load band, CSV export | Give medical advice |
+| `catalog` | Capability provenance (kind, version, licence, source URL), injection screening, trial evidence digests, status flow `screened → trialled → approved/rejected` | Approve a capability that has not passed a sandbox trial |
+| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 173 invariants | Reach the network or touch a real project database |
 | `server` (FastAPI) | Token-authenticated HTTP boundary with project scoping | Serve without a configured token |
 
 ## 3. Task lifecycle
@@ -158,11 +165,62 @@ python -m implementations.brain --offline simulate --report-dir /tmp/sim
 | `verification_rejects` | A stub model answer is blocked by the verifier and never reaches memory |
 | `restart_continuity` | A new process keeps spec, memory, tasks and the audit chain, and a re-run is a no-op |
 | `stress_mixed` | Seed 2026: 25 heterogeneous tasks with random DAG edges under a flaky provider — every task reaches a terminal state, dependency order holds, and a single operator recovery round clears the parked work |
+| `economics` | Budget accounting: spend is attributed per project, the quota stop is explicit, and raising the cap resumes the work |
+| `science_claims` | Temperature conversion with offsets, dimension mismatch rejection, and a claim ledger that keeps facts, calculations and hypotheses distinct |
+| `secret_scan` | A planted token is reported by file and line without its value, `.osiris_data` is never read, and a clean file passes |
+| `device_sync` | Two devices: idempotent retry, stale-base conflict that does not overwrite the server, explicit client resolution, revocation and a complete operation history |
+| `fitness_journal` | Aggregation, personal bests, rejected session kinds, athlete isolation, load band with a medical disclaimer, and CSV export |
+| `capability_trial` | Registration screening rejects an injection payload; a trial stays blocked until approved, runs once in the sandbox, records hashed evidence, and can then be approved |
 
 `tests/test_simulation.py` runs them all and adds a negative control: forcing the
 dispatcher to run serially must make the parallel check fail.
 
-### 8.2 Recovering parked work
+### 8.2 Capability, cost and research tooling
+
+```bash
+# Reproducible provider comparison; every task is offline and quality-checked
+python -m implementations.brain --offline benchmark --provider sim
+python -m implementations.brain --offline simulate --scenario economics
+
+# Budgets and spend
+python -m implementations.brain --db /tmp/brain.db budget demo --budget 1.50
+
+# Units and claims
+python -m implementations.brain --offline convert 25 degC K
+python -m implementations.brain --offline claim demo "Небо синее" --kind fact
+
+# Secret scanning (values are never printed; exit 1 on any finding)
+python -m implementations.brain --offline scan-secrets .
+
+# Capability catalogue and approval-gated sandbox trials
+python -m implementations.brain --db /tmp/brain.db catalog
+python -m implementations.brain --db /tmp/brain.db catalog \
+  --register echo-tool --version 1.0 --license MIT \
+  --source-url https://example.org/repo --entrypoint "python3 -c print(42)"
+python -m implementations.brain --db /tmp/brain.db catalog --project demo \
+  --request-trial echo-tool
+python -m implementations.brain --db /tmp/brain.db catalog --project demo \
+  --run-trial trial-echo-tool-XXXXXXXX
+python -m implementations.brain --db /tmp/brain.db catalog --approve echo-tool
+
+# Device sync: revisions, conflicts, revocation
+python -m implementations.brain --db /tmp/brain.db sync demo --device laptop
+python -m implementations.brain --db /tmp/brain.db sync demo --device laptop \
+  --document notes --base 0 --payload '{"text":"v1"}' --op op-1
+python -m implementations.brain --db /tmp/brain.db sync demo \
+  --device phone --document notes --op op-2 --resolution client
+
+# Training journal
+python -m implementations.brain --db /tmp/brain.db fitness --athlete anna \
+  --date 2026-12-30 --kind cardio --minutes 40 --distance 8 --load 120
+python -m implementations.brain --db /tmp/brain.db fitness --athlete anna --export
+```
+
+A capability trial is refused while the approval is `pending`, the approval is
+consumed exactly once, and a replay is rejected. Trial evidence stores exit
+code, timeout flag and sha256 digests of stdout/stderr, never the raw output.
+
+### 8.3 Recovering parked work
 
 Blocked tasks stay parked until an operator releases them, which keeps
 fail-closed behaviour explicit:
@@ -210,6 +268,19 @@ inside the sandbox with the limits above.
   protection against hostile code.
 - `BrainRuntime` is a library loop, not a service: no supervisor unit, restart
   policy, or metrics exporter ships with it.
+- Cross-device sync is a storage contract only: revisions, idempotency, conflict
+  records and device revocation exist, but there is no REST/WebSocket transport,
+  no offline queue on a client, no encryption of synced payloads, and no mobile
+  or desktop client.
+- The training journal records and aggregates what the operator logs. It has no
+  voice entry, no wearable integration and no coaching engine; the load band is a
+  descriptive heuristic and every summary carries a non-medical disclaimer.
+- The benchmark is a small deterministic suite that detects stubbed or empty
+  answers. It is not a model-quality benchmark and its scores must not be read as
+  accuracy figures.
+- The catalogue screens text and runs a sandboxed trial, but it cannot verify that
+  a third-party tool is honest, and the sandbox provides no OS isolation (see
+  above), so an approved trial is not a safety proof.
 - Spend is estimated from character counts (`len/4` tokens), recorded per model
   call, and enforced per project (`OSIRIS_BRAIN_MAX_COST_PER_PROJECT`) by stopping
   the run with `stop_reason: quota_exceeded`; there is no token-count quota and no

@@ -443,6 +443,9 @@ class BrainCore:
             duration_min=duration_min, distance_km=distance_km, load=load,
             notes=notes))
 
+    def delete_training(self, athlete: str, *, confirm: bool = False) -> dict[str, Any]:
+        return self.journal.delete_athlete(athlete, confirm=confirm)
+
     def training_summary(self, athlete: str, *, weeks: int = 8) -> dict[str, Any]:
         return {
             "athlete": athlete,
