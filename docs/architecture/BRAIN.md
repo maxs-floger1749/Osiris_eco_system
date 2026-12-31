@@ -427,6 +427,11 @@ inside the sandbox with the limits above.
   cursor-based and resumable via `Last-Event-ID`). There is no WebSocket channel and
   no bidirectional streaming of model tokens; voice is not part of this slice.
 - Memory retrieval is lexical, not embedding-based.
+- The release path is tested, the hosting is not: the bundle, its manifest and
+  the systemd units are covered by `test_release.py` and `test_deploy.py`, but no
+  container image is shipped, no TLS or reverse proxy is included (the server
+  binds loopback and expects a proxy you trust), and nothing has been installed
+  on a real host from this repository, so first-install friction is untested.
 - The sandbox bounds *how* a command runs, not *what* it can reach: child
   processes still see the real filesystem outside the run directory and can open
   network sockets. CPU, address-space, file-size, descriptor and process limits
