@@ -1100,7 +1100,9 @@ class BrainStore:
             row = db.execute(
                 "SELECT * FROM brain_approvals WHERE approval_id=?", (approval_id,)
             ).fetchone()
-        return dict(row)
+            record = dict(row)
+            record["votes_cast"] = self._vote_count(db, approval_id)
+        return record
 
     def decide_approval(
         self, project_id: str, approval_id: str, approved: bool,
@@ -1134,9 +1136,11 @@ class BrainStore:
             row = db.execute(
                 "SELECT * FROM brain_approvals WHERE approval_id=?", (approval_id,)
             ).fetchone()
+            record = dict(row)
+            record["votes_cast"] = self._vote_count(db, approval_id)
         if expired:
             raise ValueError("approval request has expired")
-        return dict(row)
+        return record
 
     def _decide_single(self, db: sqlite3.Connection, project_id: str,
                        approval_id: str, approved: bool, decided_by: str,
@@ -1231,7 +1235,17 @@ class BrainStore:
             raise KeyError(approval_id)
         if row["project_id"] != project_id:
             raise ProjectMismatch("approval belongs to another project")
-        return dict(row)
+        record = dict(row)
+        with self._ro() as db:
+            record["votes_cast"] = self._vote_count(db, approval_id)
+        return record
+
+    def _vote_count(self, db: sqlite3.Connection, approval_id: str) -> int:
+        row = db.execute(
+            "SELECT COUNT(*) AS n FROM brain_approval_votes WHERE approval_id=?",
+            (approval_id,),
+        ).fetchone()
+        return int(row["n"]) if row else 0
 
     def list_approvals(self, project_id: str, status: str | None = None,
                        limit: int = 50) -> list[dict[str, Any]]:

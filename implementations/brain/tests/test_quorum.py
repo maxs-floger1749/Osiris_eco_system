@@ -140,6 +140,21 @@ class QuorumTestCase(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.store.approval_votes("beta", "ap-q")
 
+    def test_vote_count_is_reported_while_the_request_is_pending(self):
+        approval = self.store.request_approval(
+            "alpha", "ap-votes", "publish_artifact", details={"artifact": "a.md"},
+            required_approvals=2)
+        first = self.store.decide_approval("alpha", approval["approval_id"], True,
+                                           "alice")
+        self.assertEqual(first["status"], "pending")
+        self.assertEqual(first["votes_cast"], 1)
+        second = self.store.decide_approval("alpha", approval["approval_id"], True,
+                                            "bob")
+        self.assertEqual(second["status"], "approved")
+        self.assertEqual(second["votes_cast"], 2)
+        fetched = self.store.get_approval("alpha", approval["approval_id"])
+        self.assertEqual(fetched["votes_cast"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
