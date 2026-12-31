@@ -30,6 +30,8 @@ Before making changes, read:
 - Contracts, environment variables and known limitations: `docs/architecture/BRAIN.md`.
 - Tests (no network, no model provider required): `python -m pytest implementations/brain/tests -q` or `python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests -q`.
 - The HTTP boundary needs `OSIRIS_BRAIN_TOKEN`; without it, mutating endpoints return 503 by design.
+- Operator entry points that need no server and no network: `python -m implementations.brain --db <path> --offline init|goal|run|work|status|metrics|spec ...`. Command tasks always run inside `implementations/brain/sandbox.py` and only after the `run_command` approval is granted.
+- When adding a Brain feature, extend the existing module and add a test in `implementations/brain/tests/`; do not create parallel stores, routers, or queues.
 
 ## Collaboration rules
 
