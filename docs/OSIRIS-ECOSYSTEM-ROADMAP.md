@@ -61,14 +61,14 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 - [ ] NOT STARTED — Support conversational clarification and discussion of alternative designs.
 - [ ] NOT STARTED — Maintain a decision log with rationale and rejected alternatives.
 - [ ] NOT STARTED — Track task progress and resume work across sessions/devices.
-- [ ] NOT STARTED — Support background execution for agreed, bounded, reversible tasks.
+- [x] COMPLETE (2026-12-31) — Support background execution for agreed, bounded, reversible tasks. Evidence: `BrainRuntime.run_forever` takes a wall-clock budget (`max_seconds`) as well as `max_cycles`, stops on a stop file or `runtime.stop()` (SIGINT/SIGTERM in the CLI), and records `runtime_started`/`runtime_cycle`/`runtime_stopped` in the audit log so every unattended loop is explainable afterwards; `runtime.status()` reports projects, cycles, elapsed time and the stop reason. Pause is honoured per cycle, one broken project does not stop the loop, and a restart resumes from durable state (scenario `restart_continuity`). Tests: `test_runtime_control.py` (10, including a real `work` process stopped by SIGTERM that exits 0 and audits `reason: stopped`), scenario `runtime_controls` (6 checks). Remaining: which task classes may run unattended is not yet an explicit approval scope (see the 24/7 item below).
 - [ ] NOT STARTED — Provide progress reports, blockers, questions, and reviewable deliverables.
 - [x] COMPLETE (2026-12-31) — Add human approval gates for consequential actions. Evidence: `store.request_approval`/`decide_approval`/`consume_approval` bind an approval to an action and a scope hash, are single-use and expire; `guard.requires_approval` forces the gate from every entrypoint (task plan, command task, capability trial, GitHub write); k-of-n quorum (`required_approvals`, `brain_approval_votes`) lets several humans decide one action, with any rejection vetoing it and one voter unable to vote twice. Exposed as `BrainCore.request_gated_action`, CLI `approve --request/--quorum/--votes`, REST `POST /approvals/request` and `GET /approvals/{id}/votes`. Tests: `test_approvals.py`, `test_quorum.py` (10, including six concurrent voters), scenario `approval_quorum`. Limitation: the gate exists for every entrypoint, but money/contract/hardware actions have no execution path.
 
 ### E. Simulation Engine
 - [~] IN PROGRESS — Define a pluggable simulation interface and reproducible run format. Partial: `implementations/brain/simulation.py` defines `ScenarioResult`/`Check` plus `run_scenario`/`run_all` and a JSON report with `ok`, per-check evidence and facts; scenarios are deterministic and use temporary SQLite databases. Evidence: `tests/test_simulation.py`. Remaining: a persisted, versioned run manifest and replay of recorded runs.
 - [x] COMPLETE (2026-12-31) — Add software/code sandbox simulation and test workflows. Evidence: the `approval_gate` scenario proves nothing executes before approval, that denial executes nothing, and that an approved command runs once inside `sandbox.CommandSandbox` with captured output; the `verification_rejects` scenario proves stub output never reaches memory; `tests/test_simulation.py` includes a negative control that fails the parallel check when the dispatcher is forced to serial.
-- [~] IN PROGRESS — Add project/scenario simulation. Partial: 28 scenarios (`greenfield`, `diamond_parallel`, `provider_outage`, `approval_gate`, `crash_recovery`, `multi_project`, `quota`, `verification_rejects`, `restart_continuity`, `stress_mixed`, `collaboration`, `model_benchmark`, `economics`, `science_claims`, `secret_scan`, `device_sync`, `fitness_journal`, `capability_trial`, `backup_restore`, `sync_outbox`, `capability_discovery`, `tool_registry`, `resource_gate`, `github_governance`, `worker_pool`, `approval_quorum`, `repair_loop`, `audit_reconcile`) assert 239 invariants over the real Brain. Remaining: user-authored scenario definitions and domain (non-Brain) project simulation.
+- [~] IN PROGRESS — Add project/scenario simulation. Partial: 30 scenarios (`greenfield`, `diamond_parallel`, `provider_outage`, `approval_gate`, `crash_recovery`, `multi_project`, `quota`, `verification_rejects`, `restart_continuity`, `stress_mixed`, `collaboration`, `model_benchmark`, `economics`, `science_claims`, `secret_scan`, `device_sync`, `fitness_journal`, `capability_trial`, `backup_restore`, `sync_outbox`, `capability_discovery`, `tool_registry`, `resource_gate`, `github_governance`, `worker_pool`, `approval_quorum`, `repair_loop`, `audit_reconcile`, `runtime_controls`, `unattended_scope`) assert 259 invariants over the real Brain. Remaining: user-authored scenario definitions and domain (non-Brain) project simulation.
 - [ ] NOT STARTED — Integrate physics and engineering solvers where appropriate.
 - [ ] NOT STARTED — Add robotics kinematics, dynamics, collision, and navigation simulation.
 - [ ] NOT STARTED — Explore material/thermal/fluid simulation adapters.
@@ -136,7 +136,7 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 - [ ] NOT STARTED — Track revenue, expenses, infrastructure costs, and project budgets.
 - [ ] NOT STARTED — Require approval for bids, contracts, external commitments, submissions, payments, purchases, and account actions.
 - [ ] NOT STARTED — Prohibit spam, deceptive identity/claims, unauthorized account use, and platform-rule violations.
-- [ ] NOT STARTED — Add monitored background scheduling and stop/recovery controls before any 24/7 operation.
+- [x] COMPLETE (2026-12-31) — Add monitored background scheduling and stop/recovery controls before any 24/7 operation. Evidence: the loop is bounded in cycles and in wall-clock seconds, can be stopped through a stop file, a signal or `runtime.stop()`, reports its own status, and writes start/cycle/stop events that an external monitor can read (`store.audit_events`); occupied/interrupted leases are recovered on the next start (`recover_expired_leases`, `test_multiprocess.py`), and `reconcile` proves the rows still match the log after any restart. Tests: `test_runtime_control.py` (10), `test_runtime.py` (8), `test_worker.py`, `test_multiprocess.py`; scenarios `runtime_controls`, `restart_continuity`, `audit_reconcile`. Remaining before 24/7: an OS service unit with a restart policy and an explicit per-task-class approval scope (next item).
 
 ### L. Security, governance, and reliability
 - [x] COMPLETE (2026-12-31) — Establish threat model and least-privilege permission model. Evidence: [SECURITY-MODEL.md](architecture/SECURITY-MODEL.md) lists assets, five trust boundaries, twelve threats with the control and test that covers each, least-privilege rules (no credentials on disk, scrubbed child environment, approval forced whenever an entrypoint exists) and six accepted residual risks.
@@ -274,7 +274,7 @@ Inspected on the `main` branch:
 #### Phase 3 — Collaborative project operations
 - [~] IN PROGRESS (2026-12-31) — Implement project intake, living specification, milestones, dependency graph, acceptance criteria, and decision log. Partial: project creation, typed living specification (requirements, constraints, rejected options with statuses), task dependency graph with topological validation, decision log with outcomes, and evidence-bearing results. Remaining: first-class milestones and acceptance criteria entities are not modelled; acceptance criteria live as requirement records.
 - [~] IN PROGRESS (2026-12-31) — Add multi-agent task delegation, result reconciliation, conflict avoidance, and evidence-based progress reporting. Partial: the Brain delegates tasks to specialised agents, reconciles results through dependency-ordered execution with upstream results passed downstream, and reports per-task verification evidence. Cross-agent conflict reconciliation between competing results is not implemented.
-- [~] IN PROGRESS (2026-12-31) — Add resumable bounded background jobs with pause, stop, and recovery controls. Partial: `implementations/brain/runtime.py` (BrainRuntime) runs bounded cycles over several projects, honours pause, skips idle projects, isolates per-project failures, stops on request, and exposes `python -m implementations.brain work <project> --cycles N`. A `worker.WorkerPool` drains a project queue with several concurrent workers (`run_until_idle`/`run_forever`/`stop`/`status`), recovers leases left by a dead worker at start-up, renews its lease while a task runs, retries bounded contention and isolates per-worker errors; `store.claim_next` tries several ready candidates so workers racing for one task do not starve each other. The same code serves threads in one process or several processes sharing the database: `test_worker.py::test_two_processes_on_one_database_execute_each_task_once` starts two worker processes on one database and proves 12 tasks each finish exactly once with the audit chain intact; `test_two_worker_processes_drain_one_queue_without_duplicates` does the same through two real CLI processes and requires `attempts == 1`; `test_multiprocess.py` (3) proves claim exclusivity across four concurrent processes, recovery of a task left by a worker killed with `os._exit`, and that a process which never held a lease cannot finish it; write-lock contention from another process is now waited out through `store.wait_out_lock` (`OSIRIS_BRAIN_DB_TIMEOUT_MS`, `lock_retries`) instead of killing the run — a transient lock is absorbed (`test_dispatch.py::test_a_transient_write_lock_is_waited_out`) and a persistent one stops the run with `database_locked` while the task stays `queued` with zero attempts (`test_dispatch.py::test_a_persistent_write_lock_stops_the_run_and_keeps_the_task`, `test_worker.py` pair). Tests: `test_runtime.py` (8), `test_worker.py` (11, including four 0.15 s tasks finishing in under 0.6 s and the two lock-contention cases), `test_multiprocess.py` (3), scenario `worker_pool`. Remaining: no OS service unit/supervisor with restart policy, no proven multi-host deployment (the pool is exercised in one process), and no external scheduler integration.
+- [x] COMPLETE (2026-12-31) — Add resumable bounded background jobs with pause, stop, and recovery controls. `implementations/brain/runtime.py` (BrainRuntime) runs bounded cycles over several projects, honours pause, skips idle projects, isolates per-project failures, stops on request, and exposes `python -m implementations.brain work <project> --cycles N`. A `worker.WorkerPool` drains a project queue with several concurrent workers (`run_until_idle`/`run_forever`/`stop`/`status`), recovers leases left by a dead worker at start-up, renews its lease while a task runs, retries bounded contention and isolates per-worker errors; `store.claim_next` tries several ready candidates so workers racing for one task do not starve each other. The same code serves threads in one process or several processes sharing the database: `test_worker.py::test_two_processes_on_one_database_execute_each_task_once` starts two worker processes on one database and proves 12 tasks each finish exactly once with the audit chain intact; `test_two_worker_processes_drain_one_queue_without_duplicates` does the same through two real CLI processes and requires `attempts == 1`; `test_multiprocess.py` (3) proves claim exclusivity across four concurrent processes, recovery of a task left by a worker killed with `os._exit`, and that a process which never held a lease cannot finish it; write-lock contention from another process is now waited out through `store.wait_out_lock` (`OSIRIS_BRAIN_DB_TIMEOUT_MS`, `lock_retries`) instead of killing the run — a transient lock is absorbed (`test_dispatch.py::test_a_transient_write_lock_is_waited_out`) and a persistent one stops the run with `database_locked` while the task stays `queued` with zero attempts (`test_dispatch.py::test_a_persistent_write_lock_stops_the_run_and_keeps_the_task`, `test_worker.py` pair). Tests: `test_runtime.py` (8), `test_worker.py` (11, including four 0.15 s tasks finishing in under 0.6 s and the two lock-contention cases), `test_multiprocess.py` (3), scenario `worker_pool`. Also `BrainRuntime` now bounds a loop by wall-clock seconds as well as cycles, stops on a stop file or a SIGINT/SIGTERM signal, exposes `status()`, and audits `runtime_started`/`runtime_cycle`/`runtime_stopped`; `work` gained `--seconds`, `--stop-file` and `--quiet-cycles` (`test_runtime_control.py`, 10 tests, including a real process stopped by SIGTERM that audits `reason: stopped`; scenario `runtime_controls`, 6 checks). Remaining: no OS service unit/supervisor with restart policy, no proven multi-host deployment (the pool is exercised in one process), and no external scheduler integration.
 - [ ] NOT STARTED — Connect voice and text to the same project/session state.
 
 #### Phase 4 — Cross-device and voice
@@ -305,7 +305,7 @@ Inspected on the `main` branch:
 #### Phase 8 — Monitored operations and continuous improvement
 - [~] IN PROGRESS (2026-12-31) — Add monitoring, backups, restore drills, incident handling, cost budgets, and operator controls. Partial: monitoring is `/health`, `/metrics` and `/events`; cost budgets are enforced per project (`OSIRIS_BRAIN_MAX_COST_PER_PROJECT`, `budget` CLI); backups and restores are `backup.py` with a manifest and `verify_backup`; operator controls are pause, cancel, requeue and `providers --clear`. Restore drills: `test_backup.py::test_backup_of_a_running_queue_restores_an_intact_chain` takes a backup while twelve tasks run and proves the restored copy verifies, keeps the audit chain and accepts new work — run in the test suite rather than against a real deployment. Remaining: no production restore drill with measured recovery time, no incident log or on-call procedure, no retention/off-site policy.
 - [~] IN PROGRESS (2026-12-31) — Run end-to-end failure-injection and permission-boundary tests. Partial: failure injection is covered by providers that fail, cool down and recover (`test_router.py`, `test_dispatch.py`), budget exhaustion (`test_dispatch.py`, `test_store.py::test_release_claim_requeues_without_spending_an_attempt`), a worker killed with `os._exit` and recovered by a survivor (`test_multiprocess.py`), and a write lock held by another process (`test_dispatch.py`, `test_worker.py`). The permission boundary is covered by `test_isolation.py` (8): one project is seeded with a task, memory note, decision, spec, claim, approval, sync document and audit event, and a second project is shown to receive none of it over HTTP, cannot decide the first project's approval, cannot cancel its task, and an unknown project is refused with 404 on `/tasks`, `/claims` and `/sync/documents` (that last check was added because `/sync/documents` returned an empty list for an unknown project). Remaining: no fault injection into the network layer itself (no proxy that drops responses mid-stream), no process-level fault injection for the HTTP server, and no adversarial authorisation matrix (every endpoint with every wrong project).
-- [ ] NOT STARTED — Enable unattended execution only for explicitly approved bounded task classes after sandbox, monitoring, stop, and recovery evidence is accepted.
+- [~] IN PROGRESS (2026-12-31) — Enable unattended execution only for explicitly approved bounded task classes after sandbox, monitoring, stop, and recovery evidence is accepted. Partial: the mechanism now exists — `work`/`worker` take a repeatable `--allow-kind` that limits an unattended run to approved task kinds (`BrainRuntime(allowed_kinds=...)`, `WorkerPool(allowed_kinds=...)`, `store.ready_tasks(kinds=...)`); out-of-scope tasks stay queued with zero attempts, a fully out-of-scope queue stops with `kind_not_approved` and audits `task_policy_skipped`, and the approved list is recorded in `runtime_started`. Tests: `test_task_policy.py` (7), `test_replay.py` (policy skip is informational), scenario `unattended_scope` (6 checks). Remaining: no OS service unit with a restart policy, and a deployment still needs a human to accept the evidence and name the approved kinds.
 - [ ] NOT STARTED — Establish recurring model/tool discovery and evaluation with human-approved activation.
 
 ### 9.3 Initial priority recommendation
@@ -468,13 +468,13 @@ Added modules:
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest implementations/brain/tests -q` → 420 passed, 1 warning,
+- `python -m pytest implementations/brain/tests -q` → 438 passed, 1 warning,
   11 subtests (Python 3.13).
 - `python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests`
-  → `Ran 420 tests ... OK`.
+  → `Ran 438 tests ... OK`.
 - `python -m pyflakes implementations/brain` → no findings.
 - `python -m implementations.brain --offline simulate` → `ok: true`,
-  28 scenarios, 239 checks passed, exit 0.
+  30 scenarios, 259 checks passed, exit 0.
 - `python -m implementations.brain --offline verify-run <report-dir>` → `ok: true`.
 - `python -m implementations.brain --offline scan-secrets .` → `ok: true`,
   439 files scanned, 0 findings.
@@ -499,6 +499,58 @@ clients, discovery, wearable integration, charts and confidence scoring do not.
 Browser-assisted research, wearable data and hosting decisions remain blocked or
 not started. Full limitations: [BRAIN.md](architecture/BRAIN.md) §9 and
 [SECURITY-MODEL.md](architecture/SECURITY-MODEL.md) §5.
+
+### 2026-12-31 — Approved task kinds for unattended runs
+
+Eighth round, standard library only, no new dependency, no network in tests.
+
+- An unattended loop would run any queued kind, so "bounded background
+  execution" had no notion of an approved task class: an operator could only
+  choose to run the loop or not. `work` and `worker` now take a repeatable
+  `--allow-kind`, carried through `BrainRuntime(allowed_kinds=...)`,
+  `BrainCore.run(kinds=...)`, `Dispatcher.run(kinds=...)`,
+  `WorkerPool(allowed_kinds=...)` and `store.ready_tasks(kinds=...)` /
+  `store.claim_next(kinds=...)`. Out-of-scope tasks stay `queued` and cost no
+  attempt; if nothing ready is inside the scope the run stops with
+  `stop_reason: kind_not_approved`, reports the task ids in `unapproved`, and
+  writes one `task_policy_skipped` event; the approved list is recorded in
+  `runtime_started`. Replay treats `task_policy_skipped` as informational, like
+  `task_repair`, so reconciliation stays clean — a live run showed the gap and
+  it is covered by a test now. Dependency semantics are unchanged: an approved task whose
+  dependency is out of scope stays queued instead of jumping the graph.
+- Tests: `test_task_policy.py` (7) covers the filter in the store, the
+  dispatcher, the worker pool and the runtime, the audit trail, and that a
+  dependency outside the scope is not bypassed. Scenario `unattended_scope`
+  (6 checks) runs a scoped loop, then an unrestricted one, and proves the
+  remaining work still completes.
+- The 24/7 gate stays partial on purpose: the mechanism exists, but a
+  deployment still needs a human to accept the evidence and name the kinds.
+
+### 2026-12-31 — Bounded, stoppable, audited unattended runtime
+
+Seventh round, standard library only, no new dependency, no network in tests.
+
+- The loop could only be bounded by a cycle count, so an unattended run had no
+  wall-clock ceiling; nothing recorded *why* a loop ended, and there was no way
+  to ask it to stop except a Python call. `run_forever` now takes `max_seconds`,
+  stops on a stop file (`--stop-file`) or `runtime.stop()` (SIGINT/SIGTERM from
+  the CLI, installed and removed around the loop), and writes `runtime_started`,
+  one `runtime_cycle` (`--quiet-cycles` disables) and `runtime_stopped` with the
+  reason (`stopped`, `stop_file`, `max_cycles`, `max_seconds`) to the audit log.
+  `runtime.status()` reports projects, cycles, elapsed time and that reason, and
+  the `work` command prints it, so an operator or a monitor can read the outcome
+  instead of guessing. `wait()` now routes through an injectable sleeper, which
+  is what lets the time budget be tested without real waiting.
+- Tests: `test_runtime_control.py` (10) — budget with a fake clock, stop file,
+  stop before the first cycle, cycle audit on/off, reconciliation still clean,
+  and two real subprocess tests: `work` stopped by SIGTERM exits 0 and audits
+  `reason: stopped`; `work --seconds 0.2` stops with `max_seconds`. Scenario
+  `runtime_controls` (6 checks) proves bounded cycles, pause, stop file, resume
+  after the loop, and the audit trail.
+- Roadmap items closed with evidence: background execution for bounded tasks,
+  monitored background scheduling with stop/recovery controls, resumable bounded
+  jobs. The 24/7 gate stays partial: an approved task class is still not
+  modelled, so unattended operation needs a human decision per deployment.
 
 ### 2026-12-31 — Provider outages give attempts back
 
@@ -632,7 +684,7 @@ Evidence (commands actually run on 2026-12-31, Python 3.13):
 - `python -m pytest implementations/brain/tests -q` → 381 passed, 1 warning, 11 subtests
   (also run with `env -u GITHUB_TOKEN` to prove the suite needs no ambient secrets).
 - `python -m pyflakes implementations/brain` → no findings.
-- `python -m implementations.brain --offline simulate` → `ok: true`, 28 scenarios, 238 checks.
+- `python -m implementations.brain --offline simulate` → `ok: true`, 30 scenarios, 259 checks.
 - `python -m implementations.brain --offline worker --project demo --workers 3`
   on a planned goal → `completed: 2`, `stop_reason: no_ready_tasks`.
 

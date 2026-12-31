@@ -140,6 +140,14 @@ class ReplayTestCase(unittest.TestCase):
         self.assertTrue(report["ok"], report)
         self.assertEqual(report["unknown_events"], 0)
 
+    def test_a_policy_skip_does_not_disturb_the_replay(self):
+        self.store.add_task("demo", "t1", "status_report", "one")
+        self.store.log_event("demo", "task_policy_skipped",
+                             {"tasks": ["t1"], "approved_kinds": ["summarization"]})
+        report = replay.reconcile(self.store, "demo")
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["unknown_events"], 0)
+
     def test_a_task_that_never_entered_the_log_is_reported(self):
         self.store.add_task("demo", "t1", "status_report", "one")
         connection = sqlite3.connect(self.db)

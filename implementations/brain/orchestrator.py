@@ -16,7 +16,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterable, Sequence
 
 from .agents import AgentRegistry, default_registry
 from .catalog import Capability, Catalog
@@ -317,12 +317,14 @@ class BrainCore:
         }
 
     def run(self, project_id: str, *, max_parallel: int | None = None,
-            max_tasks: int | None = None, goal: str = "") -> dict[str, Any]:
+            max_tasks: int | None = None, goal: str = "",
+            kinds: Iterable[str] | None = None) -> dict[str, Any]:
         report: RunReport = self.dispatcher.run(
             project_id,
             max_parallel=max_parallel,
             max_tasks=self.config.max_tasks_per_run if max_tasks is None else max_tasks,
             goal=goal,
+            kinds=kinds,
         )
         return report.to_dict()
 

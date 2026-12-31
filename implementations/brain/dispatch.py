@@ -13,7 +13,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from .agents import AgentError, AgentRegistry
 from .guard import redact_mapping
@@ -50,6 +50,7 @@ class RunReport:
     reports: list[TaskReport] = field(default_factory=list)
     awaiting_approval: list[str] = field(default_factory=list)
     recovered: dict[str, list[str]] = field(default_factory=dict)
+    unapproved: list[str] = field(default_factory=list)
     stop_reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -63,7 +64,16 @@ class RunReport:
             "completed": sum(1 for r in self.reports if r.status == "completed"),
             "failed": sum(1 for r in self.reports if r.status == "failed"),
             "deferred": sum(1 for r in self.reports if r.status == "deferred"),
+            "unapproved": list(self.unapproved),
         }
+
+
+def _approved_kinds(kinds: Iterable[str] | None) -> frozenset[str] | None:
+    """Approved task kinds, or ``None`` when the caller approved everything."""
+    if kinds is None:
+        return None
+    cleaned = {str(kind).strip() for kind in kinds if str(kind).strip()}
+    return frozenset(cleaned) or None
 
 
 class Dispatcher:
@@ -113,7 +123,8 @@ class Dispatcher:
     # -------------------------------------------------------------- run loop
     def run(self, project_id: str, max_parallel: int | None = None,
             max_tasks: int = 50, max_rounds: int = 50,
-            goal: str = "") -> RunReport:
+            goal: str = "", kinds: Iterable[str] | None = None) -> RunReport:
+        """Drain ready work; ``kinds`` limits the run to approved task kinds."""
         parallel = self.max_parallel if max_parallel is None else int(max_parallel)
         if not 1 <= parallel <= 32:
             raise ValueError("max_parallel must be between 1 and 32")
@@ -127,7 +138,7 @@ class Dispatcher:
                 self.store.recover_expired_leases, project_id,
                 attempts=self.lock_retries)
             return self._run_rounds(project_id, parallel, max_tasks, max_rounds,
-                                    goal, report)
+                                    goal, report, _approved_kinds(kinds))
         except sqlite3.OperationalError as exc:
             if not is_lock_error(exc):
                 raise
@@ -136,7 +147,8 @@ class Dispatcher:
             return report
 
     def _run_rounds(self, project_id: str, parallel: int, max_tasks: int,
-                    max_rounds: int, goal: str, report: RunReport) -> RunReport:
+                    max_rounds: int, goal: str, report: RunReport,
+                    kinds: frozenset[str] | None = None) -> RunReport:
         executed = 0
         while executed < int(max_tasks) and report.rounds < int(max_rounds):
             if self.store.is_paused():
@@ -151,6 +163,19 @@ class Dispatcher:
             if not ready:
                 report.stop_reason = "no_ready_tasks"
                 break
+            if kinds is not None:
+                approved = [task for task in ready if task["kind"] in kinds]
+                if not approved:
+                    # The queue has work, but none of it is inside the scope an
+                    # operator approved for this run.
+                    report.unapproved = sorted(task["task_id"] for task in ready)
+                    self.store.log_event(project_id, "task_policy_skipped", {
+                        "tasks": report.unapproved,
+                        "approved_kinds": sorted(kinds),
+                    })
+                    report.stop_reason = "kind_not_approved"
+                    break
+                ready = approved
             runnable, awaiting = self._partition_by_approval(project_id, ready)
             if awaiting:
                 report.awaiting_approval.extend(awaiting)

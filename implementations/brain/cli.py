@@ -8,7 +8,9 @@ from __future__ import annotations
 import argparse
 import json
 import shlex
+import signal
 import sys
+import threading
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Sequence
@@ -48,6 +50,49 @@ def _emit(payload: Any) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
 
 
+def _kinds(values: Sequence[str] | None) -> list[str]:
+    """Flatten repeated ``--allow-kind`` values, splitting on commas."""
+    kinds: list[str] = []
+    for value in values or ():
+        kinds.extend(part.strip() for part in str(value).split(",") if part.strip())
+    return kinds
+
+
+def _install_stop_handlers(runtime: BrainRuntime):
+    """Turn SIGINT/SIGTERM into a graceful stop, and return the undo callable.
+
+    Handlers can only be installed from the main thread; elsewhere the loop is
+    still stopped by ``runtime.stop()`` or a stop file.
+    """
+    def undo() -> None:
+        return None
+
+    if threading.current_thread() is not threading.main_thread():
+        return undo
+    installed: dict[int, Any] = {}
+
+    def handler(signum: int, frame: Any) -> None:
+        runtime.stop()
+
+    for name in ("SIGINT", "SIGTERM"):
+        signum = getattr(signal, name, None)
+        if signum is None:
+            continue
+        try:
+            installed[signum] = signal.signal(signum, handler)
+        except (ValueError, OSError):  # not the main thread, or unsupported
+            installed.pop(signum, None)
+
+    def restore() -> None:
+        for installed_signum, previous in installed.items():
+            try:
+                signal.signal(installed_signum, previous)
+            except (ValueError, OSError):
+                continue
+
+    return restore
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m implementations.brain",
@@ -77,6 +122,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("project", nargs="+")
     p.add_argument("--interval", type=float, default=2.0)
     p.add_argument("--cycles", type=int, default=1)
+    p.add_argument("--seconds", type=float, default=None,
+                   help="stop after this many seconds of wall-clock time")
+    p.add_argument("--stop-file", default=None,
+                   help="stop as soon as this path exists")
+    p.add_argument("--quiet-cycles", action="store_true",
+                   help="do not write a runtime_cycle audit event per cycle")
+    p.add_argument("--allow-kind", action="append", default=[], metavar="KIND",
+                   help="approved task kind for this run; repeatable, default all")
 
     p = sub.add_parser("status", help="project status snapshot")
     p.add_argument("project")
@@ -283,6 +336,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--forever", action="store_true",
                    help="poll until the queue stays idle")
     p.add_argument("--goal", default="")
+    p.add_argument("--allow-kind", action="append", default=[], metavar="KIND",
+                   help="approved task kind for this run; repeatable, default all")
 
     p = sub.add_parser("github", help="GitHub scopes and approval-gated calls")
     p.add_argument("--project", default="")
@@ -359,9 +414,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             _emit(brain.run(args.project, max_parallel=args.max_parallel,
                             max_tasks=args.max_tasks))
         elif args.command == "work":
-            runtime = BrainRuntime(brain, interval_sec=args.interval)
-            reports = runtime.run_forever(args.project, max_cycles=args.cycles)
-            _emit([report.to_dict() for report in reports])
+            runtime = BrainRuntime(brain, interval_sec=args.interval,
+                                   stop_file=args.stop_file,
+                                   cycle_audit=not args.quiet_cycles,
+                                   allowed_kinds=_kinds(args.allow_kind))
+            restore = _install_stop_handlers(runtime)
+            try:
+                reports = runtime.run_forever(args.project, max_cycles=args.cycles,
+                                              max_seconds=args.seconds)
+            finally:
+                restore()
+            _emit({"cycles": [report.to_dict() for report in reports],
+                   "status": runtime.status()})
         elif args.command == "status":
             _emit(brain.project_status(args.project))
         elif args.command == "metrics":
@@ -467,7 +531,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             from .worker import WorkerPool
 
             pool = WorkerPool(brain.dispatcher, args.project,
-                              workers=args.workers, goal=args.goal)
+                              workers=args.workers, goal=args.goal,
+                              allowed_kinds=_kinds(args.allow_kind))
             if args.forever:
                 _emit(pool.run_forever(max_cycles=args.max_tasks).to_dict())
             else:

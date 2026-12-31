@@ -23,6 +23,14 @@ APPROVAL_STATUSES = ("pending", "approved", "rejected", "expired", "consumed")
 _MAX_ID_LEN = 128
 
 
+def _kind_filter(kinds: Iterable[str] | None) -> frozenset[str] | None:
+    """Normalise an approved-kind list; ``None`` or empty means every kind."""
+    if kinds is None:
+        return None
+    cleaned = {str(kind).strip() for kind in kinds if str(kind).strip()}
+    return frozenset(cleaned) or None
+
+
 def _require_id(value: Any, name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{name} must be a non-empty string")
@@ -664,11 +672,17 @@ class BrainStore:
             dep_map = self._deps_map(db, project_id)
             return [_task_row(row, dep_map.get(row["task_id"], ())) for row in rows]
 
-    def ready_tasks(self, project_id: str, limit: int = 100) -> list[dict[str, Any]]:
-        """Queued tasks whose dependencies are all completed and that are due."""
+    def ready_tasks(self, project_id: str, limit: int = 100,
+                    kinds: Iterable[str] | None = None) -> list[dict[str, Any]]:
+        """Queued tasks whose dependencies are all completed and that are due.
+
+        ``kinds`` restricts the result to task kinds an operator approved for
+        this run; ``None`` means every kind.
+        """
         project_id = _require_id(project_id, "project_id")
         if not 1 <= int(limit) <= 1000:
             raise ValueError("limit must be between 1 and 1000")
+        allowed = _kind_filter(kinds)
         with self._ro() as db:
             self._assert_project(db, project_id)
             rows = db.execute(
@@ -676,7 +690,10 @@ class BrainStore:
                 (project_id, time.time(), int(limit)),
             ).fetchall()
             dep_map = self._deps_map(db, project_id)
-            return [_task_row(row, dep_map.get(row["task_id"], ())) for row in rows]
+            tasks = [_task_row(row, dep_map.get(row["task_id"], ())) for row in rows]
+        if allowed is None:
+            return tasks
+        return [task for task in tasks if task["kind"] in allowed]
 
     def claim_task(
         self,
@@ -755,6 +772,7 @@ class BrainStore:
         project_id: str,
         owner: str,
         lease_seconds: int = 300,
+        kinds: Iterable[str] | None = None,
     ) -> dict[str, Any] | None:
         """Claim one ready task, or return ``None``.
 
@@ -762,7 +780,7 @@ class BrainStore:
         next candidate is tried before giving up, so concurrent workers do not
         starve each other on the highest-priority task.
         """
-        ready = self.ready_tasks(project_id, limit=8)
+        ready = self.ready_tasks(project_id, limit=8, kinds=kinds)
         for candidate in ready:
             try:
                 return self.claim_task(

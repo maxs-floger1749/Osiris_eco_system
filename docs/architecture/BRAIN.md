@@ -40,7 +40,7 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `worker.WorkerPool` | Several concurrent workers drain one project queue (`run_until_idle`, `run_forever`, `stop`, `status`), recover leases of dead workers, retry contention, isolate per-worker errors | Bypass the dispatcher or verify results itself |
 | `orchestrator.BrainCore` | Single entry point: projects, goals, runs, approvals, status, export/delete | Bypass the approval gate |
 | `sandbox.CommandSandbox` | Bounded command execution: allowlist, no shell, fresh run directory, scrubbed environment, timeout with process-group kill, output cap, `resource.prlimit` limits (CPU seconds, address space, file size, open files, processes) applied from the parent | Guarantee OS-level isolation (no namespaces, no egress blocking) or run non-allowlisted binaries |
-| `runtime.BrainRuntime` | Bounded cycles over several projects, pause handling, idle skip, failure isolation, cooperative stop | Retry by itself or bypass the dispatcher |
+| `runtime.BrainRuntime` | Bounded cycles over several projects, pause handling, idle skip, failure isolation, cooperative stop; bounded by cycles and wall-clock seconds, stoppable through a stop file or SIGINT/SIGTERM, `status()` for operators, `runtime_started`/`runtime_cycle`/`runtime_stopped` audit events | Retry by itself or bypass the dispatcher |
 | `server` (`fastapi`) | Token-authenticated REST boundary: `/think`, `/projects`, `/goals`, `/run`, `/tasks`, `/tasks/cancel`, `/progress`, `/memory`, `/approvals`, `/spec`, `/metrics`, `/export`, `/tools*`, `/resources`, `/capabilities*`, `/claims*`, `/sync*`, `/projects/{id}/audit`, plus a resumable SSE feed `GET /events` (cursor via `after`/`Last-Event-ID`); domain errors map to 401/403/404/409/422 | Serve without a configured token |
 | `cli` (`python -m implementations.brain`) | Operator surface: init, goal, run, work, status, metrics, tasks, approvals, approve, spec, export, pause, simulate, benchmark, budget, convert, claim, scan-secrets, reconcile, catalog, sync, fitness, `--offline` | Talk to the network directly |
 | `benchmark` | Fixed offline capability suite (planning, review, comparison, summary, claim verification) with deterministic quality checks and per-provider scoring | Claim model quality beyond the checks it runs |
@@ -202,11 +202,37 @@ python -m implementations.brain --db /tmp/brain.db --offline init demo
 python -m implementations.brain --db /tmp/brain.db --offline goal demo "Подготовить план"
 python -m implementations.brain --db /tmp/brain.db --offline run demo
 python -m implementations.brain --db /tmp/brain.db --offline work demo --cycles 3
+# Unattended loop with a hard time budget and an operator stop file
+python -m implementations.brain --db /tmp/brain.db --offline work demo \
+  --cycles 100000 --seconds 900 --stop-file /run/osiris.stop \
+  --allow-kind summarization --allow-kind verification
 python -m implementations.brain --db /tmp/brain.db metrics demo
 
 export OSIRIS_BRAIN_TOKEN=change-me
 python -m uvicorn implementations.brain.server:app --host 127.0.0.1 --port 8090
 ```
+
+### 8.0 Unattended runtime
+
+`work` runs the queue on a loop. Three independent limits keep it inside what a
+human approved: `--cycles`, `--seconds` (wall-clock budget) and a stop file
+whose presence ends the loop on the next boundary. The time budget is checked
+between cycles, so a run can overrun it by at most one cycle. `SIGINT`/`SIGTERM` call
+`runtime.stop()`, so a service manager or an operator can interrupt a cycle
+without killing a task mid-flight — the worker's lease is renewed separately and
+an interrupted run is recovered on the next start. Each loop writes
+`runtime_started`, one `runtime_cycle` per cycle (`--quiet-cycles` disables those)
+and `runtime_stopped` with the reason (`stopped`, `stop_file`, `max_cycles`,
+`max_seconds`), and `status()` returns cycles, elapsed time and that reason, so a
+24/7 deployment can be audited after the fact instead of guessed at.
+
+The scope of an unattended run is explicit: `--allow-kind` (repeatable) on
+`work` and `worker` restricts execution to the task kinds an operator approved.
+Out-of-scope tasks stay `queued` and are not charged an attempt; if the whole
+ready queue is out of scope the run stops with `stop_reason: kind_not_approved`
+and records `task_policy_skipped`, and the approved list is stored in
+`runtime_started`. Without `--allow-kind` every kind is allowed, which is what
+an interactive `run` does.
 
 ### 8.1 Simulations
 

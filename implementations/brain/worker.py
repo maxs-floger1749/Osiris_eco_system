@@ -21,7 +21,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Iterable
 
 from .dispatch import Dispatcher, RunReport, TaskReport
 from .store import is_lock_error, wait_out_lock
@@ -66,7 +66,8 @@ class WorkerPool:
     def __init__(self, dispatcher: Dispatcher, project_id: str, *,
                  workers: int = 2, idle_sleep: float = 0.05,
                  poll_interval: float = 0.0, goal: str = "",
-                 lock_retries: int = 5) -> None:
+                 lock_retries: int = 5,
+                 allowed_kinds: Iterable[str] | None = None) -> None:
         if not 1 <= int(workers) <= 32:
             raise ValueError("workers must be between 1 and 32")
         if float(idle_sleep) < 0 or float(poll_interval) < 0:
@@ -81,6 +82,8 @@ class WorkerPool:
         self.idle_sleep = float(idle_sleep)
         self.poll_interval = float(poll_interval)
         self.goal = goal
+        self.allowed_kinds = tuple(sorted({str(kind).strip() for kind in
+                                           (allowed_kinds or ()) if str(kind).strip()}))
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._active = 0
@@ -95,6 +98,7 @@ class WorkerPool:
             "workers": self.workers,
             "active_workers": active,
             "claims": self._claims,
+            "allowed_kinds": list(self.allowed_kinds),
             "stopping": self._stop.is_set(),
         }
 
@@ -111,7 +115,8 @@ class WorkerPool:
         """Claim the next ready task and execute it; ``None`` when idle."""
         owner = f"pool-{worker}"
         task = self.store.claim_next(self.project_id, owner,
-                                     self.dispatcher.lease_seconds)
+                                     self.dispatcher.lease_seconds,
+                                     kinds=self.allowed_kinds or None)
         if task is None:
             return None
         with self._lock:
@@ -142,7 +147,8 @@ class WorkerPool:
                     self._active -= 1
             if report is None:
                 if not self._wait_out_lock(self.store.ready_tasks,
-                                           self.project_id, limit=1):
+                                           self.project_id, limit=1,
+                                           kinds=self.allowed_kinds or None):
                     return
                 contention += 1
                 if contention > 3:
@@ -195,7 +201,14 @@ class WorkerPool:
                 break
             try:
                 remaining = self._wait_out_lock(self.store.ready_tasks,
-                                                self.project_id, limit=1)
+                                                self.project_id, limit=1,
+                                                kinds=self.allowed_kinds or None)
+                if not remaining and self.allowed_kinds:
+                    pending = self._wait_out_lock(self.store.ready_tasks,
+                                                  self.project_id, limit=1)
+                    if pending:
+                        report.stop_reason = "kind_not_approved"
+                        break
             except sqlite3.OperationalError as exc:
                 if not is_lock_error(exc):
                     raise

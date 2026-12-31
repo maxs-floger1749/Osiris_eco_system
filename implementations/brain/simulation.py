@@ -1320,6 +1320,117 @@ def scenario_audit_reconcile(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_unattended_scope(tmp: Path) -> ScenarioResult:
+    """An unattended run touches only the task kinds the operator approved."""
+    result = ScenarioResult("unattended_scope")
+    brain = _brain(tmp / "scope.db", transport=ScriptedProvider())
+    brain.ensure_project("alpha", "Alpha")
+    plan = Plan(
+        goal="Анализ и отчёт",
+        summary="Разные виды задач",
+        source="sim",
+        tasks=(
+            PlannedTask("analysis-1", "analysis", "Проанализировать цель"),
+            PlannedTask("report-1", "summarization", "Собрать отчёт"),
+            PlannedTask("verify-1", "verification", "Проверить отчёт",
+                        depends_on=("report-1",)),
+        ),
+    )
+    brain.submit_goal("alpha", "Анализ и отчёт", plan=plan)
+
+    runtime = BrainRuntime(brain, interval_sec=0, allowed_kinds=["summarization"])
+    cycles = runtime.run_forever(["alpha"], max_cycles=3)
+    scoped = {task["task_id"]: task for task in brain.store.list_tasks("alpha")}
+
+    unrestricted = BrainRuntime(brain, interval_sec=0)
+    unrestricted.run_forever(["alpha"], max_cycles=3)
+    final = {task["task_id"]: task for task in brain.store.list_tasks("alpha")}
+    events = [event["event_type"] for event in brain.store.audit_events()]
+
+    result.facts.update({
+        "scoped_status": {task_id: task["status"] for task_id, task in scoped.items()},
+        "scoped_attempts": {task_id: task["attempts"] for task_id, task in scoped.items()},
+        "final_status": {task_id: task["status"] for task_id, task in final.items()},
+        "runtime_status": runtime.status(),
+        "cycles": len(cycles),
+        "policy_events": events.count("task_policy_skipped"),
+    })
+    result.add("only_the_approved_kind_ran",
+               scoped["report-1"]["status"] == "completed"
+               and scoped["analysis-1"]["status"] == "queued")
+    result.add("an_out_of_scope_task_costs_no_attempt",
+               scoped["analysis-1"]["attempts"] == 0)
+    result.add("a_dependent_stayed_queued_until_its_dependency_ran",
+               scoped["verify-1"]["status"] == "queued")
+    result.add("the_scope_was_recorded",
+               runtime.status()["allowed_kinds"] == ["summarization"]
+               and "runtime_started" in events)
+    result.add("a_later_unrestricted_run_finishes_the_rest",
+               all(task["status"] == "completed" for task in final.values()))
+    result.add("the_policy_skip_is_audited", events.count("task_policy_skipped") >= 1)
+    _common_checks(brain, result, "alpha")
+    return result
+
+
+def scenario_runtime_controls(tmp: Path) -> ScenarioResult:
+    """An unattended loop is bounded, pausable, stoppable and audited."""
+    result = ScenarioResult("runtime_controls")
+    db = tmp / "runtime.db"
+    brain = _brain(db)
+    brain.ensure_project("alpha", "Alpha")
+    brain.submit_goal("alpha", "Отчёт о состоянии", use_model=False)
+
+    stop_file = tmp / "runtime.stop"
+    runtime = BrainRuntime(brain, interval_sec=0, stop_file=stop_file)
+    bounded = runtime.run_forever(["alpha"], max_cycles=3)
+    bounded_status = runtime.status()
+
+    brain.submit_goal("alpha", "Второй отчёт", use_model=False)
+    brain.pause(True, actor="sim-operator")
+    paused_runtime = BrainRuntime(brain, interval_sec=0)
+    paused = paused_runtime.run_forever(["alpha"], max_cycles=1)
+    queued_while_paused = brain.store.task_counts("alpha")["queued"]
+    brain.pause(False, actor="sim-operator")
+
+    stopping = BrainRuntime(brain, interval_sec=0, stop_file=stop_file)
+    halted = stopping.run_forever(
+        ["alpha"], max_cycles=50,
+        on_cycle=lambda report: stop_file.write_text("operator asked", encoding="utf-8"))
+
+    resumed = BrainRuntime(brain, interval_sec=0)
+    resumed.run_forever(["alpha"], max_cycles=2)
+    final = brain.store.task_counts("alpha")
+
+    events = [event["event_type"] for event in brain.store.audit_events()]
+    result.facts.update({
+        "bounded_cycles": len(bounded),
+        "bounded_status": bounded_status,
+        "paused_cycles": len(paused),
+        "queued_while_paused": queued_while_paused,
+        "halted_cycles": len(halted),
+        "halted_status": stopping.status(),
+        "final": final,
+        "runtime_events": sorted({name for name in events
+                                  if name.startswith("runtime_")}),
+    })
+    result.add("the_cycle_count_is_bounded", len(bounded) == 3
+               and bounded_status["stop_reason"] == "max_cycles")
+    result.add("the_status_explains_the_stop",
+               bounded_status["cycles"] == 3
+               and bounded_status["elapsed_sec"] >= 0)
+    result.add("a_paused_brain_starts_no_work",
+               paused[0].projects[0]["skipped"] == "paused" and queued_while_paused > 0)
+    result.add("a_stop_file_ends_the_loop", len(halted) == 1
+               and stopping.status()["stop_reason"] == "stop_file")
+    result.add("work_resumes_after_the_loop_ends",
+               final["queued"] == 0 and final["completed"] >= 4)
+    result.add("the_loop_is_audited",
+               {"runtime_started", "runtime_cycle", "runtime_stopped"}
+               <= set(events))
+    _common_checks(brain, result, "alpha")
+    return result
+
+
 def scenario_sync_outbox(tmp: Path) -> ScenarioResult:
     """A queued write survives a stale base, a resolution and a revoked device."""
     result = ScenarioResult("sync_outbox")
@@ -1788,6 +1899,8 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "capability_trial": scenario_capability_trial,
     "backup_restore": scenario_backup_restore,
     "audit_reconcile": scenario_audit_reconcile,
+    "runtime_controls": scenario_runtime_controls,
+    "unattended_scope": scenario_unattended_scope,
     "sync_outbox": scenario_sync_outbox,
     "capability_discovery": scenario_capability_discovery,
     "tool_registry": scenario_tool_registry,

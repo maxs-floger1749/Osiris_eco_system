@@ -26,6 +26,7 @@ TASK_CANCELLED = "task_cancelled"
 TASK_BLOCKED = "task_blocked"
 TASK_BLOCKED_BY_DEPENDENCY = "task_blocked_by_dependency"
 TASK_REPAIR = "task_repair"
+TASK_POLICY_SKIPPED = "task_policy_skipped"
 
 KNOWN_TASK_EVENTS = frozenset({
     TASK_QUEUED, TASK_LEASED, TASK_LEASE_RENEWED, TASK_LEASE_EXPIRED,
@@ -33,9 +34,10 @@ KNOWN_TASK_EVENTS = frozenset({
     TASK_CANCELLED, TASK_BLOCKED, TASK_BLOCKED_BY_DEPENDENCY,
 })
 
-# Recorded for the audit trail but they describe a repair attempt, not a state
-# transition; the resulting status always arrives as task_finished.
-INFORMATIONAL_TASK_EVENTS = frozenset({TASK_REPAIR})
+# Recorded for the audit trail but they do not move a task: a repair attempt
+# reports why output was rejected, and a policy skip reports that a run declined
+# to touch a task. Any status change still arrives as a state event.
+INFORMATIONAL_TASK_EVENTS = frozenset({TASK_REPAIR, TASK_POLICY_SKIPPED})
 
 
 @dataclass(frozen=True)
