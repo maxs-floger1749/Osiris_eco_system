@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 from typing import Any, AsyncIterator
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from fastapi.responses import PlainTextResponse, StreamingResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import (JSONResponse, PlainTextResponse,
+                               StreamingResponse)
 from pydantic import BaseModel, Field
 
 from .catalog import Capability, CatalogStateError
@@ -15,6 +17,7 @@ from .tools import ToolError, ToolSpec
 from .guard import constant_time_token_match
 from .github import GitHubDenied, GitHubError, GitHubTransportError
 from . import monitoring
+from .ratelimit import RateLimiter
 from .replay import reconcile
 from .resources import ResourceBlocked
 from .orchestrator import BrainCore
@@ -47,7 +50,11 @@ def set_brain(brain: BrainCore | None) -> None:
     _brain = brain
 
 
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
 def require_token(
+    request: Request,
     x_osiris_token: str | None = Header(default=None, alias="X-Osiris-Token"),
     authorization: str | None = Header(default=None),
     brain: BrainCore = Depends(get_brain),
@@ -61,9 +68,16 @@ def require_token(
     provided = x_osiris_token
     if not provided and authorization and authorization.lower().startswith("bearer "):
         provided = authorization[7:]
-    if not constant_time_token_match(provided, config.auth_token):
-        raise HTTPException(status_code=401, detail="invalid or missing API token")
-    return brain
+    if constant_time_token_match(provided, config.auth_token):
+        return brain
+    for token in config.readonly_tokens:
+        if constant_time_token_match(provided, token):
+            if request.method not in _SAFE_METHODS:
+                raise HTTPException(
+                    status_code=403,
+                    detail="read-only token: this endpoint needs the admin token")
+            return brain
+    raise HTTPException(status_code=401, detail="invalid or missing API token")
 
 
 def _translate(exc: Exception) -> HTTPException:
@@ -281,6 +295,50 @@ class ClaimVerifyRequest(BaseModel):
     claim_id: int = Field(..., ge=1)
     by: str = Field(..., min_length=1, max_length=128)
     evidence: str = Field(..., min_length=1, max_length=4000)
+
+
+# Cheap read-only endpoints that monitors hit continuously: throttling them would
+# turn a scrape storm into a false outage.
+_RATE_LIMIT_EXEMPT = {"/health", "/healthz", "/metrics.prom"}
+
+
+def _limiter_for(brain: BrainCore) -> RateLimiter:
+    """One limiter per configured rate, rebuilt when the configuration changes."""
+    wanted = (brain.config.rate_limit_per_minute, brain.config.rate_limit_burst)
+    cached = getattr(app.state, "limiter", None)
+    if cached is None or getattr(app.state, "limiter_config", None) != wanted:
+        cached = RateLimiter(wanted[0], burst=wanted[1] or None)
+        app.state.limiter = cached
+        app.state.limiter_config = wanted
+    return cached
+
+
+def _client_key(request: Any) -> str:
+    token = (request.headers.get("x-osiris-token") or "").strip()
+    if not token:
+        authorization = (request.headers.get("authorization") or "").strip()
+        if authorization.lower().startswith("bearer "):
+            token = authorization[7:].strip()
+    if token:
+        return "token:" + hashlib.blake2b(token.encode("utf-8"),
+                                         digest_size=16).hexdigest()
+    client = getattr(request, "client", None)
+    return "ip:" + (getattr(client, "host", "") or "unknown")
+
+
+@app.middleware("http")
+async def rate_limit(request: Any, call_next: Any) -> Any:
+    brain = get_brain()
+    limiter = _limiter_for(brain)
+    if limiter.enabled and request.url.path not in _RATE_LIMIT_EXEMPT:
+        allowed, retry_after = limiter.allow(_client_key(request))
+        if not allowed:
+            return JSONResponse(
+                {"detail": "rate limit exceeded",
+                 "limit_per_minute": limiter.per_minute},
+                status_code=429,
+                headers={"Retry-After": str(max(1, int(retry_after + 0.5)))})
+    return await call_next(request)
 
 
 @app.get("/healthz")

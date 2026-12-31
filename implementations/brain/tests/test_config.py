@@ -7,7 +7,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 
-from implementations.brain.config import _bool_env, _float_env, _int_env  # noqa: E402
+from implementations.brain.config import (  # noqa: E402
+    _bool_env, _float_env, _int_env, _token_list_env)
 
 FLAG = "OSIRIS_TEST_FLAG"
 
@@ -41,6 +42,14 @@ class EnvParsingTestCase(unittest.TestCase):
         os.environ[FLAG] = "not-a-number"
         with self.assertRaises(ValueError):
             _float_env(FLAG, 1.0, 0.0, 10.0)
+
+    def test_read_only_tokens_are_cleaned_and_deduplicated(self):
+        os.environ[FLAG] = " first , second ,, first ,"
+        self.assertEqual(_token_list_env(FLAG), ("first", "second"))
+        os.environ[FLAG] = ""
+        self.assertEqual(_token_list_env(FLAG), ())
+        os.environ.pop(FLAG, None)
+        self.assertEqual(_token_list_env(FLAG), ())
 
     def test_the_default_applies_when_the_variable_is_absent(self):
         os.environ.pop(FLAG, None)

@@ -13,6 +13,8 @@ Group=osiris
 WorkingDirectory=/var/lib/osiris
 EnvironmentFile=/etc/osiris/brain.env
 Environment=OSIRIS_HOME=/var/lib/osiris
+# A client that cannot behave is throttled instead of spending the budget.
+Environment=OSIRIS_BRAIN_RATE_LIMIT_PER_MINUTE=600
 ExecStart=/usr/bin/python3 /opt/osiris/osiris-brain.pyz --db /var/lib/osiris/brain.db server --host 127.0.0.1 --port 8090
 Restart=on-failure
 RestartSec=5s

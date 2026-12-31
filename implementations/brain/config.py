@@ -58,6 +58,21 @@ def _bool_env(name: str, default: bool) -> bool:
     raise ValueError(f"{name} must be true or false (also 1/0, yes/no, on/off)")
 
 
+def _token_list_env(name: str) -> tuple[str, ...]:
+    """Read-only tokens, deduplicated, with blanks dropped.
+
+    A duplicate would only widen the read-only role to itself, but a blank entry
+    would mean "no token", so both are cleaned here rather than at the call site.
+    """
+    raw = os.getenv(name, "")
+    seen: list[str] = []
+    for part in raw.split(","):
+        token = part.strip()
+        if token and token not in seen:
+            seen.append(token)
+    return tuple(seen)
+
+
 def _allowlist_env(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
     raw = os.getenv(name)
     if raw is None:
@@ -106,6 +121,7 @@ class BrainConfig:
     max_goal_chars: int = 4000
     approval_ttl_seconds: int = 86400
     auth_token: str = ""
+    readonly_tokens: tuple[str, ...] = ()
     require_auth: bool = True
     sandbox_enabled: bool = True
     sandbox_allowlist: tuple[str, ...] = ("python", "python3")
@@ -115,6 +131,8 @@ class BrainConfig:
     offline: bool = False
     max_cost_per_project: float = 0.0
     db_busy_timeout_ms: int = 30000
+    rate_limit_per_minute: int = 0
+    rate_limit_burst: int = 0
 
     @classmethod
     def from_env(cls) -> "BrainConfig":
@@ -170,6 +188,9 @@ class BrainConfig:
                                             0.0, 0.0, 1_000_000.0),
             max_parallel=_int_env("OSIRIS_BRAIN_MAX_PARALLEL", 4, 1, 32),
             db_busy_timeout_ms=_int_env("OSIRIS_BRAIN_DB_TIMEOUT_MS", 30000, 0, 600000),
+            rate_limit_per_minute=_int_env("OSIRIS_BRAIN_RATE_LIMIT_PER_MINUTE",
+                                           0, 0, 100000),
+            rate_limit_burst=_int_env("OSIRIS_BRAIN_RATE_LIMIT_BURST", 0, 0, 100000),
             lease_seconds=_int_env("OSIRIS_BRAIN_LEASE_SECONDS", 300, 10, 86400),
             max_attempts=_int_env("OSIRIS_BRAIN_MAX_ATTEMPTS", 3, 1, 20),
             backoff_seconds=_float_env("OSIRIS_BRAIN_BACKOFF_SECONDS", 0.5, 0.0, 3600.0),
@@ -181,6 +202,7 @@ class BrainConfig:
             max_goal_chars=_int_env("OSIRIS_BRAIN_MAX_GOAL_CHARS", 4000, 16, 20000),
             approval_ttl_seconds=_int_env("OSIRIS_BRAIN_APPROVAL_TTL", 86400, 60, 2592000),
             auth_token=os.getenv("OSIRIS_BRAIN_TOKEN", "").strip(),
+            readonly_tokens=_token_list_env("OSIRIS_BRAIN_READONLY_TOKENS"),
             require_auth=_bool_env("OSIRIS_BRAIN_REQUIRE_AUTH", True),
             sandbox_enabled=_bool_env("OSIRIS_BRAIN_SANDBOX_ENABLED", True),
             sandbox_allowlist=_allowlist_env("OSIRIS_BRAIN_SANDBOX_ALLOWLIST",

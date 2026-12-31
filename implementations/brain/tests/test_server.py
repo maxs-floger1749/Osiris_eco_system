@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import sys
 import tempfile
@@ -59,6 +60,80 @@ class ServerTestCase(unittest.TestCase):
         self.assertIn("text/plain", response.headers["content-type"])
         self.assertIn("osiris_brain_up 1", response.text)
         self.assertIn('project="api"', response.text)
+
+    def test_a_read_only_token_can_read_but_not_write(self):
+        self.brain.config = dataclasses.replace(
+            self.brain.config, readonly_tokens=("read-token",))
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "api", "name": "Api"})
+        reader = {"X-Osiris-Token": "read-token"}
+        self.assertEqual(self.client.get("/projects/api/status",
+                                         headers=reader).status_code, 200)
+        self.assertEqual(self.client.get("/health", headers=reader).status_code, 200)
+        refused = self.client.post("/projects", headers=reader,
+                                   json={"project_id": "nope", "name": "Nope"})
+        self.assertEqual(refused.status_code, 403)
+        self.assertIn("read-only", refused.json()["detail"])
+        self.assertEqual(self.client.post("/goals", headers=reader,
+                                          json={"project_id": "api",
+                                                "goal": "Сделать отчёт"}).status_code,
+                         403)
+        self.assertEqual(self.client.delete("/tools/anything",
+                                            headers=reader).status_code, 403)
+        # The admin token keeps writing; the read-only role did not widen.
+        self.assertEqual(self.client.post("/projects", headers=HEADERS,
+                                          json={"project_id": "nope",
+                                                "name": "Nope"}).status_code, 200)
+
+    def test_an_unknown_token_is_still_rejected(self):
+        self.brain.config = dataclasses.replace(
+            self.brain.config, readonly_tokens=("read-token",))
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "api", "name": "Api"})
+        self.assertEqual(self.client.get("/projects/api/status",
+                                         headers={"X-Osiris-Token":
+                                                  "guess"}).status_code, 401)
+
+    def test_the_api_throttles_a_bursty_client(self):
+        self.brain.config = dataclasses.replace(
+            self.brain.config, rate_limit_per_minute=60, rate_limit_burst=2)
+        statuses = [self.client.post("/projects", headers=HEADERS,
+                                     json={"project_id": f"burst-{index}",
+                                           "name": "Burst"}).status_code
+                    for index in range(4)]
+        self.assertEqual(statuses[:2], [200, 200], statuses)
+        self.assertEqual(statuses[2:], [429, 429], statuses)
+        blocked = self.client.post("/projects", headers=HEADERS,
+                                   json={"project_id": "later", "name": "Later"})
+        self.assertEqual(blocked.status_code, 429)
+        self.assertIn("Retry-After", blocked.headers)
+        self.assertGreaterEqual(int(blocked.headers["Retry-After"]), 1)
+
+    def test_health_checks_are_not_throttled(self):
+        self.brain.config = dataclasses.replace(
+            self.brain.config, rate_limit_per_minute=60, rate_limit_burst=1)
+        for _ in range(5):
+            self.assertEqual(self.client.get("/health", headers=HEADERS).status_code,
+                             200)
+            self.assertEqual(self.client.get("/healthz", headers=HEADERS).status_code,
+                             200)
+            self.assertEqual(self.client.get("/metrics.prom",
+                                             headers=HEADERS).status_code, 200)
+
+    def test_one_client_cannot_spend_anothers_allowance(self):
+        self.brain.config = dataclasses.replace(
+            self.brain.config, rate_limit_per_minute=60, rate_limit_burst=1)
+        self.assertEqual(self.client.post("/projects", headers=HEADERS,
+                                          json={"project_id": "one",
+                                                "name": "One"}).status_code, 200)
+        self.assertEqual(self.client.post("/projects", headers=HEADERS,
+                                          json={"project_id": "two",
+                                                "name": "Two"}).status_code, 429)
+        # A request without a token has its own bucket, so it reaches the auth
+        # layer and is refused for the right reason (401, not 429).
+        anonymous = self.client.post("/projects", json={"project_id": "two",
+                                                       "name": "Two"})
+        self.assertEqual(anonymous.status_code, 401)
 
     def test_audit_endpoint_replays_a_project(self):
         self.client.post("/projects", headers=HEADERS,

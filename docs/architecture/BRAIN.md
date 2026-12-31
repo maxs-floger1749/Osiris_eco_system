@@ -37,6 +37,7 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `agents.AgentRegistry` | Task kind → agent selection; model agents and deterministic helpers | Write to the store |
 | `verification.ResultVerifier` | Deterministic acceptance checks (structure, substance, stubs, policy, secrets, evidence) plus an optional semantic review by `judge.SemanticJudge` | Trust or execute agent output |
 | `judge.SemanticJudge` | Asks a model to score an accepted answer against the task, strict JSON only, degrades to `unavailable` on any doubt, never approves what the deterministic checks refused | Replace the deterministic checks or pass an unparseable verdict |
+| `ratelimit` | Per-key token bucket at the HTTP boundary: bounded key set, injectable clock, honest `Retry-After` | Decide authorisation or persistence; it only throttles |
 | `monitoring` | Fleet health (`/healthz`, `metrics` with no project), threshold alerts (`/alerts`, `alerts`), and a Prometheus text exposition (`/metrics.prom`, `metrics --prom`) built from the existing per-project metrics, so there is no second source of truth | Replace the per-project metrics, scrape secrets, or alert on states the store cannot reach |
 | `router.ModelRouter.probe` | Calls every configured provider once and reports ok, latency, error, tokens and cost; failures cool the provider down for real work | Be run in a loop: each probe spends tokens |
 | `notify` | `sd_notify` readiness, per-cycle watchdog pings and shutdown for supervised runs; a no-op without `NOTIFY_SOCKET` | Claim liveness without loop progress: the beat comes from the loop |
@@ -471,6 +472,24 @@ python -m implementations.brain metrics                     # every project, JSO
 provider once and reports `ok`, latency, error, tokens and cost, so "is the
 provider actually reachable?" is answered before a task fails on it.
 
+Two roles exist: `OSIRIS_BRAIN_TOKEN` (admin) and the comma-separated
+`OSIRIS_BRAIN_READONLY_TOKENS`, which may call `GET` and nothing else — a
+dashboard or a monitor can be given a token that cannot start a goal, spend a
+model call or decide an approval, and a refused write says why (`403`, not a
+generic error). `/health` is unauthenticated on purpose so a liveness probe needs
+no secret; it therefore reveals provider names and the database path to anything
+that can reach the loopback port, which is why the unit binds loopback only.
+
+Every endpoint except `/health`, `/healthz` and `/metrics.prom` is rate limited
+by a token bucket keyed on a hash of the presented token (or the client address
+when no token is sent), so the token itself is never stored and one noisy client
+cannot spend another's allowance or the model budget. Set
+`OSIRIS_BRAIN_RATE_LIMIT_PER_MINUTE` (0 disables, the shipped unit sets 600) and
+optionally `OSIRIS_BRAIN_RATE_LIMIT_BURST`; a refused request gets 429 with
+`Retry-After`. The key set is bounded, because an unbounded key map is itself a
+denial of service, and the three monitoring endpoints are exempt so a scrape
+storm cannot look like an outage.
+
 The API speaks plain HTTP on loopback by default. To terminate TLS in the
 server, pass a certificate and a key:
 
@@ -536,8 +555,9 @@ inside the sandbox with the limits above.
   this repository, so first-install friction is untested. TLS can be terminated
   by the server itself (`server --https-cert --https-key`, key mode 600 or it
   refuses to start, verified by a real handshake in `test_server_https.py`), but
-  no reverse proxy, no client certificates, no HSTS and no rate limiting are
-  included.
+  no reverse proxy, no client certificates and no HSTS are included. Rate
+  limiting is in-process and per server, so it does not coordinate across hosts
+  and does not stop a distributed flood.
 - The sandbox bounds *how* a command runs, not *what* it can reach: child
   processes still see the real filesystem outside the run directory and can open
   network sockets. CPU, address-space, file-size, descriptor and process limits

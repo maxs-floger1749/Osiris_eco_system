@@ -500,6 +500,55 @@ Browser-assisted research, wearable data and hosting decisions remain blocked or
 not started. Full limitations: [BRAIN.md](architecture/BRAIN.md) §9 and
 [SECURITY-MODEL.md](architecture/SECURITY-MODEL.md) §5.
 
+### 2026-12-31 — Read-only API tokens
+
+Sixteenth round, standard library only.
+
+- One token meant one role: anything given a token to read status could also
+  start goals, spend model calls and decide approvals. Added
+  `OSIRIS_BRAIN_READONLY_TOKENS` (comma separated, blanks and duplicates
+  dropped): those tokens may call `GET`/`HEAD`/`OPTIONS` and are refused with
+  `403 read-only token` on anything that writes, so a dashboard or a monitor
+  holds a credential that cannot spend money or move an approval.
+- The comparison stays constant-time per candidate token and the admin token is
+  checked first, so the read-only list cannot widen the admin role; an unknown
+  token is still `401`, not `403`, and the response never echoes what was tried.
+- Documented the remaining exposure instead of hiding it: `/health` is
+  unauthenticated by design (liveness needs no secret) and therefore reveals
+  provider names and the database path to anything that reaches the loopback
+  port.
+
+Verification: two server tests (read-only token reads, is refused on
+`POST /projects`, `POST /goals`, `DELETE /tools/...`, admin unaffected; unknown
+token still 401), one config test (cleaning and deduplication); full suite green.
+
+### 2026-12-31 — Rate limiting at the HTTP boundary
+
+Fifteenth round, standard library only.
+
+- The API could spend the whole model budget and consume every approval in a
+  burst; nothing throttled it, and the limitations section said so. Added
+  `ratelimit.RateLimiter`: a per-key token bucket with an injectable clock (so
+  refill is tested without sleeping), a bounded key set with least-recently-used
+  eviction (an unbounded key map is itself a denial of service) and an honest
+  `Retry-After`.
+- Keys are a `blake2b` hash of the presented token, or the client address when
+  no token is sent, so the limiter never stores a credential and one client
+  cannot spend another's allowance.
+- Wired as server middleware: every endpoint except `/health`, `/healthz` and
+  `/metrics.prom` is throttled, so a scrape storm cannot be mistaken for an
+  outage; a refused request returns 429 with `Retry-After`. Configured with
+  `OSIRIS_BRAIN_RATE_LIMIT_PER_MINUTE` (0 disables) and
+  `OSIRIS_BRAIN_RATE_LIMIT_BURST`.
+- Shipped enabled rather than documented: `deploy/osiris-brain-server.service`
+  sets 600/min and `deploy-check` now fails a server unit that does not set the
+  limit, so the tested deployment path carries the control.
+
+Verification: `test_ratelimit.py` (8 unit tests: burst, refill, isolation,
+eviction, reset, negative rate), three server tests (429 after the burst with
+`Retry-After`, exempt monitoring endpoints, separate buckets per key), one
+`deploy-check` rule test; full suite green.
+
 ### 2026-12-31 — Threshold alerts and HTTPS on the API
 
 Fourteenth round, standard library only (plus the optional fastapi/uvicorn extras).

@@ -23,6 +23,7 @@ Description=x
 Type=simple
 User=osiris
 EnvironmentFile=/etc/osiris/brain.env
+Environment=OSIRIS_BRAIN_RATE_LIMIT_PER_MINUTE=600
 ExecStart=/usr/bin/python3 /opt/osiris/osiris-brain.pyz --db /var/lib/osiris/brain.db server --host 127.0.0.1 --port 8090
 Restart=on-failure
 RestartSec=5s
@@ -82,6 +83,13 @@ class UnitRulesTestCase(unittest.TestCase):
         sections = parse_unit(GOOD_SERVER)
         self.assertEqual(sections["Service"]["User"], "osiris")
         self.assertEqual(sections["Install"]["WantedBy"], "multi-user.target")
+
+    def test_a_server_unit_without_a_rate_limit_is_rejected(self):
+        text = GOOD_SERVER.replace(
+            "Environment=OSIRIS_BRAIN_RATE_LIMIT_PER_MINUTE=600\n", "")
+        problems = validate_unit_text(text, "bare.service")
+        self.assertTrue(any("RATE_LIMIT" in problem for problem in problems),
+                        problems)
 
     def test_a_good_server_unit_passes(self):
         self.assertEqual(validate_unit_text(GOOD_SERVER, "good.service"), [])

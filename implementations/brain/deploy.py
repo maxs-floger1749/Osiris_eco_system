@@ -118,6 +118,11 @@ def validate_unit_text(text: str, name: str, subcommands: set[str] | None = None
         host = args[args.index("--host") + 1] if "--host" in args else ""
         if host not in LOOPBACK_HOSTS:
             problems.append(f"{name}: server must bind a loopback address, got {host!r}")
+        environment = service.get("Environment", "")
+        if "OSIRIS_BRAIN_RATE_LIMIT_PER_MINUTE" not in environment:
+            problems.append(
+                f"{name}: set OSIRIS_BRAIN_RATE_LIMIT_PER_MINUTE in Environment= so a "
+                "runaway client cannot spend the token budget")
     if command == "work":
         for flag in ("--seconds", "--stop-file", "--allow-kind"):
             if flag not in args:
