@@ -475,6 +475,13 @@ Evidence (commands actually run on 2026-12-31, Python 3.13):
 - `python -m implementations.brain --offline scan-secrets .` → `ok: true`,
   428 files scanned, 0 findings.
 
+Pull request status: BLOCKED. The branch `feat/brain-orchestration-core` exists
+locally (19 commits on top of `main` @ `d1c2211`) but the integration token
+cannot write to `maxs-floger1749/Osiris_eco_system`: `git push` returns
+`403 Permission ... denied`, and `POST /git/refs` returns
+`403 Resource not accessible by integration`. A human must push the branch or
+grant the installation `contents: write`.
+
 Honest status: benchmark, economics, science, secrets scanning, sandbox trials,
 audit trails, approval gates, authenticated boundary, fitness journal/export/
 deletion, and CI jobs are complete with evidence. Cross-device sync, the
