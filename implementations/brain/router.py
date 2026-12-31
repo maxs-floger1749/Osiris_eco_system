@@ -36,6 +36,7 @@ class RouteResult:
     attempts: int = 0
     estimated_cost: float = 0.0
     estimated_tokens: int = 0
+    transient: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -47,6 +48,7 @@ class RouteResult:
             "latency_ms": self.latency_ms,
             "attempts": self.attempts,
             "estimated_cost": self.estimated_cost,
+            "transient": self.transient,
             "estimated_tokens": self.estimated_tokens,
         }
 
@@ -340,12 +342,14 @@ class ModelRouter:
             raise ValueError("prompt must be non-empty text")
         errors: list[str] = []
         attempts = 0
+        skipped = 0
         for spec in self._ordered(capability):
             adapter = self._adapters.get(spec.name)
             if adapter is None:
                 continue
             if not self._available(spec.name):
                 errors.append(f"{spec.name}: cooling down after repeated failures")
+                skipped += 1
                 continue
             for attempt in range(2):
                 attempts += 1
@@ -377,7 +381,10 @@ class ModelRouter:
                 )
         if not errors:
             errors.append(self._no_provider_reason(capability))
+        # No provider was called: the outcome says nothing about this task, so
+        # the caller may give the attempt back and try again later.
         return RouteResult(
+            transient=bool(skipped and not attempts),
             ok=False,
             provider="local-heuristic",
             text="",

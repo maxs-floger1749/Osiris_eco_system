@@ -695,11 +695,19 @@ def scenario_stress_mixed(tmp: Path) -> ScenarioResult:
     failures_left["count"] = 9
     runs = 0
     recoveries = 0
+    outages = 0
     stop_reasons: list[str] = []
     while runs < 10:
         run = brain.run("alpha", max_parallel=4)
         runs += 1
         stop_reasons.append(run["stop_reason"])
+        if run["stop_reason"] == "provider_unavailable" and recoveries < 5:
+            # The provider cooled down, so the tasks were deferred untouched:
+            # the operator clears the cool-down and runs again.
+            outages += 1
+            brain.reset_providers()
+            recoveries += 1
+            continue
         if not brain.store.ready_tasks("alpha"):
             blocked = brain.store.task_counts("alpha")["blocked"]
             if blocked == 0 or recoveries >= 5:
@@ -721,6 +729,7 @@ def scenario_stress_mixed(tmp: Path) -> ScenarioResult:
         > _sequence(brain, "alpha", "task_finished", task_id, "completed")
     ]
     result.facts.update({"runs": runs, "recoveries": recoveries,
+                         "outages": outages,
                          "stop_reasons": stop_reasons, "counts": counts,
                          "total": len(tasks),
                          "order_violations": order_violations[:5]})
@@ -737,6 +746,8 @@ def scenario_stress_mixed(tmp: Path) -> ScenarioResult:
                order_violations[:3])
     result.add("failures_were_retried_not_duplicated",
                len(_completed_ids(brain, "alpha")) == counts["completed"])
+    result.add("a_provider_outage_deferred_work_instead_of_blocking_it",
+               outages >= 1 and counts["completed"] == per_project, outages)
     others = {project: brain.store.task_counts(project)["queued"]
               for project in projects[1:]}
     result.facts["other_projects"] = others

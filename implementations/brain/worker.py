@@ -151,6 +151,11 @@ class WorkerPool:
                 continue
             contention = 0
             reports.append(report)
+            if report.status == "deferred":
+                # The task is queued again and ready; another claim would only be
+                # deferred as well, so leave it for a later run.
+                stop_reason.append("provider_unavailable")
+                return
             if report.status in {"failed", "lease_lost"} and self.poll_interval == 0:
                 continue
             if self.idle_sleep:

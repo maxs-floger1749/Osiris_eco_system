@@ -18,7 +18,15 @@ from .sandbox import CommandResult, CommandSandbox, SandboxError
 
 
 class AgentError(RuntimeError):
-    """An agent could not produce a result."""
+    """An agent could not produce a result.
+
+    ``transient`` marks a failure that never reached the work itself, such as a
+    provider that is cooling down; the dispatcher then gives the attempt back.
+    """
+
+    def __init__(self, message: str = "", *, transient: bool = False) -> None:
+        super().__init__(message)
+        self.transient = bool(transient)
 
 
 class TaskAgent(Protocol):
@@ -88,7 +96,8 @@ class ModelAgent:
         route = self.router.complete(self.system_prompt, prompt,
                                      capability=self.capability)
         if not route.ok:
-            raise AgentError(route.error or "no model provider available")
+            raise AgentError(route.error or "no model provider available",
+                             transient=route.transient)
         evidence = {
             "kind": "model_call",
             "provider": route.provider,

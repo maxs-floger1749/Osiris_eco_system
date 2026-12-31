@@ -62,6 +62,7 @@ class RunReport:
             "reports": [report.to_dict() for report in self.reports],
             "completed": sum(1 for r in self.reports if r.status == "completed"),
             "failed": sum(1 for r in self.reports if r.status == "failed"),
+            "deferred": sum(1 for r in self.reports if r.status == "deferred"),
         }
 
 
@@ -158,9 +159,13 @@ class Dispatcher:
                 break
             batch = runnable[: max(1, min(parallel, int(max_tasks) - executed))]
             report.rounds += 1
-            for task_report in self._run_batch(project_id, batch, goal):
+            round_reports = self._run_batch(project_id, batch, goal)
+            for task_report in round_reports:
                 report.reports.append(task_report)
                 executed += 1
+            if all(item.status == "deferred" for item in round_reports):
+                report.stop_reason = "provider_unavailable"
+                break
         if not report.stop_reason:
             if any(item.status == "skipped_budget" for item in report.reports):
                 report.stop_reason = "quota_exceeded"
@@ -266,6 +271,8 @@ class Dispatcher:
             return TaskReport(task_id, finished["status"], finished["attempts"],
                               verification=verification.to_dict())
         except AgentError as exc:
+            if exc.transient:
+                return self._defer(project_id, task, owner, fencing_token, str(exc))
             return self._fail(project_id, task, owner, fencing_token, str(exc))
         except Exception as exc:  # agent failure must not kill the queue
             return self._fail(project_id, task, owner, fencing_token,
@@ -363,6 +370,20 @@ class Dispatcher:
                               "project budget exhausted")
         return TaskReport(task["task_id"], "skipped_budget", task["attempts"],
                           "project budget exhausted")
+
+    def _defer(self, project_id: str, task: dict[str, Any], owner: str,
+               fencing_token: int, reason: str) -> TaskReport:
+        """Hand a claimed task back untouched when no provider could be called.
+
+        The attempt is returned, so an outage that lasts minutes cannot use up a
+        task's retries and block work that would have succeeded.
+        """
+        try:
+            self.store.release_claim(project_id, task["task_id"], owner,
+                                     fencing_token, reason=reason)
+        except (LeaseError, StoreError, TaskNotFound, ProjectMismatch):
+            return TaskReport(task["task_id"], "lease_lost", task["attempts"], reason)
+        return TaskReport(task["task_id"], "deferred", task["attempts"], reason)
 
     def _fail(self, project_id: str, task: dict[str, Any], owner: str,
               fencing_token: int, error: str,

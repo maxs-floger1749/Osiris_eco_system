@@ -138,6 +138,13 @@ can be held to the same rule. Every record exposes
 - The HTTP boundary requires `X-Osiris-Token` (or `Authorization: Bearer`) and
   compares tokens in constant time. With no `OSIRIS_BRAIN_TOKEN` configured the
   mutating API returns 503 instead of running unprotected.
+- A provider that is cooling down after repeated failures no longer costs a
+  task an attempt. `RouteResult.transient` marks a failure where no provider was
+  called at all; the dispatcher then releases the claim and reports the task as
+  `deferred`, so an outage that lasts minutes cannot block work that would
+  succeed. `run` stops with `stop_reason: provider_unavailable` (and a
+  `deferred` count) instead of retrying in a loop, and `WorkerPool` stops the
+  same way rather than claiming the same task again.
 - A pool of workers may share one database: claims are serialised by SQLite
   write transactions, leases carry fencing tokens, and a worker whose lease
   expired cannot finish its task. `WorkerPool` recovers abandoned leases at

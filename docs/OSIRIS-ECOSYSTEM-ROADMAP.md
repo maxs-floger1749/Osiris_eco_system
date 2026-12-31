@@ -68,7 +68,7 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 ### E. Simulation Engine
 - [~] IN PROGRESS — Define a pluggable simulation interface and reproducible run format. Partial: `implementations/brain/simulation.py` defines `ScenarioResult`/`Check` plus `run_scenario`/`run_all` and a JSON report with `ok`, per-check evidence and facts; scenarios are deterministic and use temporary SQLite databases. Evidence: `tests/test_simulation.py`. Remaining: a persisted, versioned run manifest and replay of recorded runs.
 - [x] COMPLETE (2026-12-31) — Add software/code sandbox simulation and test workflows. Evidence: the `approval_gate` scenario proves nothing executes before approval, that denial executes nothing, and that an approved command runs once inside `sandbox.CommandSandbox` with captured output; the `verification_rejects` scenario proves stub output never reaches memory; `tests/test_simulation.py` includes a negative control that fails the parallel check when the dispatcher is forced to serial.
-- [~] IN PROGRESS — Add project/scenario simulation. Partial: 28 scenarios (`greenfield`, `diamond_parallel`, `provider_outage`, `approval_gate`, `crash_recovery`, `multi_project`, `quota`, `verification_rejects`, `restart_continuity`, `stress_mixed`, `collaboration`, `model_benchmark`, `economics`, `science_claims`, `secret_scan`, `device_sync`, `fitness_journal`, `capability_trial`, `backup_restore`, `sync_outbox`, `capability_discovery`, `tool_registry`, `resource_gate`, `github_governance`, `worker_pool`, `approval_quorum`, `repair_loop`, `audit_reconcile`) assert 238 invariants over the real Brain. Remaining: user-authored scenario definitions and domain (non-Brain) project simulation.
+- [~] IN PROGRESS — Add project/scenario simulation. Partial: 28 scenarios (`greenfield`, `diamond_parallel`, `provider_outage`, `approval_gate`, `crash_recovery`, `multi_project`, `quota`, `verification_rejects`, `restart_continuity`, `stress_mixed`, `collaboration`, `model_benchmark`, `economics`, `science_claims`, `secret_scan`, `device_sync`, `fitness_journal`, `capability_trial`, `backup_restore`, `sync_outbox`, `capability_discovery`, `tool_registry`, `resource_gate`, `github_governance`, `worker_pool`, `approval_quorum`, `repair_loop`, `audit_reconcile`) assert 239 invariants over the real Brain. Remaining: user-authored scenario definitions and domain (non-Brain) project simulation.
 - [ ] NOT STARTED — Integrate physics and engineering solvers where appropriate.
 - [ ] NOT STARTED — Add robotics kinematics, dynamics, collision, and navigation simulation.
 - [ ] NOT STARTED — Explore material/thermal/fluid simulation adapters.
@@ -468,13 +468,13 @@ Added modules:
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest implementations/brain/tests -q` → 415 passed, 1 warning,
+- `python -m pytest implementations/brain/tests -q` → 420 passed, 1 warning,
   11 subtests (Python 3.13).
 - `python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests`
-  → `Ran 415 tests ... OK`.
+  → `Ran 420 tests ... OK`.
 - `python -m pyflakes implementations/brain` → no findings.
 - `python -m implementations.brain --offline simulate` → `ok: true`,
-  28 scenarios, 238 checks passed, exit 0.
+  28 scenarios, 239 checks passed, exit 0.
 - `python -m implementations.brain --offline verify-run <report-dir>` → `ok: true`.
 - `python -m implementations.brain --offline scan-secrets .` → `ok: true`,
   439 files scanned, 0 findings.
@@ -499,6 +499,24 @@ clients, discovery, wearable integration, charts and confidence scoring do not.
 Browser-assisted research, wearable data and hosting decisions remain blocked or
 not started. Full limitations: [BRAIN.md](architecture/BRAIN.md) §9 and
 [SECURITY-MODEL.md](architecture/SECURITY-MODEL.md) §5.
+
+### 2026-12-31 — Provider outages give attempts back
+
+Sixth round, standard library only, no new dependency, no network in tests.
+
+- A cooling provider used to consume task attempts. `ModelRouter` returns a
+  structured failure both when a call failed and when every candidate was
+  skipped for cool-down; the dispatcher treated both as a task failure, so an
+  outage that lasted a minute could exhaust `max_attempts` and block tasks
+  permanently. A live run showed it: two tasks blocked within 20 seconds while
+  the provider was simply unreachable. `RouteResult.transient` now marks the
+  case where no provider was called, the dispatcher releases the claim and
+  reports the task as `deferred`, and the attempt is returned. `run` and
+  `WorkerPool` stop with `stop_reason: provider_unavailable` instead of
+  claiming the same task forever, and `RunReport` counts deferred tasks. Real
+  call failures still consume attempts, as documented. Tests:
+  `test_provider_outage.py` (5), scenario `stress_mixed` now asserts that an
+  outage defers work instead of blocking it (`a_provider_outage_deferred_work_instead_of_blocking_it`).
 
 ### 2026-12-31 — Auditable state: anchored log, replay and reconciliation
 
