@@ -66,6 +66,10 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
   task and every dependent task are `blocked`, so the queue cannot spin.
 - `recover_expired_leases` requeues work abandoned by a crashed worker, which is
   what makes restarts safe.
+- Cancelling a running task deletes its lease, so the worker's `finish_task`
+  fails the fencing check and the agent's result is thrown away: the task stays
+  `cancelled`, nothing is written to memory, and the run reports `lease_lost`
+  (covered by `test_dispatch.py::test_cancelling_a_running_task_discards_the_agents_result`).
 - A result that fails verification is not dropped at once: the verifier's
   reasons and the rejected output go back to the same agent as `repair`
   context, up to `max_repairs` times (default 1, `OSIRIS_BRAIN_MAX_REPAIRS`,

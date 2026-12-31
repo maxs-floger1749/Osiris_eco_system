@@ -84,6 +84,22 @@ class RepairingAgent:
                                                 "provider": "test"}]}
 
 
+class BlockingAgent:
+    """Stays inside run() until the test releases it, then reports success."""
+
+    kinds = frozenset({"analysis"})
+
+    def __init__(self) -> None:
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def run(self, task, context):
+        self.entered.set()
+        self.release.wait(timeout=10)
+        return {"output": OUTPUT, "evidence": [{"kind": "model_call",
+                                                "provider": "test"}]}
+
+
 class DispatcherTestCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -283,6 +299,33 @@ class DispatcherTestCase(unittest.TestCase):
         self.assertNotIn("Предыдущая попытка отклонена", first)
         self.assertIn("Предыдущая попытка отклонена", second)
         self.assertIn("Отклонённый ответ", second)
+
+    def test_cancelling_a_running_task_discards_the_agents_result(self):
+        agent = BlockingAgent()
+        brain = self.brain_with(agent, max_parallel=1)
+        brain.store.create_project("p1", "Cancel")
+        brain.store.add_task("p1", "t1", "analysis", "long job")
+        report: dict = {}
+
+        def run() -> None:
+            report.update(brain.run("p1"))
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        self.assertTrue(agent.entered.wait(timeout=10), "agent never started")
+        brain.store.cancel_task("p1", "t1", note="operator stopped it")
+        agent.release.set()
+        worker.join(timeout=20)
+        self.assertFalse(worker.is_alive(), "run did not finish")
+
+        task = brain.store.get_task("p1", "t1")
+        self.assertEqual(task["status"], "cancelled")
+        self.assertIsNone(task["result"])
+        self.assertEqual(brain.store.task_counts("p1")["completed"], 0)
+        self.assertEqual(report["reports"][-1]["status"], "lease_lost")
+        self.assertNotIn("task_finished",
+                         [e["event_type"] for e in brain.store.audit_events("p1")])
+        self.assertTrue(brain.store.verify_audit_chain())
 
 
 if __name__ == "__main__":
