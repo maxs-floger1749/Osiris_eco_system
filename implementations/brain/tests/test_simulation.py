@@ -12,6 +12,55 @@ from implementations.brain import simulation  # noqa: E402
 from implementations.brain.dispatch import Dispatcher  # noqa: E402
 
 
+class RunManifestTestCase(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name) / "run"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_manifest_is_written_next_to_the_report(self):
+        report = simulation.run_scenario("greenfield", Path(self.temp.name) / "s")
+        payload = {"ok": True, "scenarios": [report.to_dict()],
+                   "checks_passed": len(report.checks), "checks_failed": []}
+        paths = simulation.write_run(self.root, payload)
+        self.assertTrue(paths["report"].is_file())
+        self.assertTrue(paths["manifest"].is_file())
+        manifest = json.loads(paths["manifest"].read_text(encoding="utf-8"))
+        self.assertEqual(manifest["manifest_version"], simulation.MANIFEST_VERSION)
+        self.assertEqual(manifest["scenarios"], ["greenfield"])
+        self.assertEqual(manifest["checks_passed"], len(report.checks))
+        self.assertTrue(manifest["python_version"])
+        self.assertTrue(manifest["assumptions"])
+
+    def test_stored_run_verifies(self):
+        report = simulation.run_scenario("greenfield", Path(self.temp.name) / "s")
+        payload = {"ok": True, "scenarios": [report.to_dict()],
+                   "checks_passed": len(report.checks), "checks_failed": []}
+        simulation.write_run(self.root, payload, seed=2026)
+        result = simulation.verify_run(self.root)
+        self.assertTrue(result["ok"], result["reasons"])
+        self.assertEqual(result["manifest"]["seed"], 2026)
+
+    def test_tampered_report_is_rejected(self):
+        report = simulation.run_scenario("greenfield", Path(self.temp.name) / "s")
+        payload = {"ok": True, "scenarios": [report.to_dict()],
+                   "checks_passed": len(report.checks), "checks_failed": []}
+        paths = simulation.write_run(self.root, payload)
+        data = json.loads(paths["report"].read_text(encoding="utf-8"))
+        data["ok"] = False
+        paths["report"].write_text(json.dumps(data), encoding="utf-8")
+        result = simulation.verify_run(self.root)
+        self.assertFalse(result["ok"])
+        self.assertIn("digest", " ".join(result["reasons"]))
+
+    def test_missing_run_is_rejected(self):
+        result = simulation.verify_run(self.root)
+        self.assertFalse(result["ok"])
+        self.assertIn("missing", " ".join(result["reasons"]))
+
+
 class SimulationTestCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

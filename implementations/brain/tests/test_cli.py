@@ -111,6 +111,33 @@ class CliTestCase(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(answered["status"], "answered")
 
+    def test_budget_reports_recorded_spend(self):
+        self.run_cli("init", "demo")
+        code, payload = self.run_cli("budget", "demo", "--budget", "1.0")
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["spent"]["cost"], 0.0)
+        self.assertEqual(payload["remaining"], 1.0)
+
+    def test_simulate_writes_and_verifies_a_run(self):
+        run_dir = str(Path(self.db).parent / "run")
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = main(["--db", self.db, "--offline", "simulate",
+                         "--scenario", "greenfield", "--report-dir", run_dir])
+        self.assertEqual(code, 0)
+        payload = json.loads(buffer.getvalue())
+        self.assertTrue(payload["artifacts"]["manifest"].endswith("manifest.json"))
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            code = main(["--db", self.db, "--offline", "verify-run", run_dir])
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(buffer.getvalue())["ok"])
+
+    def test_benchmark_without_providers_fails_closed(self):
+        self.run_cli("init", "demo")
+        code, _ = self.run_cli("benchmark")
+        self.assertEqual(code, 2)
+
     def test_report_markdown_is_human_readable(self):
         self.run_cli("init", "demo")
         buffer = io.StringIO()
