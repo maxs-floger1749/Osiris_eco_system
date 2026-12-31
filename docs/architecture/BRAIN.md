@@ -51,7 +51,7 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `fitness` | Validated training journal, weekly aggregates, personal bests, least-squares trend, acute/chronic load band, CSV export | Give medical advice |
 | `backup` | Verified database backups: SQLite backup API (WAL included), manifest with sha256/size/row counts, integrity check, confirmed restore that keeps a safety copy | Restore without confirmation or accept an unverified file |
 | `catalog` | Capability provenance (kind, version, licence, source URL), injection screening, offline discovery from a local index, weighted assessment of price/quota/reliability, trial evidence digests, status flow `screened → trialled → approved/rejected` | Approve a capability that has not passed a sandbox trial |
-| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, worker pool, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 230 invariants across 27 scenarios | Reach the network or touch a real project database |
+| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, worker pool, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 232 invariants across 27 scenarios | Reach the network or touch a real project database |
 
 ## 3. Task lifecycle
 
@@ -90,11 +90,23 @@ deciding vote flips the status inside the same transaction as the vote insert.
 Expiry is committed before the error is raised, so a late vote cannot resurrect
 an expired request. Quorum approvals are consumed exactly like single ones.
 
+Approvals the Brain opens on an agent's behalf record `requested_by = "agent"`
+(`orchestrator.AGENT_REQUESTER`): plan-level gates, tool runs, GitHub writes,
+capability trials and `memory.request_approval`. The gate then refuses a
+decision or a vote from that same identity, so an agent cannot approve itself.
+Operator-initiated requests (`request_gated_action`, CLI `approve --request`,
+`POST /approvals`) carry no requester and behave as before. Every record exposes
+`votes_cast` so a caller sees quorum progress without a second query.
+
 ## 5. Isolation, secrets, and audit
 
 - Every store and memory call takes a `project_id`; a task or approval from
   another project raises `ProjectMismatch` (HTTP 403), an unknown project raises
   `ProjectNotFound` (HTTP 404).
+- Approver identities are names supplied by the caller, not authenticated
+  principals: separation of duties stops the recorded requester from deciding,
+  but nothing binds a name to a person. The REST boundary authenticates the
+  caller with a shared token, not per-user credentials.
 - Stored memory, task results, and API output are redacted (`guard.redact_secrets`)
   before persistence; the verifier rejects results containing credential
   material.

@@ -184,6 +184,7 @@ class BrainStore:
                     decided_at REAL,
                     decided_by TEXT,
                     decision_note TEXT NOT NULL DEFAULT '',
+                    requested_by TEXT NOT NULL DEFAULT '',
                     required_approvals INTEGER NOT NULL DEFAULT 1
                 );
                 CREATE TABLE IF NOT EXISTS brain_runtime (
@@ -217,6 +218,9 @@ class BrainStore:
                 "approval_id": "TEXT",
                 "approval_action": "TEXT",
                 "idempotency_key": "TEXT",
+            })
+            self._ensure_columns(db, "brain_approvals", {
+                "requested_by": "TEXT NOT NULL DEFAULT ''",
             })
             db.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_brain_tasks_idempotency "
@@ -1073,10 +1077,14 @@ class BrainStore:
         details: dict[str, Any] | None = None,
         ttl_seconds: int = 86400,
         required_approvals: int = 1,
+        requested_by: str = "",
     ) -> dict[str, Any]:
         project_id = _require_id(project_id, "project_id")
         approval_id = _require_id(approval_id, "approval_id")
         action = _require_id(action, "action")
+        if requested_by and not requested_by.strip():
+            raise ValueError("requested_by must be a non-empty string")
+        requested_by = requested_by.strip()
         if not 60 <= int(ttl_seconds) <= 30 * 86400:
             raise ValueError("ttl_seconds must be between 60 and 2592000")
         if not 1 <= int(required_approvals) <= 10:
@@ -1089,11 +1097,11 @@ class BrainStore:
             self._assert_project(db, project_id)
             db.execute(
                 "INSERT INTO brain_approvals(approval_id, project_id, action, scope_hash, "
-                "details_json, status, requested_at, expires_at, required_approvals) "
-                "VALUES(?,?,?,?,?,'pending',?,?,?)",
+                "details_json, status, requested_at, expires_at, requested_by, "
+                "required_approvals) VALUES(?,?,?,?,?,'pending',?,?,?,?)",
                 (approval_id, project_id, action, scope_hash(action, details),
                  _canonical_json(details), now, now + int(ttl_seconds),
-                 int(required_approvals)),
+                 requested_by, int(required_approvals)),
             )
             self._append_event(db, project_id, "approval_requested",
                                {"approval_id": approval_id, "action": action})
@@ -1123,6 +1131,10 @@ class BrainStore:
                 raise ProjectMismatch("approval belongs to another project")
             if row["status"] != "pending":
                 raise ValueError("approval is no longer pending")
+            requester = str(row["requested_by"] or "")
+            if requester and requester == decided_by:
+                raise ValueError(
+                    "separation of duties: the requester cannot decide its own approval")
             if float(row["expires_at"]) <= now:
                 self._mark_expired(db, project_id, approval_id, now)
                 expired = True

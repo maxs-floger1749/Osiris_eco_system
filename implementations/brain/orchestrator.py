@@ -48,6 +48,11 @@ def _epoch(value: Any) -> float | None:
         return None
 
 
+# Every approval the Brain opens on the agent's behalf carries this requester, so
+# the gate can refuse to let the same identity approve it (separation of duties).
+AGENT_REQUESTER = "agent"
+
+
 @dataclass
 class BrainResult:
     mode: str
@@ -282,6 +287,7 @@ class BrainCore:
                 self.store.request_approval(
                     project_id, approval_id, planned.approval_action, details,
                     ttl_seconds=self.config.approval_ttl_seconds,
+                    requested_by=AGENT_REQUESTER,
                 )
                 approval_ids.append(approval_id)
             specs.append({
@@ -338,7 +344,8 @@ class BrainCore:
                              details: dict[str, Any] | None = None,
                              *, required_approvals: int = 1,
                              approval_id: str = "",
-                             ttl_seconds: int = 86400) -> dict[str, Any]:
+                             ttl_seconds: int = 86400,
+                             requested_by: str = "") -> dict[str, Any]:
         """Open an approval for a consequential action, optionally k-of-n."""
         self.store.get_project(project_id)
         approval_id = approval_id or f"gate-{action}-{uuid.uuid4().hex[:8]}"
@@ -346,7 +353,8 @@ class BrainCore:
         return self.store.request_approval(project_id, approval_id, action,
                                            details=scope,
                                            ttl_seconds=ttl_seconds,
-                                           required_approvals=required_approvals)
+                                           required_approvals=required_approvals,
+                                           requested_by=requested_by)
 
     def approval_votes(self, project_id: str, approval_id: str) -> list[dict[str, Any]]:
         return self.store.approval_votes(project_id, approval_id)
@@ -523,7 +531,8 @@ class BrainCore:
                                {"capability": name,
                                 "argv": list(capability["entrypoint"])})
         return self.store.request_approval(project_id, approval_id,
-                                           scope["action"], details=scope)
+                                           scope["action"], details=scope,
+                                           requested_by=AGENT_REQUESTER)
 
     def run_capability_trial(self, project_id: str,
                              approval_id: str) -> dict[str, Any]:
@@ -583,7 +592,8 @@ class BrainCore:
                                {"tool": name, "action": action, "argv": argv})
         if tool.requires_approval:
             record = self.store.request_approval(project_id, approval_id,
-                                                 scope["action"], details=scope)
+                                                 scope["action"], details=scope,
+                                                 requested_by=AGENT_REQUESTER)
             return {**record, "details": scope}
         return {"approval_id": "", "status": "not_required", "action": scope["action"],
                 "details": scope, "argv": argv, "tool": name}
@@ -649,7 +659,8 @@ class BrainCore:
                     "operation": operation, "repo": repo}
         approval_id = approval_id or f"gh-{operation}-{uuid.uuid4().hex[:8]}"
         record = self.store.request_approval(project_id, approval_id,
-                                             scope["action"], details=scope)
+                                             scope["action"], details=scope,
+                                             requested_by=AGENT_REQUESTER)
         return {**record, "details": scope}
 
     def run_github(self, project_id: str, approval_id: str,

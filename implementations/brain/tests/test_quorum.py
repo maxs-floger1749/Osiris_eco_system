@@ -155,6 +155,33 @@ class QuorumTestCase(unittest.TestCase):
         fetched = self.store.get_approval("alpha", approval["approval_id"])
         self.assertEqual(fetched["votes_cast"], 2)
 
+    def test_the_requester_cannot_decide_its_own_approval(self):
+        approval = self.store.request_approval(
+            "alpha", "ap-sod", "publish_artifact", details={"artifact": "a.md"},
+            requested_by="agent")
+        self.assertEqual(approval["requested_by"], "agent")
+        with self.assertRaises(ValueError):
+            self.store.decide_approval("alpha", "ap-sod", True, "agent")
+        decided = self.store.decide_approval("alpha", "ap-sod", True, "operator")
+        self.assertEqual(decided["status"], "approved")
+
+    def test_requester_may_not_vote_in_a_quorum_either(self):
+        self.store.request_approval(
+            "alpha", "ap-sod-q", "publish_artifact", details={"artifact": "a.md"},
+            required_approvals=2, requested_by="agent")
+        with self.assertRaises(ValueError):
+            self.store.decide_approval("alpha", "ap-sod-q", True, "agent")
+        self.assertEqual(self.store.decide_approval("alpha", "ap-sod-q", True,
+                                                   "alice")["votes_cast"], 1)
+
+    def test_an_empty_requester_keeps_the_old_behaviour(self):
+        self.store.request_approval("alpha", "ap-open", "publish_artifact",
+                                    details={"artifact": "a.md"})
+        record = self.store.get_approval("alpha", "ap-open")
+        self.assertEqual(record["requested_by"], "")
+        decided = self.store.decide_approval("alpha", "ap-open", True, "operator")
+        self.assertEqual(decided["status"], "approved")
+
 
 if __name__ == "__main__":
     unittest.main()

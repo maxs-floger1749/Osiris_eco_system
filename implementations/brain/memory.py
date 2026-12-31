@@ -255,7 +255,7 @@ class BrainMemory:
         approval_id = f"mem-{uuid.uuid4().hex[:16]}"
         payload = {"domain": domain, "details": str(details)[:2000]}
         store.request_approval(project_id, approval_id, action, payload,
-                               ttl_seconds=ttl_seconds)
+                               ttl_seconds=ttl_seconds, requested_by="agent")
         return approval_id
 
     def list_approvals(self, status: str = "pending", limit: int = 50,

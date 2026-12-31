@@ -1536,6 +1536,19 @@ def scenario_approval_quorum(tmp: Path) -> ScenarioResult:
     result.add("no_extra_votes_after_the_decision", duplicate is not None
                and len(store.approval_votes("alpha", "ap-two")) == 2)
     result.add("single_rejection_vetoes", veto["status"] == "rejected")
+    brain.request_gated_action("alpha", "publish_report", {"target": "docs"},
+                               approval_id="ap-sod", requested_by="agent")
+    self_approval = None
+    try:
+        store.decide_approval("alpha", "ap-sod", True, "agent")
+    except ValueError as exc:
+        self_approval = str(exc)
+    human_decision = store.decide_approval("alpha", "ap-sod", True, "alice")
+    result.add("agent_cannot_decide_an_agent_request",
+               self_approval is not None and "separation of duties" in self_approval,
+               self_approval)
+    result.add("a_human_can_still_decide",
+               human_decision["status"] == "approved")
     result.add("quorum_is_audited",
                {"approval_vote", "approval_decided"} <=
                {event["event_type"] for event in store.audit_events("alpha")}

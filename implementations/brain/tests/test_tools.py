@@ -204,6 +204,21 @@ class BrainToolIntegrationTestCase(unittest.TestCase):
         self.assertEqual(request["approval_id"], "")
         self.assertEqual(request["argv"], list(PY))
 
+    def test_the_agent_cannot_approve_the_tool_it_requested(self):
+        request = self.brain.request_tool_run("alpha", "echo-tool")
+        approval_id = request["approval_id"]
+        record = self.brain.store.get_approval("alpha", approval_id)
+        self.assertEqual(record["requested_by"], "agent")
+        with self.assertRaises(ValueError) as caught:
+            self.brain.store.decide_approval("alpha", approval_id, True,
+                                             decided_by="agent")
+        self.assertIn("separation of duties", str(caught.exception))
+        self.assertEqual(
+            self.brain.store.get_approval("alpha", approval_id)["status"], "pending")
+        self.brain.store.decide_approval("alpha", approval_id, True,
+                                         decided_by="operator")
+        self.assertTrue(self.brain.run_tool("alpha", approval_id)["sandbox"]["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()
