@@ -520,7 +520,10 @@ tests.
   very action it had requested. Tests: `test_tools.py` (agent refused, operator
   accepted, tool still executes once), `test_quorum.py` (3: single, quorum vote,
   empty requester keeps old behaviour), scenario `approval_quorum` (+2
-  invariants). Remaining limit: identities are names, not authenticated users.
+  invariants). `POST /approvals/request` accepts an optional `requested_by` so
+  an integration is held to the same rule (`test_server.py`, HTTP 400 with
+  "separation of duties"). Remaining limit: identities are names, not
+  authenticated users.
 - GitHub token seam — `GitHubClient(token_provider=...)` lets the simulation and
   the HTTP tests supply their own token instead of inheriting `GITHUB_TOKEN`.
   Before this the `github_governance` scenario and one server test silently
@@ -568,7 +571,7 @@ tests.
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest implementations/brain/tests -q` → 378 passed, 1 warning, 11 subtests
+- `python -m pytest implementations/brain/tests -q` → 379 passed, 1 warning, 11 subtests
   (also run with `env -u GITHUB_TOKEN` to prove the suite needs no ambient secrets).
 - `python -m pyflakes implementations/brain` → no findings.
 - `python -m implementations.brain --offline simulate` → `ok: true`, 27 scenarios, 230 checks.

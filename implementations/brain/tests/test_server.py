@@ -545,6 +545,27 @@ class ServerTestCase(unittest.TestCase):
             "project_id": "api", "action": "deploy", "required_approvals": 99})
         self.assertEqual(invalid.status_code, 422, invalid.text)
 
+    def test_a_requester_cannot_decide_its_own_approval_over_http(self):
+        self.brain.ensure_project("api")
+        created = self.client.post("/approvals/request", headers=HEADERS, json={
+            "project_id": "api", "action": "publish_artifact",
+            "approval_id": "ap-sod", "requested_by": "integration",
+            "details": {"artifact": "release.md"}})
+        self.assertEqual(created.status_code, 200, created.text)
+        self.assertEqual(created.json()["requested_by"], "integration")
+
+        refused = self.client.post("/approvals/decide", headers=HEADERS, json={
+            "project_id": "api", "approval_id": "ap-sod", "approved": True,
+            "decided_by": "integration"})
+        self.assertEqual(refused.status_code, 400, refused.text)
+        self.assertIn("separation of duties", refused.text)
+
+        accepted = self.client.post("/approvals/decide", headers=HEADERS, json={
+            "project_id": "api", "approval_id": "ap-sod", "approved": True,
+            "decided_by": "operator"})
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertEqual(accepted.json()["status"], "approved")
+
 
 if __name__ == "__main__":
     unittest.main()

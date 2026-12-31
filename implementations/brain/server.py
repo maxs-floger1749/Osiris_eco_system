@@ -235,6 +235,7 @@ class GatedActionRequest(BaseModel):
     required_approvals: int = Field(default=1, ge=1, le=10)
     approval_id: str = Field(default="", max_length=128)
     ttl_seconds: int = Field(default=86400, ge=60, le=2_592_000)
+    requested_by: str = Field(default="", max_length=128)
 
 
 class GitHubScopeRequest(BaseModel):
@@ -701,7 +702,8 @@ def request_approval(req: GatedActionRequest,
         return brain.request_gated_action(
             req.project_id, req.action, req.details,
             required_approvals=req.required_approvals,
-            approval_id=req.approval_id, ttl_seconds=req.ttl_seconds)
+            approval_id=req.approval_id, ttl_seconds=req.ttl_seconds,
+            requested_by=req.requested_by)
     except Exception as exc:
         raise _translate(exc) from exc
 

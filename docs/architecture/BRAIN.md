@@ -104,7 +104,9 @@ Approvals the Brain opens on an agent's behalf record `requested_by = "agent"`
 capability trials and `memory.request_approval`. The gate then refuses a
 decision or a vote from that same identity, so an agent cannot approve itself.
 Operator-initiated requests (`request_gated_action`, CLI `approve --request`,
-`POST /approvals`) carry no requester and behave as before. Every record exposes
+`POST /approvals`) carry no requester unless one is supplied; the REST body
+accepts an optional `requested_by`, so an integration that opens its own gate
+can be held to the same rule. Every record exposes
 `votes_cast` so a caller sees quorum progress without a second query.
 
 ## 5. Isolation, secrets, and audit
