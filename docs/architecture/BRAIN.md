@@ -273,7 +273,31 @@ python -m implementations.brain --offline simulate --report-dir /tmp/sim
 `tests/test_simulation.py` runs them all and adds a negative control: forcing the
 dispatcher to run serially must make the parallel check fail.
 
-### 8.2 Capability, cost and research tooling
+### 8.2 Building and deploying
+
+The Brain ships as one file. `build` stages the package and writes
+`dist/osiris-brain-<version>.pyz` plus `manifest.json`; the archive is built with
+sorted members and fixed timestamps, so the same sources give byte-identical
+bytes. `verify-release` recomputes every hash and then runs the bundle's own
+`init`, `status` and `simulate`, so a release is only accepted when the artifact
+executed.
+
+```
+python -m implementations.brain --offline build --out dist
+python -m implementations.brain --offline verify-release --dir dist
+python -m implementations.brain --offline deploy-check --dir deploy
+```
+
+The bundle is the whole system: `python osiris-brain-0.1.0.pyz server --port 8090`
+serves the API (uvicorn imported lazily, `--db` exported as `OSIRIS_BRAIN_DB`),
+and the same file runs `work`, `worker`, `simulate`, `reconcile` and
+`verify-release`. `deploy/` holds the systemd units and the environment
+template; `deploy.py` checks them against the real CLI parser and the safety
+rules (non-root, restart policy, hardening, `--db` inside `ReadWritePaths`,
+loopback bind, bounded scoped worker), and `deploy-check` exits non-zero when a
+unit drifts.
+
+### 8.3 Capability, cost and research tooling
 
 ```bash
 # Reproducible provider comparison; every task is offline and quality-checked
@@ -341,7 +365,7 @@ A capability trial is refused while the approval is `pending`, the approval is
 consumed exactly once, and a replay is rejected. Trial evidence stores exit
 code, timeout flag and sha256 digests of stdout/stderr, never the raw output.
 
-### 8.3 Recovering parked work
+### 8.4 Recovering parked work
 
 Blocked tasks stay parked until an operator releases them, which keeps
 fail-closed behaviour explicit:

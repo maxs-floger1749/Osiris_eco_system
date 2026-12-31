@@ -31,6 +31,7 @@ jobs:
               - 'apps/all-source/**'
             brain:
               - 'implementations/brain/**'
+              - 'deploy/**'
 
   test-osiris:
     needs: changes
@@ -97,6 +98,12 @@ jobs:
           python -m implementations.brain --offline simulate \
             --report-dir .ci-artifacts/simulation | tee .ci-artifacts/simulation.json
           python -m implementations.brain --offline verify-run .ci-artifacts/simulation
+      - name: Build the release bundle and run it
+        run: |
+          python -m implementations.brain --offline build --out dist | tee .ci-artifacts/build.json
+          python -m implementations.brain --offline verify-release --dir dist
+      - name: Validate the shipped systemd units
+        run: python -m implementations.brain --offline deploy-check --dir deploy
       - name: Secret scan (values are never printed)
         run: python -m implementations.brain --offline scan-secrets .
       - name: Upload simulation evidence

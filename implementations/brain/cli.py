@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import signal
 import sys
@@ -16,6 +17,8 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .backup import BackupError, create_backup, restore_backup, verify_backup
+from .deploy import validate_units
+from .release import ReleaseError, release, verify_release
 from .replay import reconcile, reconcile_all
 from .config import BrainConfig
 from .benchmark import run_benchmark
@@ -48,6 +51,23 @@ def _csv(value: str, default: str = "") -> tuple[str, ...]:
 
 def _emit(payload: Any) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
+
+
+def _serve(args: argparse.Namespace) -> int:
+    """Run the HTTP API from this bundle, without a separate uvicorn command."""
+    try:
+        import uvicorn
+    except ModuleNotFoundError:
+        _emit({"ok": False, "error": "uvicorn is not installed: "
+               "pip install -r implementations/brain/requirements.txt"})
+        return 2
+    if args.db:
+        # The API builds its Brain lazily from the environment.
+        os.environ["OSIRIS_BRAIN_DB"] = str(Path(args.db).expanduser())
+    from .server import app
+
+    uvicorn.run(app, host=args.host, port=int(args.port), log_level="info")
+    return 0
 
 
 def _kinds(values: Sequence[str] | None) -> list[str]:
@@ -301,6 +321,24 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("file")
     p.add_argument("--confirm", action="store_true")
 
+    p = sub.add_parser("server",
+                       help="serve the HTTP API (needs the optional fastapi/uvicorn extras)")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8090)
+
+    p = sub.add_parser("deploy-check",
+                       help="validate the shipped systemd units")
+    p.add_argument("--dir", default="deploy")
+
+    p = sub.add_parser("build", help="build a runnable release bundle and manifest")
+    p.add_argument("--out", default="dist", help="output directory for the bundle")
+    p.add_argument("--no-verify", action="store_true",
+                   help="skip running the built bundle")
+
+    p = sub.add_parser("verify-release",
+                       help="verify hashes and run a built bundle")
+    p.add_argument("--dir", default="dist", help="directory holding the release")
+
     p = sub.add_parser("verify-run", help="check a stored simulation run manifest")
     p.add_argument("directory")
 
@@ -396,6 +434,29 @@ def main(argv: Sequence[str] | None = None) -> int:
                                               for name, path in paths.items()}}
         _emit(report)
         return 0 if report["ok"] else 1
+    if args.command == "server":
+        return _serve(args)
+    if args.command == "deploy-check":
+        report = validate_units(Path(args.dir))
+        _emit(report)
+        return 0 if report["ok"] else 1
+    if args.command == "build":
+        try:
+            payload = release(Path(args.out), verify=not args.no_verify)
+        except ReleaseError as exc:
+            _emit({"ok": False, "error": str(exc)})
+            return 1
+        _emit(payload)
+        return 0 if (payload["verification"] is None
+                     or payload["verification"]["ok"]) else 1
+    if args.command == "verify-release":
+        try:
+            report = verify_release(Path(args.dir))
+        except ReleaseError as exc:
+            _emit({"ok": False, "error": str(exc)})
+            return 1
+        _emit(report)
+        return 0 if report["ok"] and report["ran"] else 1
     if args.command == "verify-run":
         from . import simulation
 

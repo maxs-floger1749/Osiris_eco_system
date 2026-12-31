@@ -1,0 +1,46 @@
+[Unit]
+Description=OSIRIS Brain bounded unattended worker
+Documentation=file:/opt/osiris/deploy/README.md
+After=osiris-brain-server.service
+# Each start is one bounded run; systemd restarts it only after the budget ends.
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=osiris
+Group=osiris
+WorkingDirectory=/var/lib/osiris
+EnvironmentFile=/etc/osiris/brain.env
+Environment=OSIRIS_HOME=/var/lib/osiris
+# The stop file is the operator's brake: `touch /run/osiris/stop` ends the run
+# at the next cycle boundary, without killing a task that is mid-flight.
+RuntimeDirectory=osiris
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/python3 /opt/osiris/osiris-brain.pyz --db /var/lib/osiris/brain.db work %i --interval 5 --cycles 100000 --seconds 3300 --stop-file /run/osiris/stop --allow-kind ${OSIRIS_ALLOWED_KINDS}
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=120s
+KillSignal=SIGTERM
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/osiris /run/osiris
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=osiris-brain-worker
+
+[Install]
+WantedBy=multi-user.target

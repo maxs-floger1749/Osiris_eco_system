@@ -274,7 +274,7 @@ Inspected on the `main` branch:
 #### Phase 3 — Collaborative project operations
 - [~] IN PROGRESS (2026-12-31) — Implement project intake, living specification, milestones, dependency graph, acceptance criteria, and decision log. Partial: project creation, typed living specification (requirements, constraints, rejected options with statuses), task dependency graph with topological validation, decision log with outcomes, and evidence-bearing results. Remaining: first-class milestones and acceptance criteria entities are not modelled; acceptance criteria live as requirement records.
 - [~] IN PROGRESS (2026-12-31) — Add multi-agent task delegation, result reconciliation, conflict avoidance, and evidence-based progress reporting. Partial: the Brain delegates tasks to specialised agents, reconciles results through dependency-ordered execution with upstream results passed downstream, and reports per-task verification evidence. Cross-agent conflict reconciliation between competing results is not implemented.
-- [x] COMPLETE (2026-12-31) — Add resumable bounded background jobs with pause, stop, and recovery controls. `implementations/brain/runtime.py` (BrainRuntime) runs bounded cycles over several projects, honours pause, skips idle projects, isolates per-project failures, stops on request, and exposes `python -m implementations.brain work <project> --cycles N`. A `worker.WorkerPool` drains a project queue with several concurrent workers (`run_until_idle`/`run_forever`/`stop`/`status`), recovers leases left by a dead worker at start-up, renews its lease while a task runs, retries bounded contention and isolates per-worker errors; `store.claim_next` tries several ready candidates so workers racing for one task do not starve each other. The same code serves threads in one process or several processes sharing the database: `test_worker.py::test_two_processes_on_one_database_execute_each_task_once` starts two worker processes on one database and proves 12 tasks each finish exactly once with the audit chain intact; `test_two_worker_processes_drain_one_queue_without_duplicates` does the same through two real CLI processes and requires `attempts == 1`; `test_multiprocess.py` (3) proves claim exclusivity across four concurrent processes, recovery of a task left by a worker killed with `os._exit`, and that a process which never held a lease cannot finish it; write-lock contention from another process is now waited out through `store.wait_out_lock` (`OSIRIS_BRAIN_DB_TIMEOUT_MS`, `lock_retries`) instead of killing the run — a transient lock is absorbed (`test_dispatch.py::test_a_transient_write_lock_is_waited_out`) and a persistent one stops the run with `database_locked` while the task stays `queued` with zero attempts (`test_dispatch.py::test_a_persistent_write_lock_stops_the_run_and_keeps_the_task`, `test_worker.py` pair). Tests: `test_runtime.py` (8), `test_worker.py` (11, including four 0.15 s tasks finishing in under 0.6 s and the two lock-contention cases), `test_multiprocess.py` (3), scenario `worker_pool`. Also `BrainRuntime` now bounds a loop by wall-clock seconds as well as cycles, stops on a stop file or a SIGINT/SIGTERM signal, exposes `status()`, and audits `runtime_started`/`runtime_cycle`/`runtime_stopped`; `work` gained `--seconds`, `--stop-file` and `--quiet-cycles` (`test_runtime_control.py`, 10 tests, including a real process stopped by SIGTERM that audits `reason: stopped`; scenario `runtime_controls`, 6 checks). Remaining: no OS service unit/supervisor with restart policy, no proven multi-host deployment (the pool is exercised in one process), and no external scheduler integration.
+- [x] COMPLETE (2026-12-31) — Add resumable bounded background jobs with pause, stop, and recovery controls. `implementations/brain/runtime.py` (BrainRuntime) runs bounded cycles over several projects, honours pause, skips idle projects, isolates per-project failures, stops on request, and exposes `python -m implementations.brain work <project> --cycles N`. A `worker.WorkerPool` drains a project queue with several concurrent workers (`run_until_idle`/`run_forever`/`stop`/`status`), recovers leases left by a dead worker at start-up, renews its lease while a task runs, retries bounded contention and isolates per-worker errors; `store.claim_next` tries several ready candidates so workers racing for one task do not starve each other. The same code serves threads in one process or several processes sharing the database: `test_worker.py::test_two_processes_on_one_database_execute_each_task_once` starts two worker processes on one database and proves 12 tasks each finish exactly once with the audit chain intact; `test_two_worker_processes_drain_one_queue_without_duplicates` does the same through two real CLI processes and requires `attempts == 1`; `test_multiprocess.py` (3) proves claim exclusivity across four concurrent processes, recovery of a task left by a worker killed with `os._exit`, and that a process which never held a lease cannot finish it; write-lock contention from another process is now waited out through `store.wait_out_lock` (`OSIRIS_BRAIN_DB_TIMEOUT_MS`, `lock_retries`) instead of killing the run — a transient lock is absorbed (`test_dispatch.py::test_a_transient_write_lock_is_waited_out`) and a persistent one stops the run with `database_locked` while the task stays `queued` with zero attempts (`test_dispatch.py::test_a_persistent_write_lock_stops_the_run_and_keeps_the_task`, `test_worker.py` pair). Tests: `test_runtime.py` (8), `test_worker.py` (11, including four 0.15 s tasks finishing in under 0.6 s and the two lock-contention cases), `test_multiprocess.py` (3), scenario `worker_pool`. Also `BrainRuntime` now bounds a loop by wall-clock seconds as well as cycles, stops on a stop file or a SIGINT/SIGTERM signal, exposes `status()`, and audits `runtime_started`/`runtime_cycle`/`runtime_stopped`; `work` gained `--seconds`, `--stop-file` and `--quiet-cycles` (`test_runtime_control.py`, 10 tests, including a real process stopped by SIGTERM that audits `reason: stopped`; scenario `runtime_controls`, 6 checks). Remaining: no proven multi-host deployment (the pool is exercised in one process) and no external scheduler integration; the OS service units now ship in `deploy/` with `Restart=on-failure`, `StartLimitBurst`, hardening, a stop file and an approved-kind scope, and `deploy-check` validates them against the real CLI (`test_deploy.py`).
 - [ ] NOT STARTED — Connect voice and text to the same project/session state.
 
 #### Phase 4 — Cross-device and voice
@@ -305,7 +305,7 @@ Inspected on the `main` branch:
 #### Phase 8 — Monitored operations and continuous improvement
 - [~] IN PROGRESS (2026-12-31) — Add monitoring, backups, restore drills, incident handling, cost budgets, and operator controls. Partial: monitoring is `/health`, `/metrics` and `/events`; cost budgets are enforced per project (`OSIRIS_BRAIN_MAX_COST_PER_PROJECT`, `budget` CLI); backups and restores are `backup.py` with a manifest and `verify_backup`; operator controls are pause, cancel, requeue and `providers --clear`. Restore drills: `test_backup.py::test_backup_of_a_running_queue_restores_an_intact_chain` takes a backup while twelve tasks run and proves the restored copy verifies, keeps the audit chain and accepts new work — run in the test suite rather than against a real deployment. Remaining: no production restore drill with measured recovery time, no incident log or on-call procedure, no retention/off-site policy.
 - [~] IN PROGRESS (2026-12-31) — Run end-to-end failure-injection and permission-boundary tests. Partial: failure injection is covered by providers that fail, cool down and recover (`test_router.py`, `test_dispatch.py`), budget exhaustion (`test_dispatch.py`, `test_store.py::test_release_claim_requeues_without_spending_an_attempt`), a worker killed with `os._exit` and recovered by a survivor (`test_multiprocess.py`), and a write lock held by another process (`test_dispatch.py`, `test_worker.py`). The permission boundary is covered by `test_isolation.py` (8): one project is seeded with a task, memory note, decision, spec, claim, approval, sync document and audit event, and a second project is shown to receive none of it over HTTP, cannot decide the first project's approval, cannot cancel its task, and an unknown project is refused with 404 on `/tasks`, `/claims` and `/sync/documents` (that last check was added because `/sync/documents` returned an empty list for an unknown project). Remaining: no fault injection into the network layer itself (no proxy that drops responses mid-stream), no process-level fault injection for the HTTP server, and no adversarial authorisation matrix (every endpoint with every wrong project).
-- [~] IN PROGRESS (2026-12-31) — Enable unattended execution only for explicitly approved bounded task classes after sandbox, monitoring, stop, and recovery evidence is accepted. Partial: the mechanism now exists — `work`/`worker` take a repeatable `--allow-kind` that limits an unattended run to approved task kinds (`BrainRuntime(allowed_kinds=...)`, `WorkerPool(allowed_kinds=...)`, `store.ready_tasks(kinds=...)`); out-of-scope tasks stay queued with zero attempts, a fully out-of-scope queue stops with `kind_not_approved` and audits `task_policy_skipped`, and the approved list is recorded in `runtime_started`. Tests: `test_task_policy.py` (7), `test_replay.py` (policy skip is informational), scenario `unattended_scope` (6 checks). Remaining: no OS service unit with a restart policy, and a deployment still needs a human to accept the evidence and name the approved kinds.
+- [~] IN PROGRESS (2026-12-31) — Enable unattended execution only for explicitly approved bounded task classes after sandbox, monitoring, stop, and recovery evidence is accepted. Partial: the mechanism now exists — `work`/`worker` take a repeatable `--allow-kind` that limits an unattended run to approved task kinds (`BrainRuntime(allowed_kinds=...)`, `WorkerPool(allowed_kinds=...)`, `store.ready_tasks(kinds=...)`); out-of-scope tasks stay queued with zero attempts, a fully out-of-scope queue stops with `kind_not_approved` and audits `task_policy_skipped`, and the approved list is recorded in `runtime_started`. Tests: `test_task_policy.py` (7), `test_replay.py` (policy skip is informational), scenario `unattended_scope` (6 checks). The OS service units now exist (`deploy/osiris-brain-worker@.service`: `Restart=on-failure`, `StartLimitBurst`, `ProtectSystem=strict`, `RuntimeDirectory` for the stop file, `--seconds` budget, `--allow-kind ${OSIRIS_ALLOWED_KINDS}`), and `deploy-check` fails the build if a unit drifts from the CLI or from the safety rules (`test_deploy.py`, 17). Remaining: a deployment still needs a human to accept the evidence and name the approved kinds.
 - [ ] NOT STARTED — Establish recurring model/tool discovery and evaluation with human-approved activation.
 
 ### 9.3 Initial priority recommendation
@@ -468,10 +468,10 @@ Added modules:
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest implementations/brain/tests -q` → 438 passed, 1 warning,
+- `python -m pytest implementations/brain/tests -q` → 467 passed, 1 warning,
   11 subtests (Python 3.13).
 - `python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests`
-  → `Ran 438 tests ... OK`.
+  → `Ran 467 tests ... OK`.
 - `python -m pyflakes implementations/brain` → no findings.
 - `python -m implementations.brain --offline simulate` → `ok: true`,
   30 scenarios, 259 checks passed, exit 0.
@@ -499,6 +499,52 @@ clients, discovery, wearable integration, charts and confidence scoring do not.
 Browser-assisted research, wearable data and hosting decisions remain blocked or
 not started. Full limitations: [BRAIN.md](architecture/BRAIN.md) §9 and
 [SECURITY-MODEL.md](architecture/SECURITY-MODEL.md) §5.
+
+### 2026-12-31 — Build and assemble the deployable system
+
+Ninth round, standard library only, no new dependency, no network in tests.
+
+- Nothing built the Brain: "it works" meant "the checkout imports", and a host
+  had to reconstruct the invocation by hand. `release.py` now stages the package
+  and builds `dist/osiris-brain-<version>.pyz` with `zipapp`, with sorted members
+  and fixed timestamps so the same sources produce byte-identical bytes, plus
+  `manifest.json` holding the sha256 of the bundle and of every packaged module,
+  the git commit and the verification result. `verify-release` recomputes the
+  hashes and *runs* the bundle's own `init`/`status`/`simulate` in a subprocess,
+  so a release is accepted only when the artifact executed; a tampered bundle is
+  rejected before anything runs.
+- The bundle is the whole system: one file serves the HTTP API, drains queues,
+  runs the simulation and verifies itself. That needed a `server` subcommand
+  (`python -m implementations.brain server --host --port`, uvicorn imported
+  lazily, `--db` exported as `OSIRIS_BRAIN_DB` for the lazily built Brain), which
+  a test starts from the built `.pyz` and probes for `/health` 200, an
+  authenticated `/projects/general/status` and a 401 without the token.
+- `deploy/` ships the assembly: a server unit and a templated worker unit
+  (`%i` is the project), both non-root, hardened (`ProtectSystem=strict`,
+  `PrivateTmp`, `NoNewPrivileges`, `MemoryDenyWriteExecute`), with
+  `Restart=on-failure`, `RestartSec`, `StartLimitBurst`, a `RuntimeDirectory`
+  for the stop file, an `EnvironmentFile` for the token and a bounded
+  `--allow-kind` worker command; plus `brain.env.example` with empty values and a
+  README covering install, stop, recovery, upgrade and rollback.
+- `deploy.py` validates those units against the code instead of trusting them:
+  the ExecStart subcommand must exist in the real CLI parser, `User=root` is
+  rejected, an inline token is rejected, `Restart=` and the hardening directives
+  are required, `--db` must sit inside `ReadWritePaths`, the server must bind
+  loopback, and a worker must set `--seconds`, `--stop-file`, `--allow-kind` and
+  `%i`. `deploy-check` runs it, and CI runs it.
+- Defects found while assembling: `verify-release` resolved the bundle relative
+  to a throwaway working directory (fixed with `.resolve()`, now covered by the
+  CLI test that verifies from another directory); `build`/`verify-release`
+  printed a traceback instead of JSON on failure (both now emit `{ok: false,
+  error}` and exit 1); and the default data root was derived from
+  `__file__`, which inside a `.pyz` points at the archive file itself and made
+  the packaged CLI fail with `NotADirectoryError` — `config.default_root()` now
+  honours `OSIRIS_HOME` and falls back to the working directory when the package
+  lives in an archive, with a test that runs the bundle from a clean directory
+  and one that pins the checkout behaviour.
+- Tests: `test_release.py` (12) and `test_deploy.py` (17). CI gained
+  "Build the release bundle and run it" and "Validate the shipped systemd
+  units", and the brain job now also triggers on `deploy/**`.
 
 ### 2026-12-31 — Approved task kinds for unattended runs
 

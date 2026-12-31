@@ -62,13 +62,27 @@ def _allowlist_env(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
     return parts
 
 
+def default_root() -> Path:
+    """Data root for a checkout or a packaged bundle.
+
+    Inside a ``.pyz`` the package path points into the archive file itself, so
+    ``parents[2]`` is not a directory: fall back to the working directory, which
+    the service units set to the state directory.
+    """
+    explicit = os.getenv("OSIRIS_HOME", "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    candidate = Path(__file__).resolve().parents[2]
+    return candidate if candidate.is_dir() else Path.cwd()
+
+
 @dataclass(frozen=True)
 class BrainConfig:
-    root_dir: Path = field(default_factory=lambda: Path(__file__).resolve().parents[2])
+    root_dir: Path = field(default_factory=default_root)
     sqlite_path: Path = field(
         default_factory=lambda: Path(
             os.getenv("OSIRIS_BRAIN_DB", "")
-            or (Path(__file__).resolve().parents[2] / "data" / "osiris_brain.db")
+            or (default_root() / "data" / "osiris_brain.db")
         )
     )
     database_url: str = field(default_factory=lambda: os.getenv("DATABASE_URL", "").strip())
