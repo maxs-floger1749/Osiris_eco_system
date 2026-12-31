@@ -12,7 +12,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from .agents import AgentError, AgentRegistry
 from .guard import redact_mapping
@@ -75,6 +75,7 @@ class Dispatcher:
         backoff_seconds: float = 0.5,
         owner_prefix: str = "brain",
         max_cost_per_project: float = 0.0,
+        heartbeat: bool = True,
     ) -> None:
         if not 1 <= int(max_parallel) <= 32:
             raise ValueError("max_parallel must be between 1 and 32")
@@ -89,6 +90,7 @@ class Dispatcher:
         self.lease_seconds = int(lease_seconds)
         self.backoff_seconds = float(backoff_seconds)
         self.owner_prefix = owner_prefix
+        self.heartbeat = bool(heartbeat)
         self._counter = 0
         self._counter_lock = threading.Lock()
 
@@ -178,6 +180,11 @@ class Dispatcher:
             return [future.result() for future in futures]
 
     # ----------------------------------------------------------- one task run
+    def execute_task(self, project_id: str, task_id: str,
+                     goal: str = "") -> TaskReport:
+        """Claim and run one task; the public entry point for a worker pool."""
+        return self._execute(project_id, task_id, goal)
+
     def _execute(self, project_id: str, task_id: str, goal: str) -> TaskReport:
         owner = self._owner()
         try:
@@ -190,7 +197,16 @@ class Dispatcher:
         except (TaskNotFound, ProjectMismatch) as exc:
             return TaskReport(task_id, "failed", 0, str(exc))
 
-        fencing_token = task["fencing_token"]
+        return self.execute_claimed(project_id, task, goal)
+
+    def execute_claimed(self, project_id: str, task: dict[str, Any],
+                        goal: str = "") -> TaskReport:
+        """Run an already-leased task; the lease owner and token come from it."""
+        task_id = task["task_id"]
+        owner = str(task["lease_owner"])
+        fencing_token = int(task["fencing_token"])
+        stop_heartbeat = self._start_heartbeat(project_id, task_id, owner,
+                                               fencing_token)
         try:
             agent = self.registry.get(task["kind"])
             context = self._context(project_id, task, goal)
@@ -217,6 +233,34 @@ class Dispatcher:
         except Exception as exc:  # agent failure must not kill the queue
             return self._fail(project_id, task, owner, fencing_token,
                               f"{type(exc).__name__}: {exc}")
+        finally:
+            stop_heartbeat()
+
+    def _start_heartbeat(self, project_id: str, task_id: str, owner: str,
+                         fencing_token: int) -> Callable[[], None]:
+        """Renew the lease while the agent works so a slow task keeps its claim."""
+        if not self.heartbeat:
+            return lambda: None
+        interval = max(1.0, self.lease_seconds / 3.0)
+        stop = threading.Event()
+
+        def loop() -> None:
+            while not stop.wait(interval):
+                try:
+                    self.store.renew_lease(project_id, task_id, owner,
+                                           fencing_token, self.lease_seconds)
+                except (LeaseError, StoreError, ValueError):
+                    return
+
+        thread = threading.Thread(target=loop, daemon=True,
+                                  name=f"lease-{task_id}")
+        thread.start()
+
+        def stop_heartbeat() -> None:
+            stop.set()
+            thread.join(timeout=5)
+
+        return stop_heartbeat
 
     def _quota_exhausted(self, project_id: str) -> bool:
         if self.max_cost_per_project <= 0:

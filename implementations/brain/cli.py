@@ -262,6 +262,14 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("pause", help="pause or resume the runtime")
     p.add_argument("state", choices=["on", "off"])
 
+    p = sub.add_parser("worker", help="drain a project queue with a worker pool")
+    p.add_argument("--project", required=True)
+    p.add_argument("--workers", type=int, default=2)
+    p.add_argument("--max-tasks", type=int, default=50)
+    p.add_argument("--forever", action="store_true",
+                   help="poll until the queue stays idle")
+    p.add_argument("--goal", default="")
+
     p = sub.add_parser("github", help="GitHub scopes and approval-gated calls")
     p.add_argument("--project", default="")
     p.add_argument("--grant", action="store_true",
@@ -426,6 +434,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit({"deleted": args.delete})
             else:
                 _emit({"tools": brain.tools_list()})
+        elif args.command == "worker":
+            from .worker import WorkerPool
+
+            pool = WorkerPool(brain.dispatcher, args.project,
+                              workers=args.workers, goal=args.goal)
+            if args.forever:
+                _emit(pool.run_forever(max_cycles=args.max_tasks).to_dict())
+            else:
+                _emit(pool.run_until_idle(max_rounds=args.max_tasks).to_dict())
         elif args.command == "github":
             if not args.project:
                 raise ValueError("--project is required")

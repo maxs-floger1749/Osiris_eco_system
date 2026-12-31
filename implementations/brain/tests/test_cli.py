@@ -226,6 +226,19 @@ class CliTestCase(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(payload, {})
 
+    def test_worker_command_drains_the_queue(self):
+        self.run_cli("init", "demo")
+        self.run_cli("goal", "demo", "Проверь состояние проекта", "--no-model")
+        code, output = self.run_cli("worker", "--project", "demo",
+                                    "--workers", "2")
+        self.assertEqual(code, 0)
+        self.assertEqual(output["project_id"], "demo")
+        self.assertGreaterEqual(output["completed"], 1, output)
+        self.assertEqual(output["stop_reason"], "no_ready_tasks")
+        _code, tasks = self.run_cli("tasks", "demo")
+        self.assertTrue(all(task["status"] == "completed"
+                            for task in tasks["items"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -35,6 +35,7 @@ from .science import Quantity, UnitError
 from .secrets import scan_paths
 from .github import GitHubClient, GitHubDenied
 from .resources import ResourceSnapshot, preflight
+from .worker import WorkerPool
 from .tools import ToolDenied, ToolError, ToolSpec
 from .store import ApprovalRequired
 from .sync import MAX_OUTBOX_ATTEMPTS, SyncConflict
@@ -1460,6 +1461,71 @@ def scenario_resource_gate(tmp: Path) -> ScenarioResult:
 
 
 
+def scenario_worker_pool(tmp: Path) -> ScenarioResult:
+    """Several workers share the queue, recover dead leases and retry failures."""
+    result = ScenarioResult("worker_pool")
+    brain = _brain(tmp / "pool.db")
+    brain.ensure_project("alpha", "Alpha")
+    ran: list[str] = []
+    lock = threading.Lock()
+
+    class SlowAgent:
+        kinds = frozenset({"slow"})
+
+        def run(self, task, context):
+            time.sleep(0.15)
+            with lock:
+                ran.append(task["task_id"])
+            return {"output": f"Задача {task['task_id']} выполнена воркером пула "
+                              f"за фиксированное время; результат детерминирован.",
+                    "evidence": [{"kind": "note", "task_id": task["task_id"],
+                                  "detail": "slow agent"}]}
+
+    brain.registry.register(SlowAgent())
+    for index in range(4):
+        brain.store.add_task("alpha", f"slow-{index}", "slow", f"T{index}",
+                             {"goal": "drain"})
+
+    pool = WorkerPool(brain.dispatcher, "alpha", workers=4, idle_sleep=0.0)
+    started = time.monotonic()
+    report = pool.run_until_idle()
+    elapsed = time.monotonic() - started
+
+    dead_task = "dead-1"
+    brain.store.add_task("alpha", dead_task, "status_report", "Dead lease",
+                         {"goal": "recover"})
+    claimed = brain.store.claim_next("alpha", "dead-worker", 10)
+    with sqlite3.connect(str(brain.config.sqlite_path)) as db:
+        db.execute("UPDATE brain_task_leases SET expires_at=0")
+    recovered = WorkerPool(brain.dispatcher, "alpha", workers=1,
+                           idle_sleep=0.0).run_until_idle()
+
+    broken = "broken-1"
+    brain.store.add_task("alpha", broken, "unknown_kind", "Broken",
+                         {"goal": "fail"}, max_attempts=1)
+    failure = WorkerPool(brain.dispatcher, "alpha", workers=1,
+                         idle_sleep=0.0).run_until_idle()
+    assert failure.blocked + failure.failed >= 1
+
+    statuses = {task: brain.store.get_task("alpha", task)["status"]
+                for task in [f"slow-{i}" for i in range(4)] + [dead_task, broken]}
+    result.facts.update({"statuses": statuses,
+                         "elapsed": round(elapsed, 3),
+                         "recovered": recovered.recovered,
+                         "claims": pool.status()["claims"]})
+    result.add("all_queued_tasks_complete",
+               report.completed == 4 and len(ran) == 4)
+    result.add("workers_overlap_in_time", elapsed < 4 * 0.15,
+               f"elapsed {elapsed:.3f}s for four 0.15s tasks")
+    result.add("dead_lease_is_recovered",
+               claimed is not None and dead_task in recovered.recovered.get("requeued", [])
+               and statuses[dead_task] == "completed")
+    result.add("unknown_kind_blocks_after_retries",
+               statuses[broken] in {"blocked", "failed"})
+    result.add("audit_chain_survives_concurrency", brain.store.verify_audit_chain())
+    return result
+
+
 def scenario_github_governance(tmp: Path) -> ScenarioResult:
     """A project may only reach its own repositories, and writes need approval."""
     result = ScenarioResult("github_governance")
@@ -1565,6 +1631,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "tool_registry": scenario_tool_registry,
     "resource_gate": scenario_resource_gate,
     "github_governance": scenario_github_governance,
+    "worker_pool": scenario_worker_pool,
 }
 
 

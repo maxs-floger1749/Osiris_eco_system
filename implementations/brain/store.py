@@ -682,16 +682,21 @@ class BrainStore:
         owner: str,
         lease_seconds: int = 300,
     ) -> dict[str, Any] | None:
-        """Claim the highest-priority ready task, or return ``None``."""
-        ready = self.ready_tasks(project_id, limit=1)
-        if not ready:
-            return None
-        try:
-            return self.claim_task(
-                project_id, ready[0]["task_id"], owner, lease_seconds
-            )
-        except (LeaseError, StoreError):
-            return None
+        """Claim one ready task, or return ``None``.
+
+        Losing a race against another worker must not end a claim attempt: the
+        next candidate is tried before giving up, so concurrent workers do not
+        starve each other on the highest-priority task.
+        """
+        ready = self.ready_tasks(project_id, limit=8)
+        for candidate in ready:
+            try:
+                return self.claim_task(
+                    project_id, candidate["task_id"], owner, lease_seconds
+                )
+            except (LeaseError, StoreError):
+                continue
+        return None
 
     def _dependencies_completed(self, db: sqlite3.Connection, task_id: str) -> bool:
         row = db.execute(
