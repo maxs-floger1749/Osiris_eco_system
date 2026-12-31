@@ -413,6 +413,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reset", action="store_true",
                    help="clear failure counters and cool-downs")
     p.add_argument("--name", default=None, help="limit the reset to one provider")
+    p.add_argument("--probe", action="store_true",
+                   help="call every configured provider once and report the result")
 
     p = sub.add_parser("simulate",
                        help="run end-to-end Brain simulations on temporary databases")
@@ -738,8 +740,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "export":
             _emit(brain.export_project(args.project))
         elif args.command == "providers":
-            _emit(brain.reset_providers(args.name) if args.reset
-                  else {"items": brain.router.health_snapshot()})
+            if args.probe:
+                _emit(brain.router.probe())
+            else:
+                _emit(brain.reset_providers(args.name) if args.reset
+                      else {"items": brain.router.health_snapshot()})
         elif args.command == "pause":
             _emit(brain.pause(args.state == "on", actor="cli"))
         else:  # pragma: no cover - argparse enforces the command list

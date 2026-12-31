@@ -1,6 +1,7 @@
 import sys
 import tempfile
 import time
+import json
 import unittest
 from pathlib import Path
 
@@ -101,6 +102,79 @@ class ProviderOutageTestCase(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 5.0)
         self.assertEqual(report.stop_reason, "provider_unavailable")
         self.assertEqual(brain.store.get_task("alpha", "t1")["attempts"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+class ProviderProbeTestCase(unittest.TestCase):
+    """A probe must report what really happened, over a real socket."""
+
+    def setUp(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class Handler(BaseHTTPRequestHandler):
+            status = 200
+
+            def do_POST(self):  # noqa: N802 - http.server API
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                body = json.dumps({"choices": [{"message": {"content": "ready"}}]})
+                payload = body.encode()
+                self.send_response(Handler.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        self.handler = Handler
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.port = self.server.server_address[1]
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def _router(self, port=None):
+        from implementations.brain.config import ProviderSpec
+        from implementations.brain.router import ModelRouter
+
+        return ModelRouter([ProviderSpec(
+            name="local", kind="openai_compatible", model="probe-model",
+            base_url=f"http://127.0.0.1:{port or self.port}/v1",
+            capabilities=("reasoning",))])
+
+    def test_a_healthy_provider_is_reported_with_its_latency(self):
+        report = self._router().probe()
+        self.assertTrue(report["ok"])
+        item = report["items"][0]
+        self.assertEqual(item["provider"], "local")
+        self.assertTrue(item["ok"])
+        self.assertGreaterEqual(item["latency_ms"], 0.0)
+        self.assertEqual(item["reply"], "ready")
+
+    def test_a_failing_provider_is_reported_and_cooled_down(self):
+        router = self._router(port=9)
+        report = router.probe()
+        self.assertFalse(report["ok"])
+        self.assertFalse(report["items"][0]["ok"])
+        self.assertIn("error", report["items"][0])
+        health = router.health_snapshot()["local"]
+        self.assertEqual(health["failures"], 1)
+        self.assertIn("RouterError", health["last_error"])
+
+    def test_an_unconfigured_router_says_so_instead_of_claiming_success(self):
+        from implementations.brain.router import ModelRouter
+
+        report = ModelRouter([]).probe()
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["providers"], 0)
+        self.assertIn("no provider", report["note"])
 
 
 if __name__ == "__main__":

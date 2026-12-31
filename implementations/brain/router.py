@@ -336,6 +336,36 @@ class ModelRouter:
                     f"(available: {', '.join(available) or 'none'})")
         return "no provider is usable right now"
 
+    def probe(self, prompt: str = "Reply with the single word: ready",
+              ) -> dict[str, Any]:
+        """Call every configured provider once and report what actually happened.
+
+        A probe spends tokens, so it is an operator command, not part of normal
+        routing. Failures go through the same health accounting as real work, so
+        a provider that fails a probe is cooled down for real tasks too.
+        """
+        names = self.adapter_names()
+        items: list[dict[str, Any]] = []
+        for name in names:
+            result = self.complete_with(
+                name, "You are a health probe for an API client. Answer briefly.",
+                prompt)
+            items.append({
+                "provider": name,
+                "ok": result.ok,
+                "latency_ms": round(result.latency_ms, 2),
+                "error": result.error or "",
+                "reply": result.text[:80],
+                "estimated_tokens": result.estimated_tokens,
+                "estimated_cost": round(result.estimated_cost, 6),
+            })
+        return {
+            "ok": bool(items) and all(item["ok"] for item in items),
+            "providers": len(items),
+            "items": items,
+            "note": "" if items else "no provider is configured",
+        }
+
     def complete(self, system_prompt: str, prompt: str,
                  capability: str | None = None) -> RouteResult:
         if not isinstance(prompt, str) or not prompt.strip():

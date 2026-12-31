@@ -468,10 +468,10 @@ Added modules:
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest implementations/brain/tests -q` → 501 passed, 1 warning,
+- `python -m pytest implementations/brain/tests -q` → 504 passed, 1 warning,
   11 subtests (Python 3.13).
 - `python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests`
-  → `Ran 501 tests ... OK`.
+  → `Ran 504 tests ... OK`.
 - `python -m pyflakes implementations/brain` → no findings.
 - `python -m implementations.brain --offline simulate` → `ok: true`,
   31 scenarios, 265 checks passed, exit 0.
@@ -499,6 +499,22 @@ clients, discovery, wearable integration, charts and confidence scoring do not.
 Browser-assisted research, wearable data and hosting decisions remain blocked or
 not started. Full limitations: [BRAIN.md](architecture/BRAIN.md) §9 and
 [SECURITY-MODEL.md](architecture/SECURITY-MODEL.md) §5.
+
+### 2026-12-31 — Provider probe: prove a provider works before trusting it
+
+Twelfth round, standard library only.
+
+- "Is the configured provider reachable and answering?" could only be inferred
+  from task failures. `providers --probe` now calls every configured provider
+  once and reports `ok`, `latency_ms`, `error`, the start of the reply and the
+  estimated tokens and cost. Failures use the same health accounting as real
+  work, so a provider that fails a probe is cooled down for real tasks too, and
+  an empty router answers `"no provider is configured"` rather than a silent
+  success.
+- Tests: `test_provider_outage.py` (+3) — a healthy provider against a local
+  OpenAI-compatible server on a real socket (this and the judge test are the
+  only tests that exercise the real `urllib` transport), a refused port, and an
+  empty router.
 
 ### 2026-12-31 — Supervision: readiness, watchdog and clean shutdown
 
