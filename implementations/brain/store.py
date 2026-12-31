@@ -901,6 +901,65 @@ class BrainStore:
                     })
         return {"requeued": requeued, "blocked": blocked}
 
+    def requeue_task(self, project_id: str, task_id: str, actor: str = "operator",
+                     reset_attempts: bool = True,
+                     note: str = "") -> dict[str, Any]:
+        """Return a blocked, failed or cancelled task to the queue for a retry."""
+        project_id = _require_id(project_id, "project_id")
+        task_id = _require_id(task_id, "task_id")
+        actor = _require_id(actor, "actor")
+        now = time.time()
+        with self._tx() as db:
+            self._assert_project(db, project_id)
+            row = db.execute(
+                "SELECT status, result_json, attempts FROM brain_tasks "
+                "WHERE task_id=? AND project_id=?",
+                (task_id, project_id),
+            ).fetchone()
+            if row is None:
+                raise TaskNotFound(task_id)
+            if row["status"] not in {"blocked", "failed", "cancelled"}:
+                raise ValueError(
+                    f"task {task_id} is {row['status']} and cannot be requeued")
+            attempts = 0 if reset_attempts else int(row["attempts"])
+            db.execute(
+                "UPDATE brain_tasks SET status='queued', error=NULL, result_json=NULL,"
+                " attempts=?, available_at=?, updated=? WHERE task_id=?",
+                (attempts, now, _iso(now), task_id),
+            )
+            self._append_event(db, project_id, "task_requeued", {
+                "task_id": task_id, "actor": actor, "reset_attempts": bool(reset_attempts),
+                "previous_status": row["status"], "note": note[:500],
+            })
+        return self.get_task(project_id, task_id)
+
+    def requeue_blocked(self, project_id: str, actor: str = "operator",
+                        note: str = "") -> dict[str, Any]:
+        """Requeue every blocked task in a project; dependents get another chance."""
+        project_id = _require_id(project_id, "project_id")
+        actor = _require_id(actor, "actor")
+        now = time.time()
+        requeued: list[str] = []
+        with self._tx() as db:
+            self._assert_project(db, project_id)
+            rows = db.execute(
+                "SELECT task_id FROM brain_tasks WHERE project_id=? AND status='blocked'"
+                " ORDER BY task_id",
+                (project_id,),
+            ).fetchall()
+            for row in rows:
+                db.execute(
+                    "UPDATE brain_tasks SET status='queued', error=NULL, result_json=NULL,"
+                    " attempts=0, available_at=?, updated=? WHERE task_id=?",
+                    (now, _iso(now), row["task_id"]),
+                )
+                requeued.append(row["task_id"])
+            if requeued:
+                self._append_event(db, project_id, "tasks_requeued", {
+                    "task_ids": requeued, "actor": actor, "note": note[:500],
+                })
+        return {"requeued": requeued, "actor": actor}
+
     def cancel_task(self, project_id: str, task_id: str, note: str = "") -> dict[str, Any]:
         project_id = _require_id(project_id, "project_id")
         task_id = _require_id(task_id, "task_id")

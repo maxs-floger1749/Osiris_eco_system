@@ -88,5 +88,14 @@ class CliTestCase(unittest.TestCase):
         self.assertEqual(code, 2)
 
 
+    def test_providers_command_reports_and_resets_health(self):
+        code, payload = self.run_cli("providers")
+        self.assertEqual(code, 0)
+        self.assertEqual(payload, {"items": {}})
+        code, payload = self.run_cli("providers", "--reset")
+        self.assertEqual(code, 0)
+        self.assertEqual(payload, {})
+
+
 if __name__ == "__main__":
     unittest.main()

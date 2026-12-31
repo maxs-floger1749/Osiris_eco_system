@@ -98,12 +98,41 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("pause", help="pause or resume the runtime")
     p.add_argument("state", choices=["on", "off"])
 
+    p = sub.add_parser("providers", help="show provider health or clear cool-downs")
+    p.add_argument("--reset", action="store_true",
+                   help="clear failure counters and cool-downs")
+    p.add_argument("--name", default=None, help="limit the reset to one provider")
+
+    p = sub.add_parser("simulate",
+                       help="run end-to-end Brain simulations on temporary databases")
+    p.add_argument("--scenario", action="append", default=[],
+                   help="scenario name (repeatable); default runs every scenario")
+    p.add_argument("--report-dir", default="",
+                   help="keep artefacts in this directory instead of a temp dir")
+
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "simulate":
+        from . import simulation
+
+        root = Path(args.report_dir) if args.report_dir else None
+        try:
+            if args.scenario:
+                results = [simulation.run_scenario(name, root)
+                           for name in args.scenario]
+                report = {"ok": all(item.ok for item in results),
+                          "scenarios": [item.to_dict() for item in results]}
+            else:
+                report = simulation.run_all(root)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        _emit(report)
+        return 0 if report["ok"] else 1
     brain = _brain(args)
     try:
         if args.command == "init":
@@ -144,6 +173,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit({"items": brain.project_spec(args.project, kind=args.kind)})
         elif args.command == "export":
             _emit(brain.export_project(args.project))
+        elif args.command == "providers":
+            _emit(brain.reset_providers(args.name) if args.reset
+                  else {"items": brain.router.health_snapshot()})
         elif args.command == "pause":
             _emit(brain.pause(args.state == "on", actor="cli"))
         else:  # pragma: no cover - argparse enforces the command list

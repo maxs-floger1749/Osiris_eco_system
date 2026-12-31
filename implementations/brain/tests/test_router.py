@@ -19,6 +19,31 @@ def spec(name, capabilities=("reasoning",)):
                         capabilities=capabilities)
 
 
+class HealthResetTestCase(unittest.TestCase):
+    def _router(self):
+        config = support.BrainConfig(providers=(support.ProviderSpec(
+            name="sim", kind="openai_compatible", model="sim-1",
+            base_url="http://sim.local/v1",
+            capabilities=support.ALL_CAPABILITIES),))
+        router = support.ModelRouter(config.providers, transport=lambda *a, **k: {})
+        return router
+
+    def test_reset_health_clears_cool_down(self):
+        router = self._router()
+        for _ in range(3):
+            router._record_failure("sim", "boom")
+        self.assertFalse(router.health_snapshot()["sim"]["available"])
+        snapshot = router.reset_health()
+        self.assertTrue(snapshot["sim"]["available"])
+        self.assertEqual(snapshot["sim"]["failures"], 0)
+        self.assertEqual(snapshot["sim"]["last_error"], "")
+
+    def test_reset_health_rejects_unknown_provider(self):
+        router = self._router()
+        with self.assertRaises(KeyError):
+            router.reset_health("ghost")
+
+
 class CostAwareRoutingTestCase(unittest.TestCase):
     def _router(self, transport, preference="free_first"):
         providers = (

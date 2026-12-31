@@ -241,6 +241,44 @@ class StoreTestCase(unittest.TestCase):
         self.assertEqual([task["task_id"] for task in self.store.list_tasks("p2")],
                          ["t2"])
 
+    def test_requeue_task_returns_blocked_work_to_the_queue(self):
+        self.store.add_task("p1", "t1", "status_report", "one")
+        self.store.block_task("p1", "t1", "provider outage")
+        self.assertEqual(self.store.task_counts("p1")["blocked"], 1)
+
+        requeued = self.store.requeue_task("p1", "t1", actor="operator", note="retry")
+        self.assertEqual(requeued["status"], "queued")
+        self.assertEqual(requeued["attempts"], 0)
+        self.assertIsNone(requeued["result"])
+        self.assertEqual(self.store.task_counts("p1")["queued"], 1)
+        self.assertEqual([event["event_type"] for event in self.store.audit_events("p1")],
+                         ["project_created", "task_queued", "task_blocked",
+                          "task_requeued"])
+        self.assertTrue(self.store.verify_audit_chain())
+
+    def test_requeue_rejects_running_and_completed_tasks(self):
+        self.store.add_task("p1", "t1", "status_report", "one")
+        with self.assertRaises(ValueError):
+            self.store.requeue_task("p1", "t1")
+        with self.assertRaises(TaskNotFound):
+            self.store.requeue_task("p1", "missing")
+        with self.assertRaises(ValueError):
+            self.store.requeue_task("p1", "t1", actor="")
+
+    def test_requeue_blocked_clears_the_whole_project(self):
+        self.store.add_tasks("p1", [
+            {"task_id": "t1", "kind": "status_report", "title": "one"},
+            {"task_id": "t2", "kind": "status_report", "title": "two"},
+        ])
+        self.store.block_task("p1", "t1", "outage")
+        self.store.block_task("p1", "t2", "outage")
+        result = self.store.requeue_blocked("p1", actor="operator")
+        self.assertEqual(result["requeued"], ["t1", "t2"])
+        counts = self.store.task_counts("p1")
+        self.assertEqual(counts["queued"], 2)
+        self.assertEqual(counts["blocked"], 0)
+        self.assertEqual(self.store.requeue_blocked("p1")["requeued"], [])
+
     def test_counts_and_cancellation(self):
         self.store.add_tasks("p1", [
             {"task_id": "t1", "kind": "status_report", "title": "one"},

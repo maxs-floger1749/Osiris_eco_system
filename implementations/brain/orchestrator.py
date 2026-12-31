@@ -321,6 +321,10 @@ class BrainCore:
         return self.store.cancel_task(project_id, task_id, note)
 
     # --------------------------------------------------------------- metrics
+    def reset_providers(self, name: str | None = None) -> dict[str, Any]:
+        """Clear provider cool-downs after an operator fixes the cause."""
+        return self.router.reset_health(name)
+
     def metrics(self, project_id: str) -> dict[str, Any]:
         """Operational snapshot used by dashboards and health checks."""
         self.store.get_project(project_id)

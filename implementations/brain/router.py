@@ -257,6 +257,18 @@ class ModelRouter:
             if name in self._adapters
         }
 
+    def reset_health(self, name: str | None = None) -> dict[str, dict[str, Any]]:
+        """Clear failure counters and cool-downs, e.g. after an operator fix."""
+        targets = [name] if name else list(self._health)
+        for target in targets:
+            health = self._health.get(target)
+            if health is None:
+                raise KeyError(f"unknown provider {target!r}")
+            health.failures = 0
+            health.cool_down_until = 0.0
+            health.last_error = ""
+        return self.health_snapshot()
+
     def _record_failure(self, name: str, error: str) -> None:
         health = self._health[name]
         health.failures += 1
