@@ -224,6 +224,60 @@ class PoolTestCase(unittest.TestCase):
         self.assertEqual(sorted(json.loads(event["payload_json"])["task_id"]
                                 for event in finished), sorted(ids))
 
+    def test_a_transient_write_lock_is_waited_out_not_fatal(self):
+        ids = self._enqueue(3)
+        brain = support.make_brain(self.db, max_parallel=1, max_attempts=1,
+                                   db_busy_timeout_ms=50)
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             "import sqlite3, sys, time\n"
+             f"db = {str(self.db)!r}\n"
+             "connection = sqlite3.connect(db, isolation_level=None)\n"
+             "connection.execute('BEGIN IMMEDIATE')\n"
+             "print('held', flush=True)\n"
+             "time.sleep(0.7)\n"
+             "connection.execute('COMMIT')\n"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        try:
+            pool = WorkerPool(brain.dispatcher, "alpha", workers=1,
+                              idle_sleep=0.0, lock_retries=20)
+            report = pool.run_until_idle()
+        finally:
+            holder.communicate(timeout=60)
+
+        self.assertEqual(report.stop_reason, "no_ready_tasks", report.to_dict())
+        self.assertEqual(report.completed, len(ids), report.to_dict())
+        for task_id in ids:
+            self.assertEqual(
+                brain.store.get_task("alpha", task_id)["status"], "completed")
+
+    def test_a_lock_that_never_clears_stops_the_run_without_data_loss(self):
+        ids = self._enqueue(1)
+        brain = support.make_brain(self.db, max_parallel=1, max_attempts=1,
+                                   db_busy_timeout_ms=20)
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             "import sqlite3, sys, time\n"
+             f"db = {str(self.db)!r}\n"
+             "connection = sqlite3.connect(db, isolation_level=None)\n"
+             "connection.execute('BEGIN IMMEDIATE')\n"
+             "print('held', flush=True)\n"
+             "time.sleep(1.5)\n"
+             "connection.execute('COMMIT')\n"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        try:
+            pool = WorkerPool(brain.dispatcher, "alpha", workers=1,
+                              idle_sleep=0.0, lock_retries=1)
+            report = pool.run_until_idle()
+        finally:
+            holder.communicate(timeout=60)
+
+        self.assertTrue(report.stop_reason.startswith("worker_error"), report.to_dict())
+        self.assertIn("locked", report.stop_reason)
+        self.assertEqual(brain.store.get_task("alpha", ids[0])["status"], "queued")
+
 
 if __name__ == "__main__":
     unittest.main()

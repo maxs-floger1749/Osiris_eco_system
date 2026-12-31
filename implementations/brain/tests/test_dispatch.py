@@ -362,6 +362,49 @@ class DispatcherTestCase(unittest.TestCase):
         self.assertEqual(report["completed"], 0)
         self.assertEqual(brain.store.task_counts("p1")["queued"], 3)
 
+    def _lock_holder(self, seconds: float):
+        import subprocess
+        return subprocess.Popen(
+            [sys.executable, "-c",
+             "import sqlite3, time\n"
+             f"db = {str(self.db)!r}\n"
+             "connection = sqlite3.connect(db, isolation_level=None)\n"
+             "connection.execute('BEGIN IMMEDIATE')\n"
+             "print('held', flush=True)\n"
+             f"time.sleep({seconds!r})\n"
+             "connection.execute('COMMIT')\n"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def test_a_transient_write_lock_is_waited_out(self):
+        brain = support.make_brain(self.db, max_parallel=1, max_attempts=1,
+                                   db_busy_timeout_ms=50)
+        brain.store.create_project("p1", "Locked")
+        brain.store.add_task("p1", "t1", "status_report", "job")
+        holder = self._lock_holder(0.6)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        try:
+            report = brain.run("p1")
+        finally:
+            holder.communicate(timeout=60)
+        self.assertEqual(report["completed"], 1, report)
+        self.assertEqual(brain.store.get_task("p1", "t1")["status"], "completed")
+
+    def test_a_persistent_write_lock_stops_the_run_and_keeps_the_task(self):
+        brain = support.make_brain(self.db, max_parallel=1, max_attempts=1,
+                                   db_busy_timeout_ms=20)
+        brain.store.create_project("p1", "Locked")
+        brain.store.add_task("p1", "t1", "status_report", "job")
+        holder = self._lock_holder(3.0)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        try:
+            report = brain.run("p1")
+        finally:
+            holder.communicate(timeout=60)
+        self.assertEqual(report["stop_reason"], "database_locked", report)
+        task = brain.store.get_task("p1", "t1")
+        self.assertEqual(task["status"], "queued")
+        self.assertEqual(task["attempts"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

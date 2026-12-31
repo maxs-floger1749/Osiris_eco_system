@@ -92,6 +92,7 @@ class BrainConfig:
     sandbox_root: Path | None = None
     offline: bool = False
     max_cost_per_project: float = 0.0
+    db_busy_timeout_ms: int = 30000
 
     @classmethod
     def from_env(cls) -> "BrainConfig":
@@ -146,6 +147,7 @@ class BrainConfig:
             max_cost_per_project=_float_env("OSIRIS_BRAIN_MAX_COST_PER_PROJECT",
                                             0.0, 0.0, 1_000_000.0),
             max_parallel=_int_env("OSIRIS_BRAIN_MAX_PARALLEL", 4, 1, 32),
+            db_busy_timeout_ms=_int_env("OSIRIS_BRAIN_DB_TIMEOUT_MS", 30000, 0, 600000),
             lease_seconds=_int_env("OSIRIS_BRAIN_LEASE_SECONDS", 300, 10, 86400),
             max_attempts=_int_env("OSIRIS_BRAIN_MAX_ATTEMPTS", 3, 1, 20),
             backoff_seconds=_float_env("OSIRIS_BRAIN_BACKOFF_SECONDS", 0.5, 0.0, 3600.0),

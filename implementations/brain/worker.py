@@ -16,6 +16,7 @@ silently dropped.
 """
 from __future__ import annotations
 
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -23,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .dispatch import Dispatcher, RunReport, TaskReport
+from .store import is_lock_error, wait_out_lock
 
 
 @dataclass
@@ -63,11 +65,15 @@ class WorkerPool:
 
     def __init__(self, dispatcher: Dispatcher, project_id: str, *,
                  workers: int = 2, idle_sleep: float = 0.05,
-                 poll_interval: float = 0.0, goal: str = "") -> None:
+                 poll_interval: float = 0.0, goal: str = "",
+                 lock_retries: int = 5) -> None:
         if not 1 <= int(workers) <= 32:
             raise ValueError("workers must be between 1 and 32")
         if float(idle_sleep) < 0 or float(poll_interval) < 0:
             raise ValueError("sleep intervals must not be negative")
+        if not 0 <= int(lock_retries) <= 100:
+            raise ValueError("lock_retries must be between 0 and 100")
+        self.lock_retries = int(lock_retries)
         self.dispatcher = dispatcher
         self.store = dispatcher.store
         self.project_id = project_id
@@ -95,6 +101,11 @@ class WorkerPool:
     def stop(self) -> None:
         self._stop.set()
 
+    def _wait_out_lock(self, function, *args, **kwargs):
+        """Call a store method, waiting out bounded write-lock contention."""
+        return wait_out_lock(function, *args, attempts=self.lock_retries,
+                             **kwargs)
+
     # ------------------------------------------------------------- one round
     def _claim_one(self, worker: int) -> TaskReport | None:
         """Claim the next ready task and execute it; ``None`` when idle."""
@@ -110,12 +121,19 @@ class WorkerPool:
     def _worker_loop(self, worker: int, reports: list[TaskReport],
                      stop_reason: list[str]) -> None:
         contention = 0
+        lock_retries = 0
         while not self._stop.is_set():
             with self._lock:
                 self._active += 1
             try:
                 report = self._claim_one(worker)
             except Exception as exc:  # a worker must never kill the pool
+                # A backup, restore or another process can hold the write lock
+                # briefly; waiting beats abandoning the run.
+                if is_lock_error(exc) and lock_retries < self.lock_retries:
+                    lock_retries += 1
+                    time.sleep(min(0.5, 0.05 * lock_retries))
+                    continue
                 with self._lock:
                     stop_reason.append(f"worker_error: {type(exc).__name__}: {exc}")
                 return
@@ -123,7 +141,8 @@ class WorkerPool:
                 with self._lock:
                     self._active -= 1
             if report is None:
-                if not self.store.ready_tasks(self.project_id, limit=1):
+                if not self._wait_out_lock(self.store.ready_tasks,
+                                           self.project_id, limit=1):
                     return
                 contention += 1
                 if contention > 3:
@@ -142,9 +161,16 @@ class WorkerPool:
         """Drain the queue once: recovery, then one pass with all workers."""
         if not 1 <= int(max_rounds) <= 100_000:
             raise ValueError("max_rounds must be between 1 and 100000")
-        self.store.get_project(self.project_id)
-        report = PoolReport(self.project_id,
-                            recovered=self.store.recover_expired_leases(self.project_id))
+        report = PoolReport(self.project_id)
+        try:
+            self._wait_out_lock(self.store.get_project, self.project_id)
+            report.recovered = self._wait_out_lock(
+                self.store.recover_expired_leases, self.project_id)
+        except sqlite3.OperationalError as exc:
+            if not is_lock_error(exc):
+                raise
+            report.stop_reason = f"worker_error: {type(exc).__name__}: {exc}"
+            return report
         reports: list[TaskReport] = []
         stop_reason: list[str] = []
         for round_number in range(1, int(max_rounds) + 1):
@@ -162,7 +188,14 @@ class WorkerPool:
             if self._stop.is_set():
                 report.stop_reason = "stopped"
                 break
-            remaining = self.store.ready_tasks(self.project_id, limit=1)
+            try:
+                remaining = self._wait_out_lock(self.store.ready_tasks,
+                                                self.project_id, limit=1)
+            except sqlite3.OperationalError as exc:
+                if not is_lock_error(exc):
+                    raise
+                report.stop_reason = f"worker_error: {type(exc).__name__}: {exc}"
+                break
             if not remaining:
                 report.stop_reason = "no_ready_tasks"
                 break

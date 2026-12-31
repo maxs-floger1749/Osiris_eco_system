@@ -84,7 +84,8 @@ class BrainCore:
                  router: ModelRouter | None = None,
                  registry: AgentRegistry | None = None) -> None:
         self.config = config or BrainConfig.from_env()
-        self.store = BrainStore(self.config.sqlite_path)
+        self.store = BrainStore(self.config.sqlite_path,
+                                busy_timeout_ms=self.config.db_busy_timeout_ms)
         self.memory = BrainMemory(self.config.sqlite_path)
         self.memory.init()
         self.claims = ClaimLedger(self.config.sqlite_path)

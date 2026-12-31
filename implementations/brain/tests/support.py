@@ -58,7 +58,8 @@ def make_router(transport: Callable[..., dict[str, Any]] | None = None,
 def make_brain(db_path: Path, router: ModelRouter | None = None,
                registry: AgentRegistry | None = None,
                max_parallel: int = 2, max_attempts: int = 2,
-               auth_token: str = "test-token") -> BrainCore:
+               auth_token: str = "test-token",
+               db_busy_timeout_ms: int = 30000) -> BrainCore:
     providers = router.providers if router is not None else ()
     config = BrainConfig(
         sqlite_path=Path(db_path),
@@ -70,6 +71,7 @@ def make_brain(db_path: Path, router: ModelRouter | None = None,
         max_plan_tasks=6,
         auth_token=auth_token,
         require_auth=True,
+        db_busy_timeout_ms=db_busy_timeout_ms,
     )
     return BrainCore(config=config, router=router, registry=registry)
 

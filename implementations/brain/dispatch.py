@@ -8,6 +8,7 @@ which the task and its dependents are blocked so the queue cannot spin forever.
 """
 from __future__ import annotations
 
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -18,7 +19,8 @@ from .agents import AgentError, AgentRegistry
 from .guard import redact_mapping
 from .memory import BrainMemory
 from .store import (
-    ApprovalRequired, BrainStore, LeaseError, ProjectMismatch, StoreError, TaskNotFound,
+    ApprovalRequired, BrainStore, LeaseError, ProjectMismatch, StoreError,
+    TaskNotFound, is_lock_error, wait_out_lock,
 )
 from .verification import ResultVerifier, VerificationResult
 
@@ -77,6 +79,7 @@ class Dispatcher:
         max_cost_per_project: float = 0.0,
         heartbeat: bool = True,
         max_repairs: int = 1,
+        lock_retries: int = 5,
     ) -> None:
         if not 1 <= int(max_parallel) <= 32:
             raise ValueError("max_parallel must be between 1 and 32")
@@ -84,6 +87,9 @@ class Dispatcher:
             raise ValueError("max_repairs must be between 0 and 3")
         if float(max_cost_per_project) < 0:
             raise ValueError("max_cost_per_project must not be negative")
+        if not 0 <= int(lock_retries) <= 100:
+            raise ValueError("lock_retries must be between 0 and 100")
+        self.lock_retries = int(lock_retries)
         self.max_cost_per_project = float(max_cost_per_project)
         self.store = store
         self.registry = registry
@@ -113,8 +119,23 @@ class Dispatcher:
         if not 1 <= int(max_tasks) <= 1000:
             raise ValueError("max_tasks must be between 1 and 1000")
         report = RunReport(project_id=project_id)
-        self.store.get_project(project_id)
-        report.recovered = self.store.recover_expired_leases(project_id)
+        try:
+            wait_out_lock(self.store.get_project, project_id,
+                          attempts=self.lock_retries)
+            report.recovered = wait_out_lock(
+                self.store.recover_expired_leases, project_id,
+                attempts=self.lock_retries)
+            return self._run_rounds(project_id, parallel, max_tasks, max_rounds,
+                                    goal, report)
+        except sqlite3.OperationalError as exc:
+            if not is_lock_error(exc):
+                raise
+            # Another writer outlasted our retries: report it, keep the queue.
+            report.stop_reason = "database_locked"
+            return report
+
+    def _run_rounds(self, project_id: str, parallel: int, max_tasks: int,
+                    max_rounds: int, goal: str, report: RunReport) -> RunReport:
         executed = 0
         while executed < int(max_tasks) and report.rounds < int(max_rounds):
             if self.store.is_paused():
@@ -123,7 +144,9 @@ class Dispatcher:
             if self._quota_exhausted(project_id):
                 report.stop_reason = "quota_exceeded"
                 break
-            ready = self.store.ready_tasks(project_id, limit=parallel * 2)
+            ready = wait_out_lock(self.store.ready_tasks, project_id,
+                                  limit=parallel * 2,
+                                  attempts=self.lock_retries)
             if not ready:
                 report.stop_reason = "no_ready_tasks"
                 break
@@ -203,6 +226,10 @@ class Dispatcher:
             return TaskReport(task_id, "skipped", 0, str(exc))
         except (TaskNotFound, ProjectMismatch) as exc:
             return TaskReport(task_id, "failed", 0, str(exc))
+        except sqlite3.OperationalError as exc:
+            if not is_lock_error(exc):
+                raise
+            return TaskReport(task_id, "skipped", 0, f"database is locked: {exc}")
 
         return self.execute_claimed(project_id, task, goal)
 

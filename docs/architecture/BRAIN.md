@@ -66,6 +66,14 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
   task and every dependent task are `blocked`, so the queue cannot spin.
 - `recover_expired_leases` requeues work abandoned by a crashed worker, which is
   what makes restarts safe.
+- A write lock held by another process (a backup, a restore, a second Brain) is
+  waited out rather than treated as a crash: `store.wait_out_lock` retries the
+  claim, recovery and readiness queries up to `lock_retries` times (5 by default)
+  with a bounded backoff, and only then surfaces the failure. A run that still
+  cannot get the lock reports `stop_reason: database_locked` and leaves the task
+  `queued` with its attempt counter untouched, so no work is lost and no retry
+  is burned. Tests: `test_dispatch.py::test_a_transient_write_lock_is_waited_out`
+  and `::test_a_persistent_write_lock_stops_the_run_and_keeps_the_task`.
 - A worker that finds the project budget already spent does not start the agent:
   it calls `store.release_claim`, which returns the task to `queued`, refunds the
   attempt the claim consumed and appends `task_released`, so a budget stop never
@@ -136,6 +144,7 @@ can be held to the same rule. Every record exposes
 | Variable | Default | Meaning |
 |---|---|---|
 | `OSIRIS_BRAIN_DB` | `data/osiris_brain.db` | SQLite file for state, memory, approvals, audit |
+| `OSIRIS_BRAIN_DB_TIMEOUT_MS` | `30000` | How long one connection waits for a write lock before the operation fails (0–600000) |
 | `OSIRIS_BRAIN_TOKEN` | empty | API token; empty closes the mutating API |
 | `OSIRIS_BRAIN_REQUIRE_AUTH` | `true` | Disable only for isolated local experiments |
 | `OSIRIS_BRAIN_MAX_PARALLEL` | `4` | Concurrent tasks per run |

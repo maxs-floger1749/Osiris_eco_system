@@ -100,21 +100,50 @@ class ApprovalRequired(PermissionError):
     """The task is gated and no approved, in-scope approval is available."""
 
 
+_LOCK_MARKERS = ("database is locked", "database table is locked",
+                 "database schema is locked")
+
+
+def is_lock_error(exc: BaseException) -> bool:
+    """True when another writer held the database past our busy timeout."""
+    return (isinstance(exc, sqlite3.OperationalError)
+            and any(marker in str(exc).lower() for marker in _LOCK_MARKERS))
+
+
+def wait_out_lock(function, *args, attempts: int = 5, **kwargs):
+    """Call a store operation, waiting out bounded write-lock contention."""
+    if not 0 <= int(attempts) <= 100:
+        raise ValueError("attempts must be between 0 and 100")
+    tried = 0
+    while True:
+        try:
+            return function(*args, **kwargs)
+        except Exception as exc:
+            if not is_lock_error(exc) or tried >= int(attempts):
+                raise
+            tried += 1
+            time.sleep(min(0.5, 0.05 * tried))
+
+
 class BrainStore:
     """SQLite-backed queue with leases, retries, dependencies, and audit chain."""
 
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(self, db_path: str | Path, *, busy_timeout_ms: int = 30000) -> None:
+        if not 0 <= int(busy_timeout_ms) <= 600000:
+            raise ValueError("busy_timeout_ms must be between 0 and 600000")
+        self.busy_timeout_ms = int(busy_timeout_ms)
         self.db_path = str(db_path)
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._initialize()
 
     # ------------------------------------------------------------------ setup
     def _connect(self) -> sqlite3.Connection:
-        db = sqlite3.connect(self.db_path, timeout=30, isolation_level=None)
+        db = sqlite3.connect(self.db_path, timeout=self.busy_timeout_ms / 1000,
+                             isolation_level=None)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA journal_mode=WAL")
-        db.execute("PRAGMA busy_timeout=30000")
+        db.execute(f"PRAGMA busy_timeout={self.busy_timeout_ms}")
         return db
 
     def _initialize(self) -> None:
