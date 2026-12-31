@@ -36,9 +36,10 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `plan.Planner` | Goal → validated task plan (model JSON or deterministic fallback) | Queue unvalidated model output |
 | `agents.AgentRegistry` | Task kind → agent selection; model agents and deterministic helpers | Write to the store |
 | `verification.ResultVerifier` | Deterministic acceptance checks (structure, substance, stubs, policy, secrets, evidence) | Trust or execute agent output |
-| `dispatch.Dispatcher` | Parallel execution under leases, dependency order, retries with backoff, approval gating | Skip verification |
+| `dispatch.Dispatcher` | Parallel execution under leases, dependency order, retries with backoff, approval gating, lease heartbeat while an agent works, `execute_claimed` for externally claimed tasks | Skip verification |
+| `worker.WorkerPool` | Several concurrent workers drain one project queue (`run_until_idle`, `run_forever`, `stop`, `status`), recover leases of dead workers, retry contention, isolate per-worker errors | Bypass the dispatcher or verify results itself |
 | `orchestrator.BrainCore` | Single entry point: projects, goals, runs, approvals, status, export/delete | Bypass the approval gate |
-| `sandbox.CommandSandbox` | Bounded command execution: allowlist, no shell, fresh run directory, scrubbed environment, timeout with process-group kill, output cap | Guarantee OS-level isolation or run non-allowlisted binaries |
+| `sandbox.CommandSandbox` | Bounded command execution: allowlist, no shell, fresh run directory, scrubbed environment, timeout with process-group kill, output cap, `resource.prlimit` limits (CPU seconds, address space, file size, open files, processes) applied from the parent | Guarantee OS-level isolation (no namespaces, no egress blocking) or run non-allowlisted binaries |
 | `runtime.BrainRuntime` | Bounded cycles over several projects, pause handling, idle skip, failure isolation, cooperative stop | Retry by itself or bypass the dispatcher |
 | `server` (`fastapi`) | Token-authenticated REST boundary: `/think`, `/projects`, `/goals`, `/run`, `/tasks`, `/tasks/cancel`, `/progress`, `/memory`, `/approvals`, `/spec`, `/metrics`, `/export`, `/tools*`, `/resources`, `/capabilities*`, `/claims*`, `/sync*`, plus a resumable SSE feed `GET /events` (cursor via `after`/`Last-Event-ID`); domain errors map to 401/403/404/409/422 | Serve without a configured token |
 | `cli` (`python -m implementations.brain`) | Operator surface: init, goal, run, work, status, metrics, tasks, approvals, approve, spec, export, pause, simulate, benchmark, budget, convert, claim, scan-secrets, catalog, sync, fitness, `--offline` | Talk to the network directly |
@@ -50,7 +51,7 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `fitness` | Validated training journal, weekly aggregates, personal bests, least-squares trend, acute/chronic load band, CSV export | Give medical advice |
 | `backup` | Verified database backups: SQLite backup API (WAL included), manifest with sha256/size/row counts, integrity check, confirmed restore that keeps a safety copy | Restore without confirmation or accept an unverified file |
 | `catalog` | Capability provenance (kind, version, licence, source URL), injection screening, offline discovery from a local index, weighted assessment of price/quota/reliability, trial evidence digests, status flow `screened → trialled → approved/rejected` | Approve a capability that has not passed a sandbox trial |
-| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 190 invariants | Reach the network or touch a real project database |
+| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, worker pool, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 221 invariants across 26 scenarios | Reach the network or touch a real project database |
 
 ## 3. Task lifecycle
 
@@ -76,6 +77,13 @@ differs from the approved scope is refused. Actions in `guard.DENIED_ACTIONS`
 are never executed. Consequential actions (`publish_artifact`, `spend_money`,
 `modify_production`, …) always require a record.
 
+An approval can also require a quorum: `required_approvals=k` makes the record
+`pending` until `k` distinct approvers vote, any single rejection vetoes it, and
+`brain_approval_votes` stores one row per voter so nobody votes twice. The
+deciding vote flips the status inside the same transaction as the vote insert.
+Expiry is committed before the error is raised, so a late vote cannot resurrect
+an expired request. Quorum approvals are consumed exactly like single ones.
+
 ## 5. Isolation, secrets, and audit
 
 - Every store and memory call takes a `project_id`; a task or approval from
@@ -88,6 +96,10 @@ are never executed. Consequential actions (`publish_artifact`, `spend_money`,
 - The HTTP boundary requires `X-Osiris-Token` (or `Authorization: Bearer`) and
   compares tokens in constant time. With no `OSIRIS_BRAIN_TOKEN` configured the
   mutating API returns 503 instead of running unprotected.
+- A pool of workers may share one database: claims are serialised by SQLite
+  write transactions, leases carry fencing tokens, and a worker whose lease
+  expired cannot finish its task. `WorkerPool` recovers abandoned leases at
+  start-up, so a crashed process leaves no task stuck in `in_progress`.
 - The Brain never executes shell commands or fetches caller-provided URLs.
 
 ## 6. Configuration
@@ -274,9 +286,11 @@ inside the sandbox with the limits above.
 
 ## 9. Known limitations
 
-- Parallelism is in-process threads. A multi-host deployment needs a shared
-  database and a worker pool; the lease/fencing primitives already support it but
-  no worker pool ships yet.
+- Parallelism is in-process threads, plus `WorkerPool`, which several processes
+  can point at one database. The pool is only exercised in a single process with
+  threads; a real multi-host deployment (shared database over a network
+  filesystem or a server database) has not been run, so treat horizontal
+  scale-out as designed-for but unproven.
 - Without a reachable model provider the Brain only runs the deterministic
   `status_report` path; analysis, research, and coding tasks retry and then block.
 - The verifier is deterministic, not semantic: it cannot judge whether an answer
@@ -288,9 +302,11 @@ inside the sandbox with the limits above.
 - Memory retrieval is lexical, not embedding-based.
 - The sandbox bounds *how* a command runs, not *what* it can reach: child
   processes still see the real filesystem outside the run directory and can open
-  network sockets. There are no cgroup/rlimit quotas, no namespace isolation, and
-  no egress filter. Treat command tasks as trusted-operator actions, not as
-  protection against hostile code.
+  network sockets. CPU, address-space, file-size, descriptor and process limits
+  are enforced with `resource.prlimit`, but there are no cgroups, no namespace
+  isolation and no egress filter, and the limits are applied just after spawn
+  rather than before `exec`. Treat command tasks as trusted-operator actions, not
+  as protection against hostile code.
 - `BrainRuntime` is a library loop, not a service: no supervisor unit, restart
   policy, or metrics exporter ships with it.
 - Cross-device sync has revisions, idempotency, conflict records, device revocation,

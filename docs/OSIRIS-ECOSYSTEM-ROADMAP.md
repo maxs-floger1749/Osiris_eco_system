@@ -63,12 +63,12 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 - [ ] NOT STARTED — Track task progress and resume work across sessions/devices.
 - [ ] NOT STARTED — Support background execution for agreed, bounded, reversible tasks.
 - [ ] NOT STARTED — Provide progress reports, blockers, questions, and reviewable deliverables.
-- [ ] NOT STARTED — Add human approval gates for consequential actions.
+- [x] COMPLETE (2026-12-31) — Add human approval gates for consequential actions. Evidence: `store.request_approval`/`decide_approval`/`consume_approval` bind an approval to an action and a scope hash, are single-use and expire; `guard.requires_approval` forces the gate from every entrypoint (task plan, command task, capability trial, GitHub write); k-of-n quorum (`required_approvals`, `brain_approval_votes`) lets several humans decide one action, with any rejection vetoing it and one voter unable to vote twice. Exposed as `BrainCore.request_gated_action`, CLI `approve --request/--quorum/--votes`, REST `POST /approvals/request` and `GET /approvals/{id}/votes`. Tests: `test_approvals.py`, `test_quorum.py` (10, including six concurrent voters), scenario `approval_quorum`. Limitation: the gate exists for every entrypoint, but money/contract/hardware actions have no execution path.
 
 ### E. Simulation Engine
 - [~] IN PROGRESS — Define a pluggable simulation interface and reproducible run format. Partial: `implementations/brain/simulation.py` defines `ScenarioResult`/`Check` plus `run_scenario`/`run_all` and a JSON report with `ok`, per-check evidence and facts; scenarios are deterministic and use temporary SQLite databases. Evidence: `tests/test_simulation.py`. Remaining: a persisted, versioned run manifest and replay of recorded runs.
 - [x] COMPLETE (2026-12-31) — Add software/code sandbox simulation and test workflows. Evidence: the `approval_gate` scenario proves nothing executes before approval, that denial executes nothing, and that an approved command runs once inside `sandbox.CommandSandbox` with captured output; the `verification_rejects` scenario proves stub output never reaches memory; `tests/test_simulation.py` includes a negative control that fails the parallel check when the dispatcher is forced to serial.
-- [~] IN PROGRESS — Add project/scenario simulation. Partial: ten orchestration scenarios (`greenfield`, `diamond_parallel`, `provider_outage`, `approval_gate`, `crash_recovery`, `multi_project`, `quota`, `verification_rejects`, `restart_continuity`, `stress_mixed`) assert 101 invariants over the real Brain. Remaining: user-authored scenario definitions and domain (non-Brain) project simulation.
+- [~] IN PROGRESS — Add project/scenario simulation. Partial: 26 scenarios (`greenfield`, `diamond_parallel`, `provider_outage`, `approval_gate`, `crash_recovery`, `multi_project`, `quota`, `verification_rejects`, `restart_continuity`, `stress_mixed`, `collaboration`, `model_benchmark`, `economics`, `science_claims`, `secret_scan`, `device_sync`, `fitness_journal`, `capability_trial`, `backup_restore`, `sync_outbox`, `capability_discovery`, `tool_registry`, `resource_gate`, `github_governance`, `worker_pool`, `approval_quorum`) assert 221 invariants over the real Brain. Remaining: user-authored scenario definitions and domain (non-Brain) project simulation.
 - [ ] NOT STARTED — Integrate physics and engineering solvers where appropriate.
 - [ ] NOT STARTED — Add robotics kinematics, dynamics, collision, and navigation simulation.
 - [ ] NOT STARTED — Explore material/thermal/fluid simulation adapters.
@@ -140,10 +140,10 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 
 ### L. Security, governance, and reliability
 - [x] COMPLETE (2026-12-31) — Establish threat model and least-privilege permission model. Evidence: [SECURITY-MODEL.md](architecture/SECURITY-MODEL.md) lists assets, five trust boundaries, twelve threats with the control and test that covers each, least-privilege rules (no credentials on disk, scrubbed child environment, approval forced whenever an entrypoint exists) and six accepted residual risks.
-- [x] COMPLETE (2026-12-31) — Sandbox code execution and untrusted model/tool output. Evidence: `sandbox.CommandSandbox` (allowlist, no shell, fresh run directory, scrubbed env, timeout with process-group kill, output cap) plus `verification.ResultVerifier` rejecting stubs, policy violations and credential material; command tasks and capability trials are approval-gated. Tests: `test_sandbox.py`, `test_verification.py`, scenarios `approval_gate`, `verification_rejects`, `capability_trial`. Limitation: no OS-level isolation (SECURITY-MODEL §5.1).
+- [x] COMPLETE (2026-12-31) — Sandbox code execution and untrusted model/tool output. Evidence: `sandbox.CommandSandbox` (allowlist, no shell, fresh run directory, scrubbed env, timeout with process-group kill, output cap, and `resource.prlimit` limits on CPU seconds, address space, file size, open files and processes applied from the parent so the sandbox stays safe under threaded workers) plus `verification.ResultVerifier` rejecting stubs, policy violations and credential material; command tasks and capability trials are approval-gated. Tests: `test_sandbox.py`, `test_verification.py`, scenarios `approval_gate`, `verification_rejects`, `capability_trial`. Limitation: no OS-level isolation (SECURITY-MODEL §5.1).
 - [x] COMPLETE (2026-12-31) — Add secrets handling and repository scanning without exposing secret values. Evidence: `secrets.py` detects private-key blocks (header plus body), AWS/GitHub/OpenAI/Slack/Google tokens, JWTs, bearer headers and assigned secrets, reports only kind/path/line/length marker, skips placeholders and protected directories, and never prints a value; `guard.redact_mapping` redacts before storage; CLI `scan-secrets` exits 1 on findings and the repository scans clean (430 files). Tests: `test_secrets.py` (10), `test_cli.py::test_scan_secrets_reports_and_redacts`, scenario `secret_scan`.
 - [x] COMPLETE (2026-12-31) — Add audit trails for agent actions, approvals, and external effects. Evidence: hash-linked `brain_audit` with `store.verify_audit_chain`, approval request/decision/consumption events, task and run events, and sync operation history. Tests: `test_store.py` (tamper detection), scenario `capability_trial` (`audit_chain_still_valid`).
-- [x] COMPLETE (2026-12-31) — Define approval gates for production, money, contracts, communications, data migrations, and hardware. Evidence: `guard.requires_approval` classifies consequential actions, `plan.Planner` refuses a gated task without `approval_action`, `store` enforces single-use scope-hashed approvals, and capability trials reuse the same gate. Tests: `test_guard.py`, `test_plan.py`, `test_approvals.py`, `test_orchestrator.py::CapabilityTrialTestCase`. Limitation: money/contract/hardware actions have no execution path at all, so the gate is the only thing that exists for them.
+- [x] COMPLETE (2026-12-31) — Define approval gates for production, money, contracts, communications, data migrations, and hardware. Evidence: `guard.requires_approval` classifies consequential actions, `plan.Planner` refuses a gated task without `approval_action`, `store` enforces single-use scope-hashed approvals, k-of-n quorum with attributed votes is available for high-impact actions, and capability trials reuse the same gate. Tests: `test_guard.py`, `test_plan.py`, `test_approvals.py`, `test_quorum.py`, `test_orchestrator.py::CapabilityTrialTestCase`. Limitation: money/contract/hardware actions have no execution path at all, so the gate is the only thing that exists for them.
 - [x] COMPLETE (2026-12-31) — Add service health checks, monitoring, backups, and recovery procedures. Evidence: `/health` provider snapshot, per-project metrics, expired-lease recovery, operator requeue, pause control and `verify-run` manifest checks; `backup.py` writes a copy with SQLite's backup API (WAL included) plus a manifest (sha256, size, row counts), `verify_backup` checks the digest, `PRAGMA integrity_check` and the row counts, and `restore_backup` requires `confirm=True` and keeps a safety copy. CLI `backup`/`verify-backup`/`restore`. Tests: `test_backup.py` (9), scenario `backup_restore`. Limitation: no scheduler, off-site copy, encryption or retention policy.
 - [x] COMPLETE (2026-12-31) — Verify each service is authenticated before network exposure. Evidence: `server.py` requires a bearer token with constant-time comparison, returns 401 without it, and scopes every request to a project; `test_server.py` covers the unauthenticated rejection and project isolation. Limitation: TLS termination is deployment-side and not provided by the app.
 - [x] COMPLETE (2026-12-31) — Keep unattended operation disabled until sandbox and approval gates are proven. Evidence: no daemon, supervisor unit, cron or auto-start ships; `runtime.BrainRuntime` is a library loop an operator starts explicitly, and every consequential action still requires an approval record.
@@ -262,7 +262,7 @@ Inspected on the `main` branch:
 - [~] IN PROGRESS (2026-12-31) — Implement authenticated API boundaries, authorization, audit events, secret handling, and least-privilege service identities. Partial: token-authenticated HTTP boundary with constant-time comparison, per-project authorization, hash-linked audit log, credential redaction, and fail-closed behaviour when no token is configured. Multi-user identity, session revocation, and per-service credentials are not implemented.
 - [x] COMPLETE (2026-12-31) — Implement durable task state, idempotency, retries, cancellation, and recovery. Evidence: durable SQLite state, atomic claims with fencing tokens, dependency gating, bounded retries with backoff, cancellation, pause and expired-lease recovery; idempotency keys are stored per project with a unique partial index, `BrainStore.add_task_once`/`tasks_by_idempotency`, `BrainCore.submit_goal(idempotency_key=...)` replay the original submission, and `POST /goals` accepts `idempotency_key`. Tests: `test_store.py::test_idempotency_key_prevents_duplicate_tasks`, `test_orchestrator.py::test_repeated_submission_with_idempotency_key_is_a_noop`, `test_server.py::test_goal_idempotency_key_is_honoured_over_http`, `test_cli.py`. Idempotency covers Brain-side task creation; third-party side effects with their own external keys are still the tool's responsibility.
 - [x] COMPLETE (2026-12-31) — Implement explicit approval records with action scope, requester, expiry, decision, and execution-time revalidation; keyword detection alone is insufficient. Evidence: `brain_approvals` stores action, SHA-256 scope hash, details, status, requester-independent `decided_by`, expiry; `BrainStore.claim_task` revalidates action and scope inside the claim transaction and consumes the record once. Tests: `implementations/brain/tests/test_approvals.py`, `test_dispatch.py`.
-- [~] IN PROGRESS (2026-12-31) — Add sandboxed execution boundaries and untrusted-input handling. Partial: `implementations/brain/sandbox.py` runs allowlisted executables only, with no shell, a fresh run directory inside the workspace, a scrubbed environment, a wall-clock timeout with process-group kill, and a hard output cap; command tasks are approval-gated (`run_command`) with validated argv. Tests: `test_sandbox.py` (11 tests) and `test_orchestrator.py` (approved/denied command flows). Remaining: no container/OS-level isolation (no filesystem namespace, no CPU/memory rlimit), no network egress blocking for child processes, and untrusted web/document input handling is still the tool author's responsibility.
+- [~] IN PROGRESS (2026-12-31) — Add sandboxed execution boundaries and untrusted-input handling. Partial: `implementations/brain/sandbox.py` runs allowlisted executables only, with no shell, a fresh run directory inside the workspace, a scrubbed environment, a wall-clock timeout with process-group kill, and a hard output cap; command tasks are approval-gated (`run_command`) with validated argv. CPU, address-space, file-size, descriptor and process limits are enforced with `resource.prlimit` and reported in `CommandResult.limits`. Tests: `test_sandbox.py` (17 tests, including a runaway write stopped with `EFBIG`, a busy loop killed at the CPU limit before the wall-clock timeout and `MemoryError` under a 512 MiB address space) and `test_orchestrator.py` (approved/denied command flows). Remaining: no container/OS-level isolation (no filesystem or network namespace), no network egress blocking for child processes, and untrusted web/document input handling is still the tool author's responsibility.
 
 #### Phase 2 — Model and tool independence
 - [x] COMPLETE (2026-12-31) — Define provider-neutral adapters and capability descriptors. Evidence: `ProviderAdapter` protocol, `GeminiAdapter`, `OpenAICompatibleAdapter`, capability tuples validated by `ModelRouter.providers_for`, and `ProviderSpec.cost_per_1k_tokens`/`max_response_bytes` descriptors.
@@ -274,7 +274,7 @@ Inspected on the `main` branch:
 #### Phase 3 — Collaborative project operations
 - [~] IN PROGRESS (2026-12-31) — Implement project intake, living specification, milestones, dependency graph, acceptance criteria, and decision log. Partial: project creation, typed living specification (requirements, constraints, rejected options with statuses), task dependency graph with topological validation, decision log with outcomes, and evidence-bearing results. Remaining: first-class milestones and acceptance criteria entities are not modelled; acceptance criteria live as requirement records.
 - [~] IN PROGRESS (2026-12-31) — Add multi-agent task delegation, result reconciliation, conflict avoidance, and evidence-based progress reporting. Partial: the Brain delegates tasks to specialised agents, reconciles results through dependency-ordered execution with upstream results passed downstream, and reports per-task verification evidence. Cross-agent conflict reconciliation between competing results is not implemented.
-- [~] IN PROGRESS (2026-12-31) — Add resumable bounded background jobs with pause, stop, and recovery controls. Partial: `implementations/brain/runtime.py` (BrainRuntime) runs bounded cycles over several projects, honours pause, skips idle projects, isolates per-project failures, stops on request, and exposes `python -m implementations.brain work <project> --cycles N`. Tests: `test_runtime.py` (8 tests). Remaining: no OS service unit/supervisor with restart policy, no multi-host worker pool, and no external scheduler integration.
+- [~] IN PROGRESS (2026-12-31) — Add resumable bounded background jobs with pause, stop, and recovery controls. Partial: `implementations/brain/runtime.py` (BrainRuntime) runs bounded cycles over several projects, honours pause, skips idle projects, isolates per-project failures, stops on request, and exposes `python -m implementations.brain work <project> --cycles N`. A `worker.WorkerPool` drains a project queue with several concurrent workers (`run_until_idle`/`run_forever`/`stop`/`status`), recovers leases left by a dead worker at start-up, renews its lease while a task runs, retries bounded contention and isolates per-worker errors; `store.claim_next` tries several ready candidates so workers racing for one task do not starve each other. The same code serves threads in one process or processes on several hosts sharing the database. Tests: `test_runtime.py` (8), `test_worker.py` (8, including four 0.15 s tasks finishing in under 0.6 s), scenario `worker_pool`. Remaining: no OS service unit/supervisor with restart policy, no proven multi-host deployment (the pool is exercised in one process), and no external scheduler integration.
 - [ ] NOT STARTED — Connect voice and text to the same project/session state.
 
 #### Phase 4 — Cross-device and voice
@@ -493,3 +493,53 @@ Browser-assisted research, wearable data and hosting decisions remain blocked or
 not started. Full limitations: [BRAIN.md](architecture/BRAIN.md) §9 and
 [SECURITY-MODEL.md](architecture/SECURITY-MODEL.md) §5.
 
+### 2026-12-31 — Brain core hardening: GitHub connector, worker pool, quorum, sandbox limits
+
+Fourth round, still standard library only, no new dependency, no network in
+tests.
+
+- `github.py` — approval-gated GitHub connector: declarative read/write
+  operation table, per-operation parameter validation, per-project repository
+  scopes that are read-only unless explicitly granted write, token read from the
+  environment per call, injectable transport (no network in tests), redacted
+  results and durable scopes in SQLite. Writes need an approval bound to the
+  exact payload and cannot be replayed. Wired into `BrainCore`
+  (`grant_github`/`revoke_github`/`run_github`), REST and the CLI `github`
+  command; scenario `github_governance`, tests `test_github.py` (16).
+- `dispatch.execute_claimed` + lease heartbeat — claiming and executing are now
+  separate, so an external pool can own the claim, and a slow agent keeps its
+  lease because a heartbeat thread renews it.
+- `store.claim_next` tries up to eight ready candidates before giving up: two
+  workers racing for the same high-priority task no longer starve each other
+  (this was measured — the first pool run serialised all work).
+- `worker.WorkerPool` — several workers drain one project queue, recover the
+  leases of dead workers at start-up, retry bounded contention and isolate
+  per-worker errors; `run_until_idle`, `run_forever`, `stop`, `status`; CLI
+  `worker`. Tests `test_worker.py` (8) measure real overlap: four 0.15 s tasks
+  finish in under 0.6 s, and a task claimed by a dead worker is recovered and
+  completed.
+- Approval quorum — `required_approvals` plus a `brain_approval_votes` table
+  with one row per voter: `k` distinct approvals are needed, any rejection
+  vetoes, nobody votes twice, the deciding vote closes the record in the same
+  transaction. CLI `approve --request/--quorum/--votes`, REST
+  `POST /approvals/request` and `GET /approvals/{id}/votes`. Tests
+  `test_quorum.py` (10, including six concurrent voters ending with exactly the
+  threshold accepted).
+- Sandbox resource limits — `resource.prlimit` applies CPU, address-space,
+  file-size, descriptor and process limits from the parent, so no `preexec_fn`
+  is needed and the sandbox stays safe under threaded workers. The first
+  implementation passed megabytes straight to the kernel and capped every child
+  at one byte of output; the new tests caught it immediately.
+
+Evidence (commands actually run on 2026-12-31, Python 3.13):
+
+- `python -m pytest implementations/brain/tests -q` → 358 passed, 1 warning, 11 subtests.
+- `python -m pyflakes implementations/brain` → no findings.
+- `python -m implementations.brain --offline simulate` → `ok: true`, 26 scenarios, 221 checks.
+- `python -m implementations.brain --offline worker --project demo --workers 3`
+  on a planned goal → `completed: 2`, `stop_reason: no_ready_tasks`.
+
+Still open in this area: no real multi-host run of the pool, no approval
+delegation or role model (a voter is just a name string), no OS-level command
+isolation (namespaces, cgroups, egress filter), and no execution path for
+money/contract/hardware actions, so the gate remains the only artefact there.
