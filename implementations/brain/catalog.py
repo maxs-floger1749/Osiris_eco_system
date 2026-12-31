@@ -12,6 +12,7 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +61,8 @@ class Capability:
     entrypoint: tuple[str, ...] = ()
     description: str = ""
     requires_approval: bool = True
+    confidence: float = 0.5
+    evaluated_at: str = ""
 
     def problems(self) -> list[str]:
         issues: list[str] = []
@@ -77,6 +80,13 @@ class Capability:
             issues.append("a tool needs an entrypoint")
         if self.entrypoint and not self.requires_approval:
             issues.append("an entrypoint always requires approval")
+        if not 0.0 <= float(self.confidence) <= 1.0:
+            issues.append("confidence must be between 0 and 1")
+        if self.evaluated_at:
+            try:
+                date.fromisoformat(self.evaluated_at)
+            except ValueError:
+                issues.append("evaluated_at must be an ISO date (YYYY-MM-DD)")
         for finding in screen_text(" ".join((self.description, self.name))):
             if finding["severity"] == "high":
                 issues.append(f"prompt-injection marker: {finding['marker']}")
@@ -111,11 +121,19 @@ class Catalog:
                     requires_approval INTEGER NOT NULL DEFAULT 1,
                     status TEXT NOT NULL DEFAULT 'screened',
                     evidence_json TEXT NOT NULL DEFAULT '{}',
+                    confidence REAL NOT NULL DEFAULT 0.5,
+                    evaluated_at TEXT NOT NULL DEFAULT '',
                     registered TEXT NOT NULL,
                     updated TEXT NOT NULL
                 )
                 """
             )
+            existing = {row["name"] for row in
+                        db.execute("PRAGMA table_info(capabilities)")}
+            for column, ddl in (("confidence", "REAL NOT NULL DEFAULT 0.5"),
+                                ("evaluated_at", "TEXT NOT NULL DEFAULT ''")):
+                if column not in existing:
+                    db.execute(f"ALTER TABLE capabilities ADD COLUMN {column} {ddl}")
         self._initialized = True
 
     def register(self, capability: Capability) -> dict[str, Any]:
@@ -131,13 +149,15 @@ class Catalog:
             db.execute(
                 "INSERT INTO capabilities(name, kind, version, license, source_url,"
                 " entrypoint_json, description, requires_approval, status,"
-                " registered, updated)"
-                " VALUES(?,?,?,?,?,?,?,?,'screened',datetime('now'),datetime('now'))",
+                " confidence, evaluated_at, registered, updated)"
+                " VALUES(?,?,?,?,?,?,?,?,'screened',?,?,datetime('now'),datetime('now'))",
                 (capability.name, capability.kind, capability.version.strip(),
                  capability.license.strip(), capability.source_url.strip(),
                  json.dumps(list(capability.entrypoint)),
                  capability.description.strip()[:4000],
-                 int(capability.requires_approval)))
+                 int(capability.requires_approval),
+                 float(capability.confidence),
+                 capability.evaluated_at.strip()))
         return self.get(capability.name)
 
     def get(self, name: str) -> dict[str, Any]:
@@ -229,4 +249,6 @@ def _row(row: sqlite3.Row) -> dict[str, Any]:
     item["entrypoint"] = json.loads(item.pop("entrypoint_json"))
     item["evidence"] = json.loads(item.pop("evidence_json"))
     item["requires_approval"] = bool(item["requires_approval"])
+    item["confidence"] = float(item.get("confidence", 0.5))
+    item["evaluated_at"] = item.get("evaluated_at", "")
     return item

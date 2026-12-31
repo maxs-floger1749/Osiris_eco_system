@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
+import sqlite3
 import tempfile
 import threading
 import time
@@ -22,10 +23,11 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from .agents import AgentRegistry, CommandAgent, ModelAgent, StatusReportAgent
+from .backup import BackupError, create_backup, restore_backup, verify_backup
 from .benchmark import DEFAULT_TASKS, run_benchmark
 from .catalog import Capability
-from .economics import affordable_tasks, compare_providers, estimate_plan, project_budget
 from .config import BrainConfig, ProviderSpec
+from .economics import affordable_tasks, compare_providers, estimate_plan, project_budget
 from .orchestrator import BrainCore
 from .plan import Plan, PlannedTask
 from .report import render_markdown
@@ -1164,6 +1166,64 @@ def scenario_capability_trial(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_backup_restore(tmp: Path) -> ScenarioResult:
+    """A verified backup restores the exact previous state and keeps a safety copy."""
+    result = ScenarioResult("backup_restore")
+    db = tmp / "backup.db"
+    brain = _brain(db)
+    brain.ensure_project("alpha", "Alpha")
+    brain.store.add_task("alpha", "before", kind="status_report", title="before")
+    backup_dir = tmp / "backups"
+    info = create_backup(db, backup_dir, label="scenario")
+    verified = verify_backup(info["backup"])
+
+    brain.store.add_task("alpha", "after", kind="status_report", title="after")
+    counts_before_restore = _counts(db)
+
+    refused = ""
+    try:
+        restore_backup(info["backup"], db)
+    except BackupError as exc:
+        refused = str(exc)
+    restored = restore_backup(info["backup"], db, confirm=True)
+    counts_after_restore = _counts(db)
+    safety_counts = _counts(Path(restored["safety_copy"]))
+
+    tampered = Path(info["backup"])
+    tampered.write_bytes(tampered.read_bytes() + b"x")
+    tamper_error = ""
+    try:
+        verify_backup(tampered)
+    except BackupError as exc:
+        tamper_error = str(exc)
+
+    result.facts.update({
+        "backup": {k: info[k] for k in ("file", "sha256", "row_counts")},
+        "verified": verified,
+        "counts_before_restore": counts_before_restore,
+        "counts_after_restore": counts_after_restore,
+        "safety_counts": safety_counts,
+        "refused": refused,
+        "tamper_error": tamper_error,
+    })
+    result.add("backup_verifies", verified["ok"] and verified["integrity"] == "ok")
+    result.add("restore_requires_confirmation", "confirm=True" in refused)
+    result.add("restore_reverts_to_the_backup",
+               counts_before_restore["brain_tasks"] == 2
+               and counts_after_restore["brain_tasks"] == 1)
+    result.add("safety_copy_keeps_the_replaced_state",
+               safety_counts["brain_tasks"] == 2)
+    result.add("tampered_backup_is_rejected",
+               "digest does not match" in tamper_error)
+    return result
+
+
+def _counts(db: Path) -> dict[str, int]:
+    with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as connection:
+        return {"brain_tasks": int(connection.execute(
+            "SELECT COUNT(*) FROM brain_tasks").fetchone()[0])}
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -1183,6 +1243,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "device_sync": scenario_device_sync,
     "fitness_journal": scenario_fitness_journal,
     "capability_trial": scenario_capability_trial,
+    "backup_restore": scenario_backup_restore,
 }
 
 

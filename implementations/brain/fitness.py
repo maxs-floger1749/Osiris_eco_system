@@ -189,6 +189,11 @@ class TrainingJournal:
             "disclaimer": DISCLAIMER,
         }
 
+    def chart(self, athlete: str, *, metric: str = "load", weeks: int = 8,
+              today: date | None = None) -> str:
+        return render_svg(self.weekly(athlete, weeks=weeks, today=today),
+                          metric=metric)
+
     def delete_athlete(self, athlete: str, *, confirm: bool = False) -> dict[str, Any]:
         """Remove every session of one athlete; requires explicit confirmation."""
         if not confirm:
@@ -209,6 +214,50 @@ class TrainingJournal:
                              item["load"] if item["load"] is not None else "",
                              item["notes"]])
         return buffer.getvalue()
+
+
+_SVG_METRICS = {"load": "Нагрузка", "duration_min": "Минуты",
+                "distance_km": "Километры"}
+
+
+def render_svg(weeks: list[dict[str, Any]], *, metric: str = "load",
+               width: int = 320, height: int = 120) -> str:
+    """Render weekly totals as a dependency-free SVG line chart."""
+    if metric not in _SVG_METRICS:
+        raise ValueError(f"unsupported metric {metric!r}")
+    if width < 80 or height < 60:
+        raise ValueError("chart is too small to be readable")
+    title = _SVG_METRICS[metric]
+    values = [float(week.get(metric) or 0.0) for week in weeks]
+    header = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" '
+              f'height="{height}" role="img" aria-label="{title}">')
+    if not weeks or max(values, default=0.0) <= 0.0:
+        return (f'{header}<title>{title}</title>'
+                f'<text x="8" y="{height // 2}" font-size="12">'
+                f'нет данных за период</text></svg>')
+    top = max(values)
+    left, right, bottom, top_pad = 34, 8, 20, 12
+    usable_w = width - left - right
+    usable_h = height - bottom - top_pad
+    step = usable_w / max(len(values) - 1, 1)
+    points = []
+    for index, value in enumerate(values):
+        x = left + step * index
+        y = top_pad + usable_h - (value / top) * usable_h
+        points.append(f"{x:.1f},{y:.1f}")
+    labels = "".join(
+        f'<text x="{left + step * index:.1f}" y="{height - 6}" font-size="9" '
+        f'text-anchor="middle">{week.get("week_start", "")[5:]}</text>'
+        for index, week in enumerate(weeks))
+    return (f'{header}<title>{title}</title>'
+            f'<line x1="{left}" y1="{top_pad + usable_h}" x2="{width - right}" '
+            f'y2="{top_pad + usable_h}" stroke="#888" stroke-width="1"/>'
+            f'<line x1="{left}" y1="{top_pad}" x2="{left}" '
+            f'y2="{top_pad + usable_h}" stroke="#888" stroke-width="1"/>'
+            f'<text x="4" y="{top_pad + 8}" font-size="9">{top:g}</text>'
+            f'<polyline fill="none" stroke="#2a7" stroke-width="2" '
+            f'points="{" ".join(points)}"/>'
+            f'{labels}</svg>')
 
 
 def _ratio_band(ratio: float | None) -> str:

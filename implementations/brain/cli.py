@@ -13,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Sequence
 
+from .backup import BackupError, create_backup, restore_backup, verify_backup
 from .config import BrainConfig
 from .benchmark import run_benchmark
 from .catalog import Capability
@@ -119,6 +120,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--source-url", default="")
     p.add_argument("--entrypoint", default="")
     p.add_argument("--description", default="")
+    p.add_argument("--confidence", type=float, default=0.5)
+    p.add_argument("--evaluated-at", default="", metavar="YYYY-MM-DD")
     p.add_argument("--project", default="")
     p.add_argument("--request-trial", default=None, metavar="NAME")
     p.add_argument("--run-trial", default=None, metavar="APPROVAL_ID")
@@ -137,6 +140,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--export", action="store_true")
     p.add_argument("--delete", action="store_true")
     p.add_argument("--confirm", action="store_true")
+    p.add_argument("--chart", default=None,
+                   choices=["load", "duration_min", "distance_km"],
+                   help="print an SVG chart of weekly totals")
 
     p = sub.add_parser("sync", help="device document sync")
     p.add_argument("project")
@@ -177,6 +183,17 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("budget", help="recorded spend and remaining project budget")
     p.add_argument("project")
     p.add_argument("--budget", type=float, default=None)
+
+    p = sub.add_parser("backup", help="write a verified database backup")
+    p.add_argument("--dest", required=True, help="backup directory")
+    p.add_argument("--label", default="")
+
+    p = sub.add_parser("verify-backup", help="verify a backup against its manifest")
+    p.add_argument("file")
+
+    p = sub.add_parser("restore", help="restore a verified backup over the database")
+    p.add_argument("file")
+    p.add_argument("--confirm", action="store_true")
 
     p = sub.add_parser("verify-run", help="check a stored simulation run manifest")
     p.add_argument("directory")
@@ -303,7 +320,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     name=args.register, kind=args.kind or "tool",
                     version=args.version, license=args.license_name,
                     source_url=args.source_url, entrypoint=entrypoint,
-                    description=args.description)))
+                    description=args.description,
+                    confidence=args.confidence,
+                    evaluated_at=args.evaluated_at)))
             elif args.request_trial:
                 if not args.project:
                     raise ValueError("--project is required to request a trial")
@@ -320,7 +339,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                                                           status=args.status),
                        "summary": brain.catalog.summary()})
         elif args.command == "fitness":
-            if args.delete:
+            if args.chart:
+                print(brain.training_chart(args.athlete, metric=args.chart,
+                                           weeks=args.weeks))
+            elif args.delete:
                 _emit(brain.delete_training(args.athlete, confirm=args.confirm))
             elif args.date:
                 _emit({"session_id": brain.log_training(
@@ -346,6 +368,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                     payload=json.loads(args.payload), op_id=args.op).to_dict())
             else:
                 _emit(brain.sync.register_device(args.device, args.project))
+        elif args.command == "backup":
+            _emit(create_backup(brain.config.sqlite_path, args.dest,
+                                label=args.label))
+        elif args.command == "verify-backup":
+            _emit(verify_backup(args.file))
+        elif args.command == "restore":
+            _emit(restore_backup(args.file, brain.config.sqlite_path,
+                                 confirm=args.confirm))
         elif args.command == "scan-secrets":
             root = Path(args.root).resolve()
             targets = [Path(item) for item in args.paths] or [root]
@@ -394,7 +424,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             _emit(brain.pause(args.state == "on", actor="cli"))
         else:  # pragma: no cover - argparse enforces the command list
             parser.error("unknown command")
-    except (ValueError, KeyError, PermissionError, RouterError) as exc:
+    except (ValueError, KeyError, PermissionError, RouterError,
+            BackupError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     return 0

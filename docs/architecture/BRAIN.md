@@ -47,8 +47,9 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `secrets` | Credential scanning with redacted findings, placeholder allow-markers, protected-directory skip | Print, store or transmit a secret value |
 | `sync` | Per-project document revisions, idempotent operations, explicit conflict resolution, device registration and revocation | Merge conflicting edits silently |
 | `fitness` | Validated training journal, weekly aggregates, personal bests, least-squares trend, acute/chronic load band, CSV export | Give medical advice |
+| `backup` | Verified database backups: SQLite backup API (WAL included), manifest with sha256/size/row counts, integrity check, confirmed restore that keeps a safety copy | Restore without confirmation or accept an unverified file |
 | `catalog` | Capability provenance (kind, version, licence, source URL), injection screening, trial evidence digests, status flow `screened → trialled → approved/rejected` | Approve a capability that has not passed a sandbox trial |
-| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 173 invariants | Reach the network or touch a real project database |
+| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 178 invariants | Reach the network or touch a real project database |
 | `server` (FastAPI) | Token-authenticated HTTP boundary with project scoping | Serve without a configured token |
 
 ## 3. Task lifecycle
@@ -173,6 +174,7 @@ python -m implementations.brain --offline simulate --report-dir /tmp/sim
 | `device_sync` | Two devices: idempotent retry, stale-base conflict that does not overwrite the server, explicit client resolution, revocation and a complete operation history |
 | `fitness_journal` | Aggregation, personal bests, rejected session kinds, athlete isolation, load band with a medical disclaimer, and CSV export |
 | `capability_trial` | Registration screening rejects an injection payload; a trial stays blocked until approved, runs once in the sandbox, records hashed evidence, and can then be approved |
+| `backup_restore` | A backup verifies (digest, integrity, row counts), an unconfirmed restore is refused, the confirmed restore reverts to the backup state, the safety copy keeps the replaced state, and a tampered file is rejected |
 
 `tests/test_simulation.py` runs them all and adds a negative control: forcing the
 dispatcher to run serially must make the parallel check fail.
@@ -212,10 +214,17 @@ python -m implementations.brain --db /tmp/brain.db sync demo --device laptop \
 python -m implementations.brain --db /tmp/brain.db sync demo \
   --device phone --document notes --op op-2 --resolution client
 
-# Training journal
+# Backups: manifest + digest, then a confirmed restore
+python -m implementations.brain --db /tmp/brain.db backup --dest /tmp/backups --label nightly
+python -m implementations.brain --db /tmp/brain.db verify-backup /tmp/backups/brain-*.sqlite
+python -m implementations.brain --db /tmp/brain.db restore /tmp/backups/brain-*.sqlite --confirm
+
+# Training journal (text entry, chart, export, deletion)
 python -m implementations.brain --db /tmp/brain.db fitness --athlete anna \
   --date 2026-12-30 --kind cardio --minutes 40 --distance 8 --load 120
+python -m implementations.brain --db /tmp/brain.db fitness --athlete anna --chart load
 python -m implementations.brain --db /tmp/brain.db fitness --athlete anna --export
+python -m implementations.brain --db /tmp/brain.db fitness --athlete anna --delete --confirm
 ```
 
 A capability trial is refused while the approval is `pending`, the approval is
@@ -287,5 +296,10 @@ inside the sandbox with the limits above.
   call, and enforced per project (`OSIRIS_BRAIN_MAX_COST_PER_PROJECT`) by stopping
   the run with `stop_reason: quota_exceeded`; there is no token-count quota and no
   provider-reported billing reconciliation.
+- Backups are operator-invoked: there is no scheduler, no off-site copy, no
+  encryption of the backup file, and no automatic retention policy. A restore
+  takes the database offline for the duration of the copy.
+- Charts are generated as SVG strings with no axes scaling library; they show
+  weekly totals only and have no interaction.
 - Milestones and acceptance criteria are not first-class entities; acceptance
   criteria are stored as requirement records.

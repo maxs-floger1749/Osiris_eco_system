@@ -11,6 +11,7 @@ from implementations.brain.fitness import (  # noqa: E402
     DISCLAIMER,
     Session,
     TrainingJournal,
+    render_svg,
 )
 
 TODAY = date(2026, 12, 31)
@@ -128,6 +129,22 @@ class TrainingJournalTestCase(unittest.TestCase):
         self.assertEqual(removed["deleted"], 1)
         self.assertEqual(self.journal.sessions("anna"), [])
         self.assertEqual(len(self.journal.sessions("boris")), 1)
+
+    def test_chart_renders_weekly_totals(self):
+        self._log(TODAY)
+        svg = self.journal.chart("anna", metric="load")
+        self.assertTrue(svg.startswith("<svg"))
+        self.assertIn("polyline", svg)
+        self.assertIn("Нагрузка", svg)
+        monday = TODAY - timedelta(days=TODAY.weekday())
+        self.assertIn(monday.isoformat()[5:], svg)
+        self.assertEqual(svg.count("<text"), len(self.journal.weekly("anna")) + 1)
+        empty = self.journal.chart("nobody")
+        self.assertIn("нет данных", empty)
+        with self.assertRaises(ValueError):
+            self.journal.chart("anna", metric="pace")
+        with self.assertRaises(ValueError):
+            render_svg([], metric="load", width=40, height=40)
 
     def test_csv_export_has_header_and_rows(self):
         self._log(TODAY)

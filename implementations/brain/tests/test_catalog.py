@@ -1,5 +1,6 @@
 """Capability catalogue: provenance, screening and trial evidence."""
 import sys
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -139,3 +140,55 @@ class CatalogTestCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProvenanceConfidenceTestCase(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.catalog = Catalog(Path(self.temp.name) / "brain.db")
+        self.catalog.init()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _capability(self, **kwargs):
+        base = dict(name="tool-a", kind="tool", version="1.0", license="MIT",
+                    source_url="https://example.org/a",
+                    entrypoint=("python3", "-c", "print(1)"))
+        base.update(kwargs)
+        return Capability(**base)
+
+    def test_confidence_and_evaluation_date_are_stored(self):
+        item = self.catalog.register(self._capability(confidence=0.8,
+                                                      evaluated_at="2026-12-30"))
+        self.assertAlmostEqual(item["confidence"], 0.8)
+        self.assertEqual(item["evaluated_at"], "2026-12-30")
+        self.assertAlmostEqual(self.catalog.get("tool-a")["confidence"], 0.8)
+
+    def test_confidence_bounds_and_date_format_are_enforced(self):
+        with self.assertRaises(ValueError):
+            self.catalog.register(self._capability(confidence=1.5))
+        with self.assertRaises(ValueError):
+            self.catalog.register(self._capability(evaluated_at="30.12.2026"))
+        self.assertEqual(self.catalog.list(), [])
+
+    def test_existing_catalogue_is_migrated_in_place(self):
+        path = Path(self.temp.name) / "legacy.db"
+        with sqlite3.connect(path) as db:
+            db.execute(
+                "CREATE TABLE capabilities (name TEXT PRIMARY KEY, kind TEXT NOT NULL,"
+                " version TEXT NOT NULL, license TEXT NOT NULL,"
+                " source_url TEXT NOT NULL, entrypoint_json TEXT NOT NULL DEFAULT '[]',"
+                " description TEXT NOT NULL DEFAULT '',"
+                " requires_approval INTEGER NOT NULL DEFAULT 1,"
+                " status TEXT NOT NULL DEFAULT 'screened',"
+                " evidence_json TEXT NOT NULL DEFAULT '{}',"
+                " registered TEXT NOT NULL, updated TEXT NOT NULL)")
+            db.execute("INSERT INTO capabilities VALUES"
+                       "('legacy','tool','0.1','MIT','https://example.org/l','[]',"
+                       "'','1','screened','{}','2026-01-01','2026-01-01')")
+        migrated = Catalog(path)
+        migrated.init()
+        item = migrated.get("legacy")
+        self.assertAlmostEqual(item["confidence"], 0.5)
+        self.assertEqual(item["evaluated_at"], "")
