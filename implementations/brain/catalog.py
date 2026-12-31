@@ -54,6 +54,10 @@ def screen_text(text: str) -> list[dict[str, str]]:
     return findings
 
 
+class CatalogStateError(ValueError):
+    """A capability was asked to move to a status its history does not allow."""
+
+
 @dataclass(frozen=True)
 class Capability:
     name: str
@@ -226,7 +230,7 @@ class Catalog:
             raise ValueError(f"status must be one of {STATUSES}")
         current = self.get(name)
         if status == "approved" and current["status"] != "trialled":
-            raise ValueError("only a trialled capability can be approved")
+            raise CatalogStateError("only a trialled capability can be approved")
         with self._connect() as db:
             db.execute("UPDATE capabilities SET status=?, updated=datetime('now')"
                        " WHERE name=?", (status, name))

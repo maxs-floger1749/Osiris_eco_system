@@ -40,6 +40,7 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `orchestrator.BrainCore` | Single entry point: projects, goals, runs, approvals, status, export/delete | Bypass the approval gate |
 | `sandbox.CommandSandbox` | Bounded command execution: allowlist, no shell, fresh run directory, scrubbed environment, timeout with process-group kill, output cap | Guarantee OS-level isolation or run non-allowlisted binaries |
 | `runtime.BrainRuntime` | Bounded cycles over several projects, pause handling, idle skip, failure isolation, cooperative stop | Retry by itself or bypass the dispatcher |
+| `server` (`fastapi`) | Token-authenticated REST boundary: `/think`, `/projects`, `/goals`, `/run`, `/tasks`, `/tasks/cancel`, `/progress`, `/memory`, `/approvals`, `/spec`, `/metrics`, `/export`, `/capabilities*`, `/claims*`, `/sync*`; domain errors map to 401/403/404/409/422 | Serve without a configured token, or stream (no WebSocket yet) |
 | `cli` (`python -m implementations.brain`) | Operator surface: init, goal, run, work, status, metrics, tasks, approvals, approve, spec, export, pause, simulate, benchmark, budget, convert, claim, scan-secrets, catalog, sync, fitness, `--offline` | Talk to the network directly |
 | `benchmark` | Fixed offline capability suite (planning, review, comparison, summary, claim verification) with deterministic quality checks and per-provider scoring | Claim model quality beyond the checks it runs |
 | `economics` | Per-call cost estimation, project budgets, spend reconciliation and quota-stop modelling | Move money or contact a billing API |
@@ -50,7 +51,6 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `backup` | Verified database backups: SQLite backup API (WAL included), manifest with sha256/size/row counts, integrity check, confirmed restore that keeps a safety copy | Restore without confirmation or accept an unverified file |
 | `catalog` | Capability provenance (kind, version, licence, source URL), injection screening, offline discovery from a local index, weighted assessment of price/quota/reliability, trial evidence digests, status flow `screened → trialled → approved/rejected` | Approve a capability that has not passed a sandbox trial |
 | `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 190 invariants | Reach the network or touch a real project database |
-| `server` (FastAPI) | Token-authenticated HTTP boundary with project scoping | Serve without a configured token |
 
 ## 3. Task lifecycle
 

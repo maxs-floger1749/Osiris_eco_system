@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from .catalog import Capability, CatalogStateError
 from .guard import constant_time_token_match
 from .orchestrator import BrainCore
 from .store import (
@@ -59,8 +60,10 @@ def require_token(
 
 def _translate(exc: Exception) -> HTTPException:
     """Map domain failures onto stable HTTP status codes."""
-    if isinstance(exc, (ProjectMismatch, ApprovalRequired, LeaseError)):
+    if isinstance(exc, (ProjectMismatch, ApprovalRequired, LeaseError, PermissionError)):
         return HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, CatalogStateError):
+        return HTTPException(status_code=409, detail=str(exc))
     if isinstance(exc, (ProjectNotFound, TaskNotFound, KeyError)):
         return HTTPException(status_code=404, detail=str(exc))
     if isinstance(exc, ValueError):
@@ -166,6 +169,57 @@ class SyncOutboxFlushRequest(BaseModel):
 class SyncOutboxOpRequest(BaseModel):
     op_id: str = Field(..., min_length=1, max_length=128)
     base_revision: int | None = Field(default=None, ge=0)
+
+
+class CancelTaskRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    task_id: str = Field(..., min_length=1, max_length=128)
+    note: str = Field(default="", max_length=2000)
+
+
+class CapabilityRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=64)
+    kind: str = Field(..., pattern="^(tool|skill|agent|provider)$")
+    version: str = Field(..., min_length=1, max_length=64)
+    license: str = Field(..., min_length=1, max_length=64)
+    source_url: str = Field(..., min_length=1, max_length=512)
+    entrypoint: list[str] = Field(default_factory=list, max_length=64)
+    description: str = Field(default="", max_length=4000)
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+    evaluated_at: str = Field(default="", max_length=10)
+    price_model: str = Field(default="unknown", pattern="^(free|paid|unknown)$")
+    monthly_cost_usd: float = Field(default=0.0, ge=0.0)
+    quota_note: str = Field(default="", max_length=500)
+    reliability: float = Field(default=0.5, ge=0.0, le=1.0)
+
+
+class CapabilityTrialRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    name: str = Field(..., min_length=2, max_length=64)
+    approval_id: str = Field(default="", max_length=128)
+
+
+class CapabilityApproveRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=64)
+    note: str = Field(default="", max_length=2000)
+
+
+class ClaimRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    text: str = Field(..., min_length=1, max_length=4000)
+    kind: str = Field(default="fact", max_length=32)
+    source_url: str = Field(default="", max_length=512)
+    source_date: str = Field(default="", max_length=32)
+    method: str = Field(default="", max_length=2000)
+    inputs: list[str] = Field(default_factory=list, max_length=64)
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+
+
+class ClaimVerifyRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    claim_id: int = Field(..., ge=1)
+    by: str = Field(..., min_length=1, max_length=128)
+    evidence: str = Field(..., min_length=1, max_length=4000)
 
 
 @app.get("/health")
@@ -280,6 +334,115 @@ def tasks(project_id: str = Query(..., min_length=1),
           brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
     try:
         return {"items": brain.store.list_tasks(project_id)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/tasks/cancel")
+def cancel_task(req: CancelTaskRequest,
+                brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.cancel_task(req.project_id, req.task_id, note=req.note)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/progress")
+def progress(project_id: str = Query(..., min_length=1),
+             brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.progress_report(project_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/capabilities")
+def capabilities(kind: str | None = Query(default=None),
+                 status: str | None = Query(default=None),
+                 brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"items": brain.capabilities(kind=kind, status=status)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/capabilities")
+def register_capability(req: CapabilityRequest,
+                        brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        capability = Capability(
+            name=req.name, kind=req.kind, version=req.version,
+            license=req.license, source_url=req.source_url,
+            entrypoint=tuple(req.entrypoint), description=req.description,
+            confidence=req.confidence, evaluated_at=req.evaluated_at,
+            price_model=req.price_model, monthly_cost_usd=req.monthly_cost_usd,
+            quota_note=req.quota_note, reliability=req.reliability)
+        return brain.register_capability(capability)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/capabilities/{name}")
+def capability(name: str,
+               brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"capability": brain.catalog.get(name),
+                "assessment": brain.assess_capability(name)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/capabilities/trial")
+def capability_trial(req: CapabilityTrialRequest,
+                     brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        if req.approval_id:
+            return brain.run_capability_trial(req.project_id, req.approval_id)
+        return brain.request_capability_trial(req.project_id, req.name)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/capabilities/approve")
+def capability_approve(req: CapabilityApproveRequest,
+                       brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.approve_capability(req.name, note=req.note)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/claims")
+def claims(project_id: str = Query(..., min_length=1),
+           kind: str | None = Query(default=None),
+           brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"items": brain.list_claims(project_id, kind=kind),
+                "summary": brain.claim_summary(project_id)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/claims")
+def add_claim(req: ClaimRequest,
+              brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        claim_id = brain.add_claim(req.project_id, req.text, req.kind,
+                                   source_url=req.source_url,
+                                   source_date=req.source_date,
+                                   method=req.method, inputs=req.inputs,
+                                   confidence=req.confidence)
+    except Exception as exc:
+        raise _translate(exc) from exc
+    return {"project_id": req.project_id, "claim_id": claim_id}
+
+
+@app.post("/claims/verify")
+def verify_claim(req: ClaimVerifyRequest,
+                 brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.verify_claim(req.project_id, req.claim_id, by=req.by,
+                                  evidence=req.evidence)
     except Exception as exc:
         raise _translate(exc) from exc
 

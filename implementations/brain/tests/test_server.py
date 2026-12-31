@@ -174,9 +174,6 @@ class ServerTestCase(unittest.TestCase):
             "project_id": "api", "goal": "goal"}).status_code, 503)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_sync_endpoints_require_token_and_record_conflicts(self):
         self.brain.ensure_project("api")
         registered = self.client.post("/sync/devices", headers=HEADERS, json={
@@ -244,3 +241,105 @@ if __name__ == "__main__":
             "project_id": "api", "doc_id": "notes", "device_id": "unknown",
             "base_revision": 0, "payload": {}, "op_id": "op-1"})
         self.assertEqual(response.status_code, 403)
+
+    def test_capability_endpoints_expose_assessment_and_guard_approval(self):
+        created = self.client.post("/capabilities", headers=HEADERS, json={
+            "name": "api-tool", "kind": "tool", "version": "1.0.0",
+            "license": "MIT", "source_url": "https://example.org/api-tool",
+            "entrypoint": ["python3", "-c", "print(1)"],
+            "price_model": "free", "reliability": 0.9, "confidence": 0.8})
+        self.assertEqual(created.status_code, 200, created.text)
+        self.assertEqual(created.json()["status"], "screened")
+
+        listing = self.client.get("/capabilities", headers=HEADERS,
+                                  params={"kind": "tool"})
+        self.assertEqual([item["name"] for item in listing.json()["items"]],
+                         ["api-tool"])
+
+        detail = self.client.get("/capabilities/api-tool", headers=HEADERS)
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["assessment"]["recommendation"], "trial")
+
+        premature = self.client.post("/capabilities/approve", headers=HEADERS,
+                                     json={"name": "api-tool"})
+        self.assertEqual(premature.status_code, 409, premature.text)
+
+        refused = self.client.post("/capabilities", headers=HEADERS, json={
+            "name": "no-license", "kind": "tool", "version": "1.0",
+            "license": "", "source_url": "https://example.org/x"})
+        self.assertEqual(refused.status_code, 422)
+
+    def test_capability_trial_endpoint_runs_through_the_approval_gate(self):
+        self.brain.ensure_project("api")
+        self.client.post("/capabilities", headers=HEADERS, json={
+            "name": "trial-tool", "kind": "tool", "version": "1.0.0",
+            "license": "MIT", "source_url": "https://example.org/trial",
+            "entrypoint": ["python3", "-c", "print(7)"]})
+        request = self.client.post("/capabilities/trial", headers=HEADERS,
+                                   json={"project_id": "api", "name": "trial-tool"})
+        self.assertEqual(request.status_code, 200, request.text)
+        approval_id = request.json()["approval_id"]
+
+        blocked = self.client.post("/capabilities/trial", headers=HEADERS,
+                                   json={"project_id": "api", "name": "trial-tool",
+                                         "approval_id": approval_id})
+        self.assertEqual(blocked.status_code, 403, blocked.text)
+
+        self.brain.store.decide_approval("api", approval_id, True,
+                                        decided_by="api-operator",
+                                        note="trial ok")
+        executed = self.client.post("/capabilities/trial", headers=HEADERS,
+                                    json={"project_id": "api", "name": "trial-tool",
+                                          "approval_id": approval_id})
+        self.assertEqual(executed.status_code, 200, executed.text)
+        self.assertTrue(executed.json()["sandbox"]["ok"])
+
+        replay = self.client.post("/capabilities/trial", headers=HEADERS,
+                                  json={"project_id": "api", "name": "trial-tool",
+                                        "approval_id": approval_id})
+        self.assertIn(replay.status_code, (403, 409))
+
+    def test_claim_endpoints_record_and_verify_evidence(self):
+        created = self.client.post("/claims", headers=HEADERS, json={
+            "project_id": "api", "text": "Вода кипит при 100 °C на уровне моря",
+            "kind": "fact", "source_url": "https://example.org/water",
+            "source_date": "2026-01-05", "confidence": 0.9})
+        self.assertEqual(created.status_code, 200, created.text)
+        claim_id = created.json()["claim_id"]
+
+        listing = self.client.get("/claims", headers=HEADERS,
+                                  params={"project_id": "api"})
+        self.assertEqual(len(listing.json()["items"]), 1)
+        self.assertEqual(listing.json()["summary"]["total"], 1)
+
+        verified = self.client.post("/claims/verify", headers=HEADERS, json={
+            "project_id": "api", "claim_id": claim_id, "by": "reviewer",
+            "evidence": "измерено в лаборатории"})
+        self.assertEqual(verified.status_code, 200, verified.text)
+        self.assertTrue(verified.json()["verified"])
+        self.assertEqual(verified.json()["verified_by"], "reviewer")
+
+        missing = self.client.post("/claims/verify", headers=HEADERS, json={
+            "project_id": "api", "claim_id": 999, "by": "reviewer",
+            "evidence": "нет"})
+        self.assertEqual(missing.status_code, 404)
+
+    def test_cancel_task_and_progress_endpoints(self):
+        self.brain.ensure_project("api")
+        task = self.brain.store.add_task("api", "t1", kind="status_report",
+                                         title="wait")
+        cancelled = self.client.post("/tasks/cancel", headers=HEADERS, json={
+            "project_id": "api", "task_id": task["task_id"], "note": "stop"})
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
+        self.assertEqual(cancelled.json()["status"], "cancelled")
+
+        progress = self.client.get("/progress", headers=HEADERS,
+                                   params={"project_id": "api"})
+        self.assertEqual(progress.status_code, 200, progress.text)
+        self.assertEqual(progress.json()["tasks"].get("cancelled"), 1)
+        self.assertEqual(self.client.get("/progress", headers=HEADERS,
+                                        params={"project_id": "ghost"}).status_code,
+                         404)
+
+if __name__ == "__main__":
+    unittest.main()
