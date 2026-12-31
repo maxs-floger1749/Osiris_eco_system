@@ -321,9 +321,16 @@ inside the sandbox with the limits above.
   can point at one database. Two worker processes sharing one database are
   covered by
   `test_worker.py::test_two_processes_on_one_database_execute_each_task_once`
-  (12 tasks, each finished exactly once, audit chain intact). A deployment
-  across hosts (database on a network filesystem or a server database) has not
-  been run, so treat horizontal scale-out as designed-for but unproven.
+  (12 tasks, each finished exactly once, audit chain intact) and by
+  `test_worker.py::test_two_worker_processes_drain_one_queue_without_duplicates`,
+  which runs two `worker` CLI processes at once and checks every task finished
+  with `attempts == 1`. `test_multiprocess.py` adds three separate-process
+  proofs: four concurrent processes claiming from one queue execute each task
+  exactly once across more than one owner, a worker killed with `os._exit`
+  leaves a task that a survivor recovers through `recover_expired_leases`, and
+  a survivor cannot finish a lease it never held. A deployment across hosts
+  (database on a network filesystem or a server database) has not been run, so
+  treat horizontal scale-out as designed-for but unproven.
 - Without a reachable model provider the Brain only runs the deterministic
   `status_report` path; analysis, research, and coding tasks retry and then block.
 - The verifier is deterministic, not semantic: it cannot judge whether an answer

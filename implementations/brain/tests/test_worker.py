@@ -195,6 +195,35 @@ class PoolTestCase(unittest.TestCase):
         self.assertEqual({k: v for k, v in finished.items() if v > 1}, {})
         self.assertTrue(brain.store.verify_audit_chain())
 
+    def test_two_worker_processes_drain_one_queue_without_duplicates(self):
+        ids = self._enqueue(8)
+        root = pathlib.Path(__file__).resolve().parents[3]
+        command = [sys.executable, "-m", "implementations.brain", "--offline",
+                   "--db", str(self.db), "worker", "--project", "alpha",
+                   "--workers", "1", "--max-tasks", "8"]
+        processes = [subprocess.Popen(command, cwd=str(root), text=True,
+                                      stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE)
+                     for _ in range(2)]
+        outputs = []
+        for process in processes:
+            out, err = process.communicate(timeout=180)
+            self.assertEqual(process.returncode, 0, err[-2000:])
+            outputs.append(json.loads(out))
+        self.assertEqual(sum(item["completed"] for item in outputs), len(ids),
+                         outputs)
+        self.assertEqual(sum(item["failed"] + item["blocked"]
+                             for item in outputs), 0, outputs)
+
+        for task_id in ids:
+            task = self.brain.store.get_task("alpha", task_id)
+            self.assertEqual(task["status"], "completed", task)
+            self.assertEqual(task["attempts"], 1, task)
+        finished = [event for event in self.brain.store.audit_events("alpha")
+                    if event["event_type"] == "task_finished"]
+        self.assertEqual(sorted(json.loads(event["payload_json"])["task_id"]
+                                for event in finished), sorted(ids))
+
 
 if __name__ == "__main__":
     unittest.main()
