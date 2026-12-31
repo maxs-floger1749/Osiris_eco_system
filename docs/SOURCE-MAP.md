@@ -1,6 +1,6 @@
 # Source map
 
-Original repositories remain authoritative until a reviewed migration is complete. The target currently contains **328 tracked files** (including repository documentation and configuration). This is a partial source import, not a complete mirror.
+Original repositories remain authoritative until a reviewed migration is complete. The target currently contains **413 tracked files** (including repository documentation and configuration). This is a partial source import, not a complete mirror.
 
 | Project | Source | Destination | Import status |
 |---|---|---|---|
@@ -13,6 +13,8 @@ Original repositories remain authoritative until a reviewed migration is complet
 | RSLN | https://github.com/maxs-floger1749/RSLN | `platform/rsln/` | Partial: assistant, GUI, command strategy, configuration and utility modules |
 | Osirisa | https://github.com/maxs-floger1749/Osirisa | `platform/osirisa/` | Partial: training scripts, requirements, docs and launcher |
 | OSIRIS-CORE | https://github.com/maxs-floger1749/OSIRIS-CORE | External link only | Blocked by source-project safety boundary; no archives downloaded or unpacked |
+
+`core/brain/` is not imported from any source repository: it is the in-repository Brain module documented in [architecture/BRAIN.md](architecture/BRAIN.md). It therefore has no upstream commit to record, and it is excluded from the source-provenance table above.
 
 TitanOS is explicitly excluded from OSIRIS. Its previously imported files were removed from this destination after the owner's direction; the original `maxs-floger1749/TitanOS` repository remains untouched and is not an OSIRIS dependency.\n\n## Status vocabulary
 

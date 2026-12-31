@@ -1,12 +1,12 @@
 # Migration status
 
-Updated: 2026-12-30
+Updated: 2026-12-31
 
 > This document describes the partial file import into this monorepository. It does not claim that all source repositories, Git histories, branches, binaries, or runtime integrations have been fully migrated. The master product roadmap is [OSIRIS Ecosystems Roadmap](OSIRIS-ECOSYSTEM-ROADMAP.md).
 
 ## Current known state
 
-The destination repository contains a partial selection of files from several source repositories. Previous inventory notes recorded 328 tracked files at one checkpoint; later commits and additions may have changed that count. Re-count the current tree before publishing a new total.
+The destination repository contains a partial selection of files from several source repositories. It currently tracks **413 files** (measured with `git ls-files` on 2026-12-31). Re-count the current tree before publishing a new total; do not reuse an older number.
 
 | Source repository | Destination area | Current assessment |
 |---|---|---|

@@ -1,0 +1,1124 @@
+"""Durable project/task state, atomic work queue, and hash-linked audit log.
+
+Every task belongs to exactly one project and every read or write requires the
+project id, so a caller cannot observe or mutate another project's work. Task
+claims, lease renewals, completions, and approval consumption happen inside a
+single ``BEGIN IMMEDIATE`` transaction: either the whole transition is durable
+or nothing changes.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterable, Iterator, Sequence
+
+TASK_STATUSES = ("queued", "in_progress", "completed", "failed", "blocked", "cancelled")
+TERMINAL_STATUSES = frozenset({"completed", "failed", "blocked", "cancelled"})
+APPROVAL_STATUSES = ("pending", "approved", "rejected", "expired", "consumed")
+
+_MAX_ID_LEN = 128
+
+
+def _require_id(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a non-empty string")
+    if len(value) > _MAX_ID_LEN:
+        raise ValueError(f"{name} exceeds {_MAX_ID_LEN} characters")
+    if any(ch in value for ch in "\x00\n\r"):
+        raise ValueError(f"{name} contains control characters")
+    return value
+
+
+def _canonical_json(payload: Any) -> str:
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def scope_hash(action: str, details: Any) -> str:
+    """Stable digest of an approval scope (action plus exact details)."""
+    return hashlib.sha256(
+        f"{action}\x00{_canonical_json(details)}".encode("utf-8")
+    ).hexdigest()
+
+
+def approval_scope(approval_action: str, kind: str, title: str,
+                   payload: Any | None = None) -> dict[str, Any]:
+    """Canonical scope object bound to one gated task execution."""
+    return {
+        "action": approval_action,
+        "task_kind": kind,
+        "title": title,
+        "payload": payload or {},
+    }
+
+
+class StoreError(RuntimeError):
+    """Base class for durable-state failures."""
+
+
+class ProjectMismatch(PermissionError):
+    """A caller tried to reach a task or approval owned by another project."""
+
+
+class ProjectNotFound(KeyError):
+    """No project with that id exists."""
+
+
+class TaskNotFound(KeyError):
+    """No task with that id exists inside the requested project."""
+
+
+class LeaseError(PermissionError):
+    """The caller does not hold a live lease with the current fencing token."""
+
+
+class ApprovalRequired(PermissionError):
+    """The task is gated and no approved, in-scope approval is available."""
+
+
+class BrainStore:
+    """SQLite-backed queue with leases, retries, dependencies, and audit chain."""
+
+    def __init__(self, db_path: str | Path) -> None:
+        self.db_path = str(db_path)
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._initialize()
+
+    # ------------------------------------------------------------------ setup
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.db_path, timeout=30, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA busy_timeout=30000")
+        return db
+
+    def _initialize(self) -> None:
+        with self._ro() as db:
+            self._migrate_legacy_approvals(db)
+            db.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS brain_projects (
+                    project_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    created TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS brain_tasks (
+                    task_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL CHECK(status IN
+                        ('queued','in_progress','completed','failed','blocked','cancelled')),
+                    priority INTEGER NOT NULL DEFAULT 0,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    max_attempts INTEGER NOT NULL DEFAULT 3,
+                    available_at REAL NOT NULL DEFAULT 0,
+                    approval_id TEXT,
+                    approval_action TEXT,
+                    result_json TEXT,
+                    error TEXT,
+                    created TEXT NOT NULL,
+                    updated TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_brain_tasks_queue
+                    ON brain_tasks(project_id, status, available_at);
+                CREATE TABLE IF NOT EXISTS brain_task_deps (
+                    task_id TEXT NOT NULL,
+                    depends_on TEXT NOT NULL,
+                    PRIMARY KEY (task_id, depends_on)
+                );
+                CREATE TABLE IF NOT EXISTS brain_task_leases (
+                    task_id TEXT PRIMARY KEY,
+                    lease_owner TEXT NOT NULL,
+                    expires_at REAL NOT NULL,
+                    fencing_token INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS brain_approvals (
+                    approval_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    scope_hash TEXT NOT NULL,
+                    details_json TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN
+                        ('pending','approved','rejected','expired','consumed')),
+                    requested_at REAL NOT NULL,
+                    expires_at REAL NOT NULL,
+                    decided_at REAL,
+                    decided_by TEXT,
+                    decision_note TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS brain_runtime (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS brain_events (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp REAL NOT NULL,
+                    project_id TEXT,
+                    event_type TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    previous_hash TEXT NOT NULL,
+                    event_hash TEXT NOT NULL UNIQUE
+                );
+                INSERT OR IGNORE INTO brain_runtime(key, value) VALUES ('paused', '0');
+                INSERT OR IGNORE INTO brain_runtime(key, value) VALUES ('next_fencing_token', '0');
+                """
+            )
+            self._ensure_columns(db, "brain_tasks", {
+                "approval_id": "TEXT",
+                "approval_action": "TEXT",
+            })
+
+    @staticmethod
+    def _ensure_columns(db: sqlite3.Connection, table: str,
+                        columns: dict[str, str]) -> None:
+        existing = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+        for name, definition in columns.items():
+            if name not in existing:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+
+    @staticmethod
+    def _migrate_legacy_approvals(db: sqlite3.Connection) -> None:
+        """Rename the pre-gate memory approvals table so both can coexist."""
+        row = db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='brain_approvals'"
+        ).fetchone()
+        if row is None:
+            return
+        columns = {info["name"] for info in db.execute("PRAGMA table_info(brain_approvals)")}
+        if "approval_id" in columns:
+            return
+        db.execute("ALTER TABLE brain_approvals RENAME TO brain_approvals_legacy")
+
+    @contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        """Run a write transaction atomically; roll back on any exception."""
+        db = self._connect()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    @contextmanager
+    def _ro(self) -> Iterator[sqlite3.Connection]:
+        db = self._connect()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    # --------------------------------------------------------------- projects
+    def create_project(self, project_id: str, name: str = "") -> dict[str, Any]:
+        project_id = _require_id(project_id, "project_id")
+        display = (name or project_id).strip()
+        if not display:
+            raise ValueError("name must be a non-empty string")
+        now = time.time()
+        with self._tx() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO brain_projects(project_id, name, created) VALUES(?,?,?)",
+                (project_id, display, _iso(now)),
+            )
+            self._append_event(db, project_id, "project_created", {"project_id": project_id})
+            row = db.execute(
+                "SELECT * FROM brain_projects WHERE project_id=?", (project_id,)
+            ).fetchone()
+        return dict(row)
+
+    def get_project(self, project_id: str) -> dict[str, Any]:
+        project_id = _require_id(project_id, "project_id")
+        with self._ro() as db:
+            row = db.execute(
+                "SELECT * FROM brain_projects WHERE project_id=?", (project_id,)
+            ).fetchone()
+        if row is None:
+            raise ProjectNotFound("unknown project")
+        return dict(row)
+
+    def _assert_project(self, db: sqlite3.Connection, project_id: str) -> None:
+        row = db.execute(
+            "SELECT 1 FROM brain_projects WHERE project_id=?", (project_id,)
+        ).fetchone()
+        if row is None:
+            raise ProjectNotFound("unknown project")
+
+    # ------------------------------------------------------------------ tasks
+    def add_task(
+        self,
+        project_id: str,
+        task_id: str,
+        kind: str,
+        title: str,
+        payload: dict[str, Any] | None = None,
+        depends_on: Sequence[str] = (),
+        priority: int = 0,
+        max_attempts: int = 3,
+        approval_id: str | None = None,
+        approval_action: str | None = None,
+        status: str = "queued",
+    ) -> dict[str, Any]:
+        project_id = _require_id(project_id, "project_id")
+        task_id = _require_id(task_id, "task_id")
+        kind = _require_id(kind, "kind")
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("title must be a non-empty string")
+        if status not in TASK_STATUSES:
+            raise ValueError("unsupported task status")
+        if not 1 <= int(max_attempts) <= 20:
+            raise ValueError("max_attempts must be between 1 and 20")
+        if payload is None:
+            payload = {}
+        if not isinstance(payload, dict):
+            raise ValueError("payload must be an object")
+        if any(dep == task_id for dep in depends_on):
+            raise ValueError("a task cannot depend on itself")
+        if len(set(depends_on)) != len(depends_on):
+            raise ValueError("duplicate dependencies are not allowed")
+        if (approval_id is None) != (approval_action is None):
+            raise ValueError("approval_id and approval_action must be set together")
+
+        now = time.time()
+        with self._tx() as db:
+            self._assert_project(db, project_id)
+            for dep in depends_on:
+                dep = _require_id(dep, "dependency id")
+                row = db.execute(
+                    "SELECT project_id FROM brain_tasks WHERE task_id=?", (dep,)
+                ).fetchone()
+                if row is None:
+                    raise ValueError(f"dependency {dep} does not exist")
+                if row["project_id"] != project_id:
+                    raise ProjectMismatch("dependency belongs to another project")
+            db.execute(
+                "INSERT INTO brain_tasks(task_id, project_id, kind, title, payload_json, "
+                "status, priority, attempts, max_attempts, available_at, approval_id, "
+                "approval_action, created, updated) VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?,?)",
+                (task_id, project_id, kind, title.strip(), _canonical_json(payload),
+                 status, int(priority), int(max_attempts), now, approval_id,
+                 approval_action, _iso(now), _iso(now)),
+            )
+            for dep in depends_on:
+                db.execute(
+                    "INSERT INTO brain_task_deps(task_id, depends_on) VALUES(?,?)",
+                    (task_id, dep),
+                )
+            self._assert_acyclic(db, project_id)
+            self._append_event(db, project_id, "task_queued", {
+                "task_id": task_id, "kind": kind, "depends_on": list(depends_on),
+            })
+            row = db.execute(
+                "SELECT * FROM brain_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            deps = self._deps_for(db, row["task_id"])
+        return _task_row(row, deps)
+
+    def add_tasks(self, project_id: str, tasks: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Insert a validated batch; either every task is stored or none is."""
+        project_id = _require_id(project_id, "project_id")
+        batch = list(tasks)
+        if not batch:
+            raise ValueError("at least one task is required")
+        with self._tx() as db:
+            self._assert_project(db, project_id)
+            known = {
+                row["task_id"]
+                for row in db.execute(
+                    "SELECT task_id FROM brain_tasks WHERE project_id=?", (project_id,)
+                )
+            }
+            batch_ids: set[str] = set()
+            for spec in batch:
+                task_id = _require_id(spec.get("task_id"), "task_id")
+                if task_id in known or task_id in batch_ids:
+                    raise ValueError(f"duplicate task id {task_id}")
+                batch_ids.add(task_id)
+            available = known | batch_ids
+            for spec in batch:
+                task_id = spec["task_id"]
+                if not isinstance(spec.get("title"), str) or not spec["title"].strip():
+                    raise ValueError("title must be a non-empty string")
+                _require_id(spec.get("kind"), "kind")
+                if (spec.get("approval_id") is None) != (spec.get("approval_action") is None):
+                    raise ValueError(
+                        "approval_id and approval_action must be set together"
+                    )
+                for dep in spec.get("depends_on") or ():
+                    _require_id(dep, "dependency id")
+                    if dep == task_id:
+                        raise ValueError("a task cannot depend on itself")
+                    if dep not in available:
+                        raise ValueError(f"unknown dependency {dep}")
+            for spec in batch:
+                db.execute(
+                    "INSERT INTO brain_tasks(task_id, project_id, kind, title, payload_json, "
+                    "status, priority, attempts, max_attempts, available_at, approval_id, "
+                    "approval_action, created, updated) VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?,?)",
+                    (
+                        spec["task_id"], project_id, spec["kind"], spec["title"].strip(),
+                        _canonical_json(spec.get("payload") or {}),
+                        spec.get("status", "queued"), int(spec.get("priority", 0)),
+                        int(spec.get("max_attempts", 3)), time.time(),
+                        spec.get("approval_id"), spec.get("approval_action"),
+                        _iso(time.time()), _iso(time.time()),
+                    ),
+                )
+                for dep in spec.get("depends_on") or ():
+                    db.execute(
+                        "INSERT INTO brain_task_deps(task_id, depends_on) VALUES(?,?)",
+                        (spec["task_id"], dep),
+                    )
+            self._assert_acyclic(db, project_id)
+            for spec in batch:
+                self._append_event(db, project_id, "task_queued", {
+                    "task_id": spec["task_id"],
+                    "kind": spec["kind"],
+                    "depends_on": list(spec.get("depends_on") or ()),
+                })
+            rows = db.execute(
+                "SELECT * FROM brain_tasks WHERE project_id=? ORDER BY rowid", (project_id,)
+            ).fetchall()
+            dep_map = self._deps_map(db, project_id)
+            stored = {row["task_id"]: _task_row(row, dep_map.get(row["task_id"], ()))
+                      for row in rows}
+        return [stored[spec["task_id"]] for spec in batch]
+
+    def _assert_acyclic(self, db: sqlite3.Connection, project_id: str) -> None:
+        edges: dict[str, list[str]] = {}
+        for row in db.execute(
+            "SELECT d.task_id AS task_id, d.depends_on AS depends_on "
+            "FROM brain_task_deps d JOIN brain_tasks t ON t.task_id=d.task_id "
+            "WHERE t.project_id=?",
+            (project_id,),
+        ):
+            edges.setdefault(row["task_id"], []).append(row["depends_on"])
+        state: dict[str, int] = {}
+
+        def visit(node: str) -> None:
+            mark = state.get(node, 0)
+            if mark == 1:
+                raise ValueError("task dependencies contain a cycle")
+            if mark == 2:
+                return
+            state[node] = 1
+            for dep in edges.get(node, ()):  # dependency edges point backwards
+                visit(dep)
+            state[node] = 2
+
+        for node in list(edges):
+            visit(node)
+
+    def get_task(self, project_id: str, task_id: str) -> dict[str, Any]:
+        project_id = _require_id(project_id, "project_id")
+        task_id = _require_id(task_id, "task_id")
+        with self._ro() as db:
+            row = db.execute(
+                "SELECT * FROM brain_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if row is None:
+                raise TaskNotFound(task_id)
+            if row["project_id"] != project_id:
+                raise ProjectMismatch("task belongs to another project")
+            deps = self._deps_for(db, row["task_id"])
+        return _task_row(row, deps)
+
+    def list_tasks(self, project_id: str, status: str | None = None) -> list[dict[str, Any]]:
+        project_id = _require_id(project_id, "project_id")
+        if status is not None and status not in TASK_STATUSES:
+            raise ValueError("unsupported task status")
+        with self._ro() as db:
+            self._assert_project(db, project_id)
+            if status is None:
+                rows = db.execute(
+                    "SELECT * FROM brain_tasks WHERE project_id=? ORDER BY rowid",
+                    (project_id,),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT * FROM brain_tasks WHERE project_id=? AND status=? ORDER BY rowid",
+                    (project_id, status),
+                ).fetchall()
+            dep_map = self._deps_map(db, project_id)
+            return [_task_row(row, dep_map.get(row["task_id"], ())) for row in rows]
+
+    def ready_tasks(self, project_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        """Queued tasks whose dependencies are all completed and that are due."""
+        project_id = _require_id(project_id, "project_id")
+        if not 1 <= int(limit) <= 1000:
+            raise ValueError("limit must be between 1 and 1000")
+        with self._ro() as db:
+            self._assert_project(db, project_id)
+            rows = db.execute(
+                _READY_SQL + " LIMIT ?",
+                (project_id, time.time(), int(limit)),
+            ).fetchall()
+            dep_map = self._deps_map(db, project_id)
+            return [_task_row(row, dep_map.get(row["task_id"], ())) for row in rows]
+
+    def claim_task(
+        self,
+        project_id: str,
+        task_id: str,
+        owner: str,
+        lease_seconds: int = 300,
+    ) -> dict[str, Any]:
+        """Atomically claim one ready task, consuming its approval if gated."""
+        project_id = _require_id(project_id, "project_id")
+        task_id = _require_id(task_id, "task_id")
+        owner = _require_id(owner, "owner")
+        if not 10 <= int(lease_seconds) <= 86400:
+            raise ValueError("lease_seconds must be between 10 and 86400")
+        now = time.time()
+        with self._tx() as db:
+            self._assert_pausable(db)
+            self._assert_project(db, project_id)
+            row = db.execute(
+                "SELECT * FROM brain_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if row is None:
+                raise TaskNotFound(task_id)
+            if row["project_id"] != project_id:
+                raise ProjectMismatch("task belongs to another project")
+            if row["status"] != "queued":
+                raise LeaseError(f"task is {row['status']}, not claimable")
+            if row["available_at"] > now:
+                raise LeaseError("task backoff has not elapsed")
+            if not self._dependencies_completed(db, task_id):
+                raise LeaseError("task dependencies are not completed")
+            if row["approval_id"]:
+                scope = approval_scope(
+                    row["approval_action"] or "",
+                    row["kind"],
+                    row["title"],
+                    json.loads(row["payload_json"] or "{}"),
+                )
+                self._consume_approval_locked(
+                    db, project_id, row["approval_id"], scope
+                )
+            token = self._next_fencing_token(db)
+            cur = db.execute(
+                "UPDATE brain_tasks SET status='in_progress', attempts=attempts+1, "
+                "updated=? WHERE task_id=? AND status='queued'",
+                (_iso(now), task_id),
+            )
+            if cur.rowcount != 1:
+                raise LeaseError("task was claimed concurrently")
+            db.execute(
+                "INSERT INTO brain_task_leases(task_id, lease_owner, expires_at, fencing_token) "
+                "VALUES(?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET "
+                "lease_owner=excluded.lease_owner, expires_at=excluded.expires_at, "
+                "fencing_token=excluded.fencing_token",
+                (task_id, owner, now + int(lease_seconds), token),
+            )
+            attempts = row["attempts"] + 1
+            self._append_event(db, project_id, "task_leased", {
+                "task_id": task_id, "owner": owner, "attempt": attempts,
+                "fencing_token": token, "lease_expires_at": now + int(lease_seconds),
+            })
+            row = db.execute(
+                "SELECT * FROM brain_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            deps = self._deps_for(db, task_id)
+        claimed = _task_row(row, deps)
+        claimed.update({
+            "lease_owner": owner,
+            "lease_expires_at": now + int(lease_seconds),
+            "fencing_token": token,
+        })
+        return claimed
+
+    def claim_next(
+        self,
+        project_id: str,
+        owner: str,
+        lease_seconds: int = 300,
+    ) -> dict[str, Any] | None:
+        """Claim the highest-priority ready task, or return ``None``."""
+        ready = self.ready_tasks(project_id, limit=1)
+        if not ready:
+            return None
+        try:
+            return self.claim_task(
+                project_id, ready[0]["task_id"], owner, lease_seconds
+            )
+        except (LeaseError, StoreError):
+            return None
+
+    def _dependencies_completed(self, db: sqlite3.Connection, task_id: str) -> bool:
+        row = db.execute(
+            "SELECT COUNT(*) AS pending FROM brain_task_deps d "
+            "JOIN brain_tasks t ON t.task_id=d.depends_on "
+            "WHERE d.task_id=? AND t.status<>'completed'",
+            (task_id,),
+        ).fetchone()
+        return int(row["pending"]) == 0
+
+    def _next_fencing_token(self, db: sqlite3.Connection) -> int:
+        row = db.execute(
+            "SELECT value FROM brain_runtime WHERE key='next_fencing_token'"
+        ).fetchone()
+        token = int(row["value"]) + 1
+        db.execute(
+            "UPDATE brain_runtime SET value=? WHERE key='next_fencing_token'", (str(token),)
+        )
+        return token
+
+    def _assert_pausable(self, db: sqlite3.Connection) -> None:
+        row = db.execute("SELECT value FROM brain_runtime WHERE key='paused'").fetchone()
+        if row is None or row["value"] != "0":
+            raise StoreError("brain queue is paused; claims are blocked")
+
+    def assert_active_lease(
+        self, project_id: str, task_id: str, owner: str, fencing_token: int
+    ) -> None:
+        project_id = _require_id(project_id, "project_id")
+        task_id = _require_id(task_id, "task_id")
+        owner = _require_id(owner, "owner")
+        if type(fencing_token) is not int or fencing_token < 1:
+            raise ValueError("a positive fencing_token is required")
+        with self._ro() as db:
+            row = db.execute(
+                "SELECT t.project_id AS project_id FROM brain_task_leases l "
+                "JOIN brain_tasks t ON t.task_id=l.task_id "
+                "WHERE l.task_id=? AND l.lease_owner=? AND l.fencing_token=? "
+                "AND l.expires_at>? AND t.status='in_progress'",
+                (task_id, owner, fencing_token, time.time()),
+            ).fetchone()
+            if row is None or row["project_id"] != project_id:
+                raise LeaseError("worker does not hold an active lease")
+
+    def renew_lease(
+        self, project_id: str, task_id: str, owner: str, fencing_token: int,
+        lease_seconds: int = 300,
+    ) -> None:
+        if not 10 <= int(lease_seconds) <= 86400:
+            raise ValueError("lease_seconds must be between 10 and 86400")
+        project_id = _require_id(project_id, "project_id")
+        task_id = _require_id(task_id, "task_id")
+        owner = _require_id(owner, "owner")
+        if type(fencing_token) is not int or fencing_token < 1:
+            raise ValueError("a positive fencing_token is required")
+        now = time.time()
+        with self._tx() as db:
+            self._assert_project(db, project_id)
+            cur = db.execute(
+                "UPDATE brain_task_leases SET expires_at=? WHERE task_id=? "
+                "AND lease_owner=? AND fencing_token=? AND expires_at>?",
+                (now + int(lease_seconds), task_id, owner, fencing_token, now),
+            )
+            if cur.rowcount != 1:
+                raise LeaseError("active task lease not found for owner")
+            self._append_event(db, project_id, "task_lease_renewed", {
+                "task_id": task_id, "owner": owner, "fencing_token": fencing_token,
+            })
+
+    def finish_task(
+        self,
+        project_id: str,
+        task_id: str,
+        owner: str,
+        fencing_token: int,
+        status: str,
+        result: dict[str, Any] | None = None,
+        error: str = "",
+        backoff_seconds: float = 0.0,
+    ) -> dict[str, Any]:
+        """Finish a leased task atomically, requeueing retries or blocking it."""
+        if status not in {"completed", "failed", "blocked", "cancelled"}:
+            raise ValueError("unsupported final task status")
+        project_id = _require_id(project_id, "project_id")
+        task_id = _require_id(task_id, "task_id")
+        owner = _require_id(owner, "owner")
+        if type(fencing_token) is not int or fencing_token < 1:
+            raise ValueError("a positive fencing_token is required")
+        if not 0.0 <= float(backoff_seconds) <= 86400.0:
+            raise ValueError("backoff_seconds is out of range")
+        now = time.time()
+        with self._tx() as db:
+            self._assert_project(db, project_id)
+            lease = db.execute(
+                "SELECT 1 FROM brain_task_leases WHERE task_id=? AND lease_owner=? "
+                "AND fencing_token=? AND expires_at>?",
+                (task_id, owner, fencing_token, now),
+            ).fetchone()
+            task = db.execute(
+                "SELECT * FROM brain_tasks WHERE task_id=? AND project_id=?",
+                (task_id, project_id),
+            ).fetchone()
+            if task is None:
+                raise TaskNotFound(task_id)
+            if task["status"] != "in_progress":
+                raise LeaseError("task is not in progress")
+            if lease is None:
+                raise LeaseError("active task lease not found for owner")
+
+            final_status = status
+            if status == "failed":
+                if int(task["attempts"]) < int(task["max_attempts"]):
+                    final_status = "queued"
+                else:
+                    final_status = "blocked"
+            available_at = now
+            if final_status == "queued" and backoff_seconds:
+                available_at = now + float(backoff_seconds)
+            db.execute(
+                "UPDATE brain_tasks SET status=?, result_json=?, error=?, updated=?, "
+                "available_at=? WHERE task_id=? AND status='in_progress'",
+                (final_status,
+                 _canonical_json(result) if result is not None else None,
+                 (error or "")[:4000] or None, _iso(now), available_at, task_id),
+            )
+            db.execute(
+                "DELETE FROM brain_task_leases WHERE task_id=? AND lease_owner=? "
+                "AND fencing_token=?",
+                (task_id, owner, fencing_token),
+            )
+            self._append_event(db, project_id, "task_finished", {
+                "task_id": task_id, "owner": owner, "fencing_token": fencing_token,
+                "status": final_status, "requested_status": status,
+                "attempts": int(task["attempts"]),
+            })
+            if final_status == "blocked":
+                self._block_dependents(db, project_id, task_id)
+            row = db.execute(
+                "SELECT * FROM brain_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            deps = self._deps_for(db, row["task_id"])
+        return _task_row(row, deps)
+
+    def _block_dependents(self, db: sqlite3.Connection, project_id: str,
+                          task_id: str) -> list[str]:
+        blocked: list[str] = []
+        frontier = [task_id]
+        while frontier:
+            current = frontier.pop()
+            rows = db.execute(
+                "SELECT t.task_id AS task_id FROM brain_task_deps d "
+                "JOIN brain_tasks t ON t.task_id=d.task_id "
+                "WHERE d.depends_on=? AND t.project_id=? AND t.status='queued'",
+                (current, project_id),
+            ).fetchall()
+            for row in rows:
+                cur = db.execute(
+                    "UPDATE brain_tasks SET status='blocked', error=?, updated=? "
+                    "WHERE task_id=? AND status='queued'",
+                    ("dependency failed or blocked", _iso(time.time()), row["task_id"]),
+                )
+                if cur.rowcount == 1:
+                    blocked.append(row["task_id"])
+                    frontier.append(row["task_id"])
+                    self._append_event(db, project_id, "task_blocked_by_dependency", {
+                        "task_id": row["task_id"], "blocked_by": current,
+                    })
+        return blocked
+
+    def recover_expired_leases(self, project_id: str) -> dict[str, list[str]]:
+        """Requeue or block tasks whose lease expired, so restarts make progress."""
+        project_id = _require_id(project_id, "project_id")
+        now = time.time()
+        requeued: list[str] = []
+        blocked: list[str] = []
+        with self._tx() as db:
+            self._assert_project(db, project_id)
+            expired = db.execute(
+                "SELECT l.task_id AS task_id, l.fencing_token AS fencing_token, "
+                "t.attempts AS attempts, t.max_attempts AS max_attempts "
+                "FROM brain_task_leases l JOIN brain_tasks t ON t.task_id=l.task_id "
+                "WHERE t.project_id=? AND l.expires_at<=?",
+                (project_id, now),
+            ).fetchall()
+            for row in expired:
+                db.execute("DELETE FROM brain_task_leases WHERE task_id=?", (row["task_id"],))
+                if int(row["attempts"]) >= int(row["max_attempts"]):
+                    db.execute(
+                        "UPDATE brain_tasks SET status='blocked', error=?, updated=? "
+                        "WHERE task_id=? AND status='in_progress'",
+                        ("lease expired after maximum attempts", _iso(now), row["task_id"]),
+                    )
+                    blocked.append(row["task_id"])
+                    self._append_event(db, project_id, "task_lease_exhausted", {
+                        "task_id": row["task_id"], "attempts": int(row["attempts"]),
+                    })
+                    self._block_dependents(db, project_id, row["task_id"])
+                else:
+                    db.execute(
+                        "UPDATE brain_tasks SET status='queued', available_at=?, updated=? "
+                        "WHERE task_id=? AND status='in_progress'",
+                        (now, _iso(now), row["task_id"]),
+                    )
+                    requeued.append(row["task_id"])
+                    self._append_event(db, project_id, "task_lease_expired", {
+                        "task_id": row["task_id"], "fencing_token": row["fencing_token"],
+                    })
+        return {"requeued": requeued, "blocked": blocked}
+
+    def cancel_task(self, project_id: str, task_id: str, note: str = "") -> dict[str, Any]:
+        project_id = _require_id(project_id, "project_id")
+        task_id = _require_id(task_id, "task_id")
+        with self._tx() as db:
+            row = db.execute(
+                "SELECT project_id, status FROM brain_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if row is None:
+                raise TaskNotFound(task_id)
+            if row["project_id"] != project_id:
+                raise ProjectMismatch("task belongs to another project")
+            if row["status"] in TERMINAL_STATUSES:
+                raise ValueError(f"task is already {row['status']}")
+            db.execute(
+                "UPDATE brain_tasks SET status='cancelled', error=?, updated=? "
+                "WHERE task_id=?",
+                (note or "cancelled by operator", _iso(time.time()), task_id),
+            )
+            db.execute("DELETE FROM brain_task_leases WHERE task_id=?", (task_id,))
+            self._append_event(db, project_id, "task_cancelled",
+                               {"task_id": task_id, "note": note})
+            row = db.execute(
+                "SELECT * FROM brain_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            deps = self._deps_for(db, row["task_id"])
+        return _task_row(row, deps)
+
+    def block_task(self, project_id: str, task_id: str, reason: str) -> dict[str, Any]:
+        """Stop a queued or running task and block everything that depends on it."""
+        project_id = _require_id(project_id, "project_id")
+        task_id = _require_id(task_id, "task_id")
+        with self._tx() as db:
+            row = db.execute(
+                "SELECT project_id, status FROM brain_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            if row is None:
+                raise TaskNotFound(task_id)
+            if row["project_id"] != project_id:
+                raise ProjectMismatch("task belongs to another project")
+            if row["status"] in TERMINAL_STATUSES:
+                raise ValueError(f"task is already {row['status']}")
+            db.execute(
+                "UPDATE brain_tasks SET status='blocked', error=?, updated=? WHERE task_id=?",
+                (reason[:4000], _iso(time.time()), task_id),
+            )
+            db.execute("DELETE FROM brain_task_leases WHERE task_id=?", (task_id,))
+            self._append_event(db, project_id, "task_blocked",
+                               {"task_id": task_id, "reason": reason})
+            self._block_dependents(db, project_id, task_id)
+            row = db.execute(
+                "SELECT * FROM brain_tasks WHERE task_id=?", (task_id,)
+            ).fetchone()
+            deps = self._deps_for(db, row["task_id"])
+        return _task_row(row, deps)
+
+    def _deps_for(self, db: sqlite3.Connection, task_id: str) -> list[str]:
+        return [
+            row["depends_on"]
+            for row in db.execute(
+                "SELECT depends_on FROM brain_task_deps WHERE task_id=? "
+                "ORDER BY depends_on",
+                (task_id,),
+            )
+        ]
+
+    def _deps_map(self, db: sqlite3.Connection,
+                  project_id: str) -> dict[str, list[str]]:
+        mapping: dict[str, list[str]] = {}
+        for row in db.execute(
+            "SELECT d.task_id AS task_id, d.depends_on AS depends_on "
+            "FROM brain_task_deps d JOIN brain_tasks t ON t.task_id=d.task_id "
+            "WHERE t.project_id=? ORDER BY d.depends_on",
+            (project_id,),
+        ):
+            mapping.setdefault(row["task_id"], []).append(row["depends_on"])
+        return mapping
+
+    def task_counts(self, project_id: str) -> dict[str, int]:
+        project_id = _require_id(project_id, "project_id")
+        counts = {status: 0 for status in TASK_STATUSES}
+        with self._ro() as db:
+            self._assert_project(db, project_id)
+            for row in db.execute(
+                "SELECT status, COUNT(*) AS total FROM brain_tasks WHERE project_id=? "
+                "GROUP BY status",
+                (project_id,),
+            ):
+                counts[row["status"]] = int(row["total"])
+        return counts
+
+    # -------------------------------------------------------------- approvals
+    def request_approval(
+        self,
+        project_id: str,
+        approval_id: str,
+        action: str,
+        details: dict[str, Any] | None = None,
+        ttl_seconds: int = 86400,
+    ) -> dict[str, Any]:
+        project_id = _require_id(project_id, "project_id")
+        approval_id = _require_id(approval_id, "approval_id")
+        action = _require_id(action, "action")
+        if not 60 <= int(ttl_seconds) <= 30 * 86400:
+            raise ValueError("ttl_seconds must be between 60 and 2592000")
+        if details is not None and not isinstance(details, dict):
+            raise ValueError("details must be an object")
+        details = details or {}
+        now = time.time()
+        with self._tx() as db:
+            self._assert_project(db, project_id)
+            db.execute(
+                "INSERT INTO brain_approvals(approval_id, project_id, action, scope_hash, "
+                "details_json, status, requested_at, expires_at) "
+                "VALUES(?,?,?,?,?,'pending',?,?)",
+                (approval_id, project_id, action, scope_hash(action, details),
+                 _canonical_json(details), now, now + int(ttl_seconds)),
+            )
+            self._append_event(db, project_id, "approval_requested",
+                               {"approval_id": approval_id, "action": action})
+            row = db.execute(
+                "SELECT * FROM brain_approvals WHERE approval_id=?", (approval_id,)
+            ).fetchone()
+        return dict(row)
+
+    def decide_approval(
+        self, project_id: str, approval_id: str, approved: bool,
+        decided_by: str, note: str = "",
+    ) -> dict[str, Any]:
+        project_id = _require_id(project_id, "project_id")
+        approval_id = _require_id(approval_id, "approval_id")
+        decided_by = _require_id(decided_by, "decided_by")
+        status = "approved" if approved else "rejected"
+        now = time.time()
+        with self._tx() as db:
+            row = db.execute(
+                "SELECT * FROM brain_approvals WHERE approval_id=?", (approval_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(approval_id)
+            if row["project_id"] != project_id:
+                raise ProjectMismatch("approval belongs to another project")
+            if row["status"] != "pending":
+                raise ValueError("approval is no longer pending")
+            if float(row["expires_at"]) <= now:
+                self._mark_expired(db, project_id, approval_id, now)
+                expired = True
+            else:
+                expired = False
+            if expired:
+                cur = None
+            else:
+                cur = db.execute(
+                    "UPDATE brain_approvals SET status=?, decided_at=?, decided_by=?, "
+                    "decision_note=? WHERE approval_id=? AND status='pending'",
+                    (status, now, decided_by, note[:2000], approval_id),
+                )
+                if cur.rowcount != 1:
+                    raise ValueError("approval is no longer pending")
+                self._append_event(db, project_id, "approval_decided", {
+                    "approval_id": approval_id, "status": status,
+                    "decided_by": decided_by,
+                })
+            row = db.execute(
+                "SELECT * FROM brain_approvals WHERE approval_id=?", (approval_id,)
+            ).fetchone()
+        if expired:
+            raise ValueError("approval request has expired")
+        return dict(row)
+
+    def _mark_expired(self, db: sqlite3.Connection, project_id: str,
+                      approval_id: str, now: float) -> None:
+        db.execute(
+            "UPDATE brain_approvals SET status='expired', decided_at=? "
+            "WHERE approval_id=? AND status='pending'",
+            (now, approval_id),
+        )
+        self._append_event(db, project_id, "approval_expired",
+                           {"approval_id": approval_id})
+
+    def get_approval(self, project_id: str, approval_id: str) -> dict[str, Any]:
+        project_id = _require_id(project_id, "project_id")
+        approval_id = _require_id(approval_id, "approval_id")
+        with self._ro() as db:
+            row = db.execute(
+                "SELECT * FROM brain_approvals WHERE approval_id=?", (approval_id,)
+            ).fetchone()
+        if row is None:
+            raise KeyError(approval_id)
+        if row["project_id"] != project_id:
+            raise ProjectMismatch("approval belongs to another project")
+        return dict(row)
+
+    def list_approvals(self, project_id: str, status: str | None = None,
+                       limit: int = 50) -> list[dict[str, Any]]:
+        project_id = _require_id(project_id, "project_id")
+        if status is not None and status not in APPROVAL_STATUSES:
+            raise ValueError("unsupported approval status")
+        if not 1 <= int(limit) <= 500:
+            raise ValueError("limit must be between 1 and 500")
+        with self._ro() as db:
+            self._assert_project(db, project_id)
+            if status is None:
+                rows = db.execute(
+                    "SELECT * FROM brain_approvals WHERE project_id=? "
+                    "ORDER BY requested_at DESC LIMIT ?",
+                    (project_id, int(limit)),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT * FROM brain_approvals WHERE project_id=? AND status=? "
+                    "ORDER BY requested_at DESC LIMIT ?",
+                    (project_id, status, int(limit)),
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    def _consume_approval_locked(
+        self, db: sqlite3.Connection, project_id: str, approval_id: str,
+        scope: dict[str, Any],
+    ) -> None:
+        """Consume an approved, in-scope approval inside the caller's transaction."""
+        row = db.execute(
+            "SELECT * FROM brain_approvals WHERE approval_id=?", (approval_id,)
+        ).fetchone()
+        if row is None:
+            raise ApprovalRequired("approval record is missing")
+        if row["project_id"] != project_id:
+            raise ProjectMismatch("approval belongs to another project")
+        if row["status"] != "approved":
+            raise ApprovalRequired(f"approval is {row['status']}, not approved")
+        if float(row["expires_at"]) <= time.time():
+            raise ApprovalRequired("approval has expired")
+        action = str(scope.get("action") or "")
+        if row["action"] != action:
+            raise ApprovalRequired("approval action does not match the task")
+        if row["scope_hash"] != scope_hash(action, scope):
+            raise ApprovalRequired("approval scope does not match the requested action")
+        cur = db.execute(
+            "UPDATE brain_approvals SET status='consumed', decided_at=? "
+            "WHERE approval_id=? AND project_id=? AND status='approved'",
+            (time.time(), approval_id, project_id),
+        )
+        if cur.rowcount != 1:
+            raise ApprovalRequired("approval was consumed concurrently")
+        self._append_event(db, project_id, "approval_consumed",
+                           {"approval_id": approval_id, "action": action})
+
+    def expire_approvals(self, project_id: str) -> list[str]:
+        project_id = _require_id(project_id, "project_id")
+        now = time.time()
+        with self._tx() as db:
+            self._assert_project(db, project_id)
+            rows = db.execute(
+                "SELECT approval_id FROM brain_approvals WHERE project_id=? "
+                "AND status='pending' AND expires_at<=?",
+                (project_id, now),
+            ).fetchall()
+            for row in rows:
+                db.execute(
+                    "UPDATE brain_approvals SET status='expired', decided_at=? "
+                    "WHERE approval_id=? AND status='pending'",
+                    (now, row["approval_id"]),
+                )
+                self._append_event(db, project_id, "approval_expired",
+                                   {"approval_id": row["approval_id"]})
+        return [row["approval_id"] for row in rows]
+
+    # --------------------------------------------------------------- runtime
+    def is_paused(self) -> bool:
+        with self._ro() as db:
+            row = db.execute(
+                "SELECT value FROM brain_runtime WHERE key='paused'"
+            ).fetchone()
+        return bool(row and row["value"] != "0")
+
+    def set_paused(self, paused: bool, actor: str = "operator") -> None:
+        actor = _require_id(actor, "actor")
+        with self._tx() as db:
+            db.execute(
+                "INSERT INTO brain_runtime(key, value) VALUES('paused', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                ("1" if paused else "0",),
+            )
+            self._append_event(db, None, "runtime_paused",
+                               {"paused": bool(paused), "actor": actor})
+
+    # ----------------------------------------------------------------- audit
+    def audit_events(self, project_id: str | None = None) -> list[dict[str, Any]]:
+        with self._ro() as db:
+            if project_id is None:
+                rows = db.execute(
+                    "SELECT * FROM brain_events ORDER BY sequence"
+                ).fetchall()
+            else:
+                project_id = _require_id(project_id, "project_id")
+                rows = db.execute(
+                    "SELECT * FROM brain_events WHERE project_id=? OR project_id IS NULL "
+                    "ORDER BY sequence",
+                    (project_id,),
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    def verify_audit_chain(self) -> bool:
+        previous_hash = "GENESIS"
+        for event in self.audit_events():
+            if event["previous_hash"] != previous_hash:
+                return False
+            material = (
+                f'{event["timestamp"]}|{event["event_type"]}|'
+                f'{event["payload_json"]}|{previous_hash}'
+            )
+            if event["event_hash"] != hashlib.sha256(material.encode("utf-8")).hexdigest():
+                return False
+            previous_hash = event["event_hash"]
+        return True
+
+    @staticmethod
+    def _append_event(db: sqlite3.Connection, project_id: str | None,
+                      event_type: str, payload: dict[str, Any]) -> None:
+        previous = db.execute(
+            "SELECT event_hash FROM brain_events ORDER BY sequence DESC LIMIT 1"
+        ).fetchone()
+        previous_hash = previous["event_hash"] if previous else "GENESIS"
+        timestamp = time.time()
+        payload_json = _canonical_json(payload)
+        material = f"{timestamp}|{event_type}|{payload_json}|{previous_hash}"
+        event_hash = hashlib.sha256(material.encode("utf-8")).hexdigest()
+        db.execute(
+            "INSERT INTO brain_events(timestamp, project_id, event_type, payload_json, "
+            "previous_hash, event_hash) VALUES(?,?,?,?,?,?)",
+            (timestamp, project_id, event_type, payload_json, previous_hash, event_hash),
+        )
+
+
+_READY_SQL = (
+    "SELECT * FROM brain_tasks t WHERE t.project_id=? AND t.status='queued' "
+    "AND t.available_at<=? AND NOT EXISTS ("
+    "SELECT 1 FROM brain_task_deps d JOIN brain_tasks p ON p.task_id=d.depends_on "
+    "WHERE d.task_id=t.task_id AND p.status<>'completed') "
+    "ORDER BY t.priority DESC, t.created, t.task_id"
+)
+
+
+def _iso(timestamp: float) -> str:
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
+
+
+def _task_row(row: sqlite3.Row, depends_on: Iterable[str] = ()) -> dict[str, Any]:
+    task = dict(row)
+    task["depends_on"] = list(depends_on)
+    try:
+        task["payload"] = json.loads(task.pop("payload_json") or "{}")
+    except json.JSONDecodeError:
+        task["payload"] = {}
+    result_json = task.pop("result_json", None)
+    try:
+        task["result"] = json.loads(result_json) if result_json else None
+    except json.JSONDecodeError:
+        task["result"] = None
+    return task

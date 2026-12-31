@@ -4,7 +4,7 @@ A roadmap-driven autonomous engineering service for OSIRIS. It is designed to ru
 
 ## Current status
 
-**Pre-launch engineering stage.** The repository now includes a fail-closed policy core, durable SQLite state and approval ledger, hash-linked audit verification, exact-file allowlisted GitHub reader, bounded Gemini text adapter and strict task planner, data-only patch proposal validator, monotonic lease fencing, and a lease-bound worker that stages validated text updates in an ephemeral no-follow workspace. The staging worker never writes to the checkout or executes code. The system still lacks an OS/container security sandbox, approved test execution, GitHub branch/PR publishing, and a supervised background scheduler. Fencing tokens protect lease operations and the store guard; external write targets must enforce tokens atomically before they can be considered fenced. The current planner is a manual proposal generator and is not wired to the staging worker. Keep the kill switch disabled for unattended operation until the remaining execution, approval, CI, and deployment gates are implemented and verified.
+**Pre-launch engineering stage.** The repository now includes a fail-closed policy core, durable SQLite state and approval ledger, hash-linked audit verification, exact-file allowlisted GitHub reader, bounded Gemini text adapter and strict task planner, data-only patch proposal validator, monotonic lease fencing, a lease-bound worker that stages validated text updates in an ephemeral no-follow workspace, and an orchestrator cycle that really claims the next queued task and drives that worker. The staging worker never writes to the checkout or executes code, and a staged task always ends `blocked` so a human reviews it before publication. The system still lacks an OS/container security sandbox, approved test execution, GitHub branch/PR publishing, and a supervised background scheduler. Fencing tokens protect lease operations and the store guard; external write targets must enforce tokens atomically before they can be considered fenced. The planner still produces proposals manually and is not yet driven by source context. Keep the kill switch disabled for unattended operation until the remaining execution, approval, CI, and deployment gates are implemented and verified.
 
 ## Design principles
 
@@ -31,6 +31,7 @@ Requires Python 3.11+.
 
 ```bash
 python -m unittest discover -s tests -v
+# or: python -m pytest -q
 ```
 
 See [architecture](docs/architecture.md), [roadmap](roadmap/MASTER_ROADMAP.md), and [approval rules](policies/approval_rules.json).

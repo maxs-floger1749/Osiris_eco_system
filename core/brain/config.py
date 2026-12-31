@@ -1,8 +1,13 @@
+"""Fail-closed configuration for the unified OSIRIS Brain."""
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+
+_ALL_CAPABILITIES = (
+    "reasoning", "planning", "coding", "research", "verification", "summarization",
+)
 
 
 @dataclass(frozen=True)
@@ -12,6 +17,38 @@ class ProviderSpec:
     model: str
     base_url: str = ""
     api_key: str = ""
+    capabilities: tuple[str, ...] = ("reasoning",)
+    timeout_sec: float = 25.0
+    max_response_bytes: int = 1_000_000
+
+
+def _int_env(name: str, default: int, minimum: int, maximum: int) -> int:
+    raw = os.getenv(name, str(default))
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{name} must be between {minimum} and {maximum}")
+    return value
+
+
+def _float_env(name: str, default: float, minimum: float, maximum: float) -> float:
+    raw = os.getenv(name, str(default))
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a number") from exc
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{name} must be between {minimum} and {maximum}")
+    return value
+
+
+def _bool_env(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "true" if default else "false").strip().lower()
+    if raw not in {"true", "false"}:
+        raise ValueError(f"{name} must be true or false")
+    return raw == "true"
 
 
 @dataclass(frozen=True)
@@ -26,6 +63,16 @@ class BrainConfig:
     database_url: str = field(default_factory=lambda: os.getenv("DATABASE_URL", "").strip())
     default_persona: str = field(default_factory=lambda: os.getenv("OSIRIS_PERSONA", "analytical"))
     providers: tuple[ProviderSpec, ...] = field(default_factory=list)
+    max_parallel: int = 4
+    lease_seconds: int = 300
+    max_attempts: int = 3
+    backoff_seconds: float = 0.5
+    max_tasks_per_run: int = 20
+    max_plan_tasks: int = 8
+    max_goal_chars: int = 4000
+    approval_ttl_seconds: int = 86400
+    auth_token: str = ""
+    require_auth: bool = True
 
     @classmethod
     def from_env(cls) -> "BrainConfig":
@@ -46,6 +93,7 @@ class BrainConfig:
                     model=gemini_model,
                     base_url="https://generativelanguage.googleapis.com/v1beta",
                     api_key=gemini_key,
+                    capabilities=_ALL_CAPABILITIES,
                 )
             )
         if openai_key:
@@ -56,6 +104,7 @@ class BrainConfig:
                     model=openai_model,
                     base_url=openai_url,
                     api_key=openai_key,
+                    capabilities=_ALL_CAPABILITIES,
                 )
             )
         specs.append(
@@ -65,6 +114,19 @@ class BrainConfig:
                 model=ollama_model,
                 base_url=ollama_url,
                 api_key="",
+                capabilities=("reasoning", "summarization", "coding"),
             )
         )
-        return cls(providers=tuple(specs))
+        return cls(
+            providers=tuple(specs),
+            max_parallel=_int_env("OSIRIS_BRAIN_MAX_PARALLEL", 4, 1, 32),
+            lease_seconds=_int_env("OSIRIS_BRAIN_LEASE_SECONDS", 300, 10, 86400),
+            max_attempts=_int_env("OSIRIS_BRAIN_MAX_ATTEMPTS", 3, 1, 20),
+            backoff_seconds=_float_env("OSIRIS_BRAIN_BACKOFF_SECONDS", 0.5, 0.0, 3600.0),
+            max_tasks_per_run=_int_env("OSIRIS_BRAIN_MAX_TASKS_PER_RUN", 20, 1, 1000),
+            max_plan_tasks=_int_env("OSIRIS_BRAIN_MAX_PLAN_TASKS", 8, 1, 20),
+            max_goal_chars=_int_env("OSIRIS_BRAIN_MAX_GOAL_CHARS", 4000, 16, 20000),
+            approval_ttl_seconds=_int_env("OSIRIS_BRAIN_APPROVAL_TTL", 86400, 60, 2592000),
+            auth_token=os.getenv("OSIRIS_BRAIN_TOKEN", "").strip(),
+            require_auth=_bool_env("OSIRIS_BRAIN_REQUIRE_AUTH", True),
+        )

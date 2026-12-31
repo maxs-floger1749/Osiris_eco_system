@@ -10,6 +10,7 @@ class TaskLeaseTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.store = StateStore(Path(self.temp.name) / "state.sqlite3")
         self.store.add_task("LEASE-1", "Lease recovery")
+        self.store.set_enabled(True)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -26,10 +27,25 @@ class TaskLeaseTests(unittest.TestCase):
         self.assertEqual(claimed["task_id"], "LEASE-1")
         self.assertEqual(claimed["attempt_count"], 1)
         self.assertIsNone(self.store.claim_next_task("worker-b"))
-        with self.assertRaises(ValueError):
-            self.store.finish_leased_task("LEASE-1", "worker-b", "completed")
-        self.store.finish_leased_task("LEASE-1", "worker-a", "completed")
+        with self.assertRaises(PermissionError):
+            self.store.finish_leased_task("LEASE-1", "worker-b", 1, "completed")
+        self.store.finish_leased_task(
+            "LEASE-1", "worker-a", claimed["fencing_token"], "completed"
+        )
         self.assertIsNone(self.store.next_queued_task())
+
+    def test_stale_fencing_token_cannot_finish_a_task(self):
+        claimed = self.store.claim_next_task("worker-a", lease_seconds=30)
+        self.expire("LEASE-1")
+        newer = self.store.claim_next_task("worker-b", lease_seconds=30)
+        self.assertGreater(newer["fencing_token"], claimed["fencing_token"])
+        with self.assertRaises(PermissionError):
+            self.store.finish_leased_task(
+                "LEASE-1", "worker-a", claimed["fencing_token"], "completed"
+            )
+        self.store.finish_leased_task(
+            "LEASE-1", "worker-b", newer["fencing_token"], "completed"
+        )
 
     def test_expired_lease_is_requeued_and_attempts_persist(self):
         first = self.store.claim_next_task("worker-a", lease_seconds=30, max_attempts=2)
@@ -47,11 +63,14 @@ class TaskLeaseTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row["status"], "blocked")
 
-    def test_lease_renewal_requires_current_owner(self):
-        self.store.claim_next_task("worker-a", lease_seconds=30)
+    def test_lease_renewal_requires_current_owner_and_token(self):
+        claimed = self.store.claim_next_task("worker-a", lease_seconds=30)
+        token = claimed["fencing_token"]
         with self.assertRaises(ValueError):
-            self.store.renew_task_lease("LEASE-1", "worker-b")
-        self.store.renew_task_lease("LEASE-1", "worker-a", lease_seconds=60)
+            self.store.renew_task_lease("LEASE-1", "worker-b", token)
+        with self.assertRaises(ValueError):
+            self.store.renew_task_lease("LEASE-1", "worker-a", token + 1)
+        self.store.renew_task_lease("LEASE-1", "worker-a", token, lease_seconds=60)
 
     def test_invalid_lease_limits_are_rejected(self):
         with self.assertRaises(ValueError):

@@ -1,12 +1,28 @@
+"""Provider-neutral model router with capability routing and health fallback.
+
+Adapters translate one request shape into a concrete provider API. The router
+never accepts a caller-supplied URL: only endpoints from configuration are
+contacted, responses are size-limited, and repeated failures put a provider
+into a cool-down window so the rest of the ecosystem keeps working.
+"""
 from __future__ import annotations
 
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from typing import Any, Callable, Mapping, Protocol
 
 from .config import ProviderSpec
+
+CAPABILITIES = (
+    "reasoning", "planning", "coding", "research", "verification", "summarization",
+)
+
+class RouterError(RuntimeError):
+    """A provider call failed in a way the router must treat as a failure."""
 
 
 @dataclass
@@ -15,74 +31,258 @@ class RouteResult:
     provider: str
     text: str
     error: str | None = None
+    capability: str | None = None
+    latency_ms: float = 0.0
+    attempts: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "provider": self.provider,
+            "text": self.text,
+            "error": self.error,
+            "capability": self.capability,
+            "latency_ms": self.latency_ms,
+            "attempts": self.attempts,
+        }
 
 
-class ModelRouter:
-    """Каскадный роутер LLM: облачные провайдеры -> локальный OpenAI-совместимый эндпоинт."""
+class ProviderAdapter(Protocol):
+    name: str
+    capabilities: frozenset[str]
 
-    def __init__(self, providers: tuple[ProviderSpec, ...], timeout_sec: float = 25.0) -> None:
-        self.providers = providers
-        self.timeout_sec = timeout_sec
+    def complete(self, system_prompt: str, prompt: str) -> str: ...
 
-    def _post_json(self, url: str, payload: dict, headers: dict[str, str]) -> dict:
-        body = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
-            return json.loads(resp.read().decode("utf-8"))
 
-    def _call_gemini(self, spec: ProviderSpec, system_prompt: str, prompt: str) -> str:
-        url = f"{spec.base_url.rstrip('/')}/models/{spec.model}:generateContent"
-        headers = {"Content-Type": "application/json"}
-        if spec.api_key:
-            headers["x-goog-api-key"] = spec.api_key
+def validated_endpoint(base_url: str) -> str:
+    """Reject endpoints that could redirect a request to an unintended target."""
+    if not isinstance(base_url, str) or not base_url.strip():
+        raise ValueError("provider base_url is required")
+    parsed = urllib.parse.urlparse(base_url.strip())
+    if parsed.scheme not in {"http", "https"}:
+        raise ValueError("provider base_url must use http or https")
+    if not parsed.hostname:
+        raise ValueError("provider base_url must include a host")
+    if parsed.username or parsed.password:
+        raise ValueError("provider base_url must not embed credentials")
+    if parsed.query or parsed.fragment:
+        raise ValueError("provider base_url must not contain query or fragment")
+    return base_url.strip().rstrip("/")
+
+
+def _http_json(url: str, payload: dict[str, Any], headers: Mapping[str, str],
+               timeout: float, max_bytes: int) -> dict[str, Any]:
+    body = json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(url, data=body, headers=dict(headers), method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(max_bytes + 1)
+    except urllib.error.HTTPError as exc:
+        raise RouterError(f"HTTP {exc.code} from provider") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise RouterError(f"provider transport failure: {type(exc).__name__}") from None
+    if len(raw) > max_bytes:
+        raise RouterError("provider response exceeded the configured size limit")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise RouterError("provider returned invalid JSON") from None
+    if not isinstance(data, dict):
+        raise RouterError("provider returned an unexpected payload")
+    return data
+
+
+class GeminiAdapter:
+    def __init__(self, spec: ProviderSpec, transport: Callable[..., dict[str, Any]]) -> None:
+        if not spec.api_key:
+            raise ValueError("gemini providers require an api_key")
+        self.spec = spec
+        self.name = spec.name
+        self.capabilities = frozenset(spec.capabilities)
+        self._base = validated_endpoint(spec.base_url)
+        self._transport = transport
+
+    def complete(self, system_prompt: str, prompt: str) -> str:
+        url = f"{self._base}/models/{urllib.parse.quote(self.spec.model, safe='')}:generateContent"
         payload = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": 0.2},
         }
-        data = self._post_json(url, payload, headers)
+        data = self._transport(
+            url, payload,
+            {"Content-Type": "application/json", "x-goog-api-key": self.spec.api_key},
+            self.spec.timeout_sec, self.spec.max_response_bytes,
+        )
         candidates = data.get("candidates") or []
         parts = ((candidates[0] if candidates else {}).get("content") or {}).get("parts") or []
         text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
         if not text:
-            raise RuntimeError("Empty Gemini response")
+            raise RouterError("empty Gemini response")
         return text
 
-    def _call_openai_compat(self, spec: ProviderSpec, system_prompt: str, prompt: str) -> str:
-        url = f"{spec.base_url.rstrip('/')}/chat/completions"
+
+class OpenAICompatibleAdapter:
+    def __init__(self, spec: ProviderSpec, transport: Callable[..., dict[str, Any]]) -> None:
+        self.spec = spec
+        self.name = spec.name
+        self.capabilities = frozenset(spec.capabilities)
+        self._base = validated_endpoint(spec.base_url)
+        self._transport = transport
+
+    def complete(self, system_prompt: str, prompt: str) -> str:
+        url = f"{self._base}/chat/completions"
         headers = {"Content-Type": "application/json"}
-        if spec.api_key:
-            headers["Authorization"] = f"Bearer {spec.api_key}"
+        if self.spec.api_key:
+            headers["Authorization"] = f"Bearer {self.spec.api_key}"
         payload = {
-            "model": spec.model,
+            "model": self.spec.model,
             "temperature": 0.2,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt},
             ],
         }
-        data = self._post_json(url, payload, headers)
+        data = self._transport(url, payload, headers, self.spec.timeout_sec,
+                               self.spec.max_response_bytes)
         choices = data.get("choices") or []
-        msg = (choices[0] if choices else {}).get("message") or {}
-        text = (msg.get("content") or "").strip()
+        message = (choices[0] if choices else {}).get("message") or {}
+        text = (message.get("content") or "").strip()
         if not text:
-            raise RuntimeError("Empty OpenAI-compatible response")
+            raise RouterError("empty OpenAI-compatible response")
         return text
 
-    def complete(self, system_prompt: str, prompt: str) -> RouteResult:
-        errors: list[str] = []
+
+_ADAPTERS = {"gemini": GeminiAdapter, "openai_compatible": OpenAICompatibleAdapter}
+
+
+@dataclass
+class _Health:
+    failures: int = 0
+    successes: int = 0
+    last_error: str = ""
+    cool_down_until: float = 0.0
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "failures": self.failures,
+            "successes": self.successes,
+            "last_error": self.last_error,
+            "cool_down_until": self.cool_down_until,
+        }
+
+
+class ModelRouter:
+    """Cascading router: cloud providers first, local endpoint last."""
+
+    def __init__(
+        self,
+        providers: tuple[ProviderSpec, ...],
+        timeout_sec: float = 25.0,
+        transport: Callable[..., dict[str, Any]] | None = None,
+        failure_threshold: int = 3,
+        cool_down_sec: float = 60.0,
+    ) -> None:
+        self.providers = providers
+        self.timeout_sec = timeout_sec
+        self._transport = transport or _http_json
+        self._failure_threshold = max(1, int(failure_threshold))
+        self._cool_down_sec = max(0.0, float(cool_down_sec))
+        self._health: dict[str, _Health] = {spec.name: _Health() for spec in providers}
+        self._adapters: dict[str, ProviderAdapter] = {}
+        for spec in providers:
+            adapter_type = _ADAPTERS.get(spec.kind)
+            if adapter_type is None:
+                self._health[spec.name].last_error = f"unsupported provider kind {spec.kind!r}"
+                continue
+            try:
+                self._adapters[spec.name] = adapter_type(spec, self._transport)
+            except ValueError as exc:
+                self._health[spec.name].last_error = f"invalid provider configuration: {exc}"
+
+    # ------------------------------------------------------------- selection
+    def adapter_names(self) -> list[str]:
+        return list(self._adapters)
+
+    def providers_for(self, capability: str | None = None) -> list[str]:
+        names: list[str] = []
         for spec in self.providers:
-            if spec.kind == "gemini" and not spec.api_key:
+            if spec.name not in self._adapters:
+                continue
+            if capability and capability not in self._adapters[spec.name].capabilities:
+                continue
+            names.append(spec.name)
+        return names
+
+    def _available(self, name: str) -> bool:
+        health = self._health[name]
+        return health.cool_down_until <= time.time()
+
+    def health_snapshot(self) -> dict[str, dict[str, Any]]:
+        return {
+            name: {**health.snapshot(),
+                   "available": self._available(name),
+                   "capabilities": sorted(self._adapters[name].capabilities)}
+            for name, health in self._health.items()
+            if name in self._adapters
+        }
+
+    def _record_failure(self, name: str, error: str) -> None:
+        health = self._health[name]
+        health.failures += 1
+        health.last_error = error[:300]
+        if health.failures >= self._failure_threshold:
+            health.cool_down_until = time.time() + self._cool_down_sec
+
+    def _record_success(self, name: str) -> None:
+        health = self._health[name]
+        health.successes += 1
+        health.failures = 0
+        health.cool_down_until = 0.0
+        health.last_error = ""
+
+    # ----------------------------------------------------------- completion
+    def complete(self, system_prompt: str, prompt: str,
+                 capability: str | None = None) -> RouteResult:
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("prompt must be non-empty text")
+        errors: list[str] = []
+        attempts = 0
+        for spec in self.providers:
+            adapter = self._adapters.get(spec.name)
+            if adapter is None:
+                continue
+            if capability and capability not in adapter.capabilities:
+                continue
+            if not self._available(spec.name):
+                errors.append(f"{spec.name}: cooling down after repeated failures")
                 continue
             for attempt in range(2):
+                attempts += 1
+                started = time.perf_counter()
                 try:
-                    if spec.kind == "gemini":
-                        text = self._call_gemini(spec, system_prompt, prompt)
-                    else:
-                        text = self._call_openai_compat(spec, system_prompt, prompt)
-                    return RouteResult(ok=True, provider=spec.name, text=text)
-                except (urllib.error.URLError, TimeoutError, RuntimeError, ValueError, json.JSONDecodeError) as exc:
-                    errors.append(f"{spec.name}#{attempt + 1}: {type(exc).__name__}: {exc}")
+                    text = adapter.complete(system_prompt, prompt)
+                except (RouterError, ValueError, KeyError, TypeError) as exc:
+                    message = f"{spec.name}#{attempt + 1}: {type(exc).__name__}: {exc}"
+                    errors.append(message)
+                    self._record_failure(spec.name, message)
                     if attempt == 0:
                         time.sleep(1.0)
-        return RouteResult(ok=False, provider="local-heuristic", text="", error=" | ".join(errors) or "No providers")
+                    continue
+                self._record_success(spec.name)
+                return RouteResult(
+                    ok=True,
+                    provider=spec.name,
+                    text=text,
+                    capability=capability,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    attempts=attempts,
+                )
+        return RouteResult(
+            ok=False,
+            provider="local-heuristic",
+            text="",
+            error=" | ".join(errors) or "No providers configured",
+            capability=capability,
+            attempts=attempts,
+        )

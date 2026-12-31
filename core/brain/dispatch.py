@@ -1,0 +1,244 @@
+"""Parallel task dispatcher: leases, dependencies, verification, retries.
+
+One dispatch round claims up to ``max_parallel`` ready tasks and runs them in a
+thread pool. Each task is claimed under a fencing token, executed by the agent
+registered for its kind, verified, and only then completed. Failures release the
+lease and requeue the task with backoff until ``max_attempts`` is reached, after
+which the task and its dependents are blocked so the queue cannot spin forever.
+"""
+from __future__ import annotations
+
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any
+
+from .agents import AgentError, AgentRegistry
+from .guard import redact_mapping
+from .memory import BrainMemory
+from .store import (
+    ApprovalRequired, BrainStore, LeaseError, ProjectMismatch, StoreError, TaskNotFound,
+)
+from .verification import ResultVerifier, VerificationResult
+
+
+@dataclass(frozen=True)
+class TaskReport:
+    task_id: str
+    status: str
+    attempts: int
+    error: str = ""
+    verification: dict[str, Any] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "task_id": self.task_id,
+            "status": self.status,
+            "attempts": self.attempts,
+            "error": self.error,
+            "verification": self.verification,
+        }
+
+
+@dataclass
+class RunReport:
+    project_id: str
+    rounds: int = 0
+    reports: list[TaskReport] = field(default_factory=list)
+    awaiting_approval: list[str] = field(default_factory=list)
+    recovered: dict[str, list[str]] = field(default_factory=dict)
+    stop_reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "project_id": self.project_id,
+            "rounds": self.rounds,
+            "stop_reason": self.stop_reason,
+            "awaiting_approval": list(self.awaiting_approval),
+            "recovered": dict(self.recovered),
+            "reports": [report.to_dict() for report in self.reports],
+            "completed": sum(1 for r in self.reports if r.status == "completed"),
+            "failed": sum(1 for r in self.reports if r.status == "failed"),
+        }
+
+
+class Dispatcher:
+    def __init__(
+        self,
+        store: BrainStore,
+        registry: AgentRegistry,
+        verifier: ResultVerifier,
+        memory: BrainMemory,
+        max_parallel: int = 4,
+        lease_seconds: int = 300,
+        backoff_seconds: float = 0.5,
+        owner_prefix: str = "brain",
+    ) -> None:
+        if not 1 <= int(max_parallel) <= 32:
+            raise ValueError("max_parallel must be between 1 and 32")
+        self.store = store
+        self.registry = registry
+        self.verifier = verifier
+        self.memory = memory
+        self.max_parallel = int(max_parallel)
+        self.lease_seconds = int(lease_seconds)
+        self.backoff_seconds = float(backoff_seconds)
+        self.owner_prefix = owner_prefix
+        self._counter = 0
+        self._counter_lock = threading.Lock()
+
+    def _owner(self) -> str:
+        with self._counter_lock:
+            self._counter += 1
+            return f"{self.owner_prefix}-{threading.get_ident()}-{self._counter}"
+
+    # -------------------------------------------------------------- run loop
+    def run(self, project_id: str, max_parallel: int | None = None,
+            max_tasks: int = 50, max_rounds: int = 50,
+            goal: str = "") -> RunReport:
+        parallel = self.max_parallel if max_parallel is None else int(max_parallel)
+        if not 1 <= parallel <= 32:
+            raise ValueError("max_parallel must be between 1 and 32")
+        if not 1 <= int(max_tasks) <= 1000:
+            raise ValueError("max_tasks must be between 1 and 1000")
+        report = RunReport(project_id=project_id)
+        self.store.get_project(project_id)
+        report.recovered = self.store.recover_expired_leases(project_id)
+        executed = 0
+        while executed < int(max_tasks) and report.rounds < int(max_rounds):
+            if self.store.is_paused():
+                report.stop_reason = "paused"
+                break
+            ready = self.store.ready_tasks(project_id, limit=parallel * 2)
+            if not ready:
+                report.stop_reason = "no_ready_tasks"
+                break
+            runnable, awaiting = self._partition_by_approval(project_id, ready)
+            if awaiting:
+                report.awaiting_approval.extend(awaiting)
+            if not runnable:
+                report.stop_reason = "awaiting_approval"
+                break
+            batch = runnable[: max(1, min(parallel, int(max_tasks) - executed))]
+            report.rounds += 1
+            for task_report in self._run_batch(project_id, batch, goal):
+                report.reports.append(task_report)
+                executed += 1
+        if not report.stop_reason:
+            report.stop_reason = "budget_exhausted" if executed >= int(max_tasks) \
+                else "no_ready_tasks"
+        return report
+
+    def _partition_by_approval(
+        self, project_id: str, ready: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        runnable: list[dict[str, Any]] = []
+        awaiting: list[str] = []
+        for task in ready:
+            approval_id = task.get("approval_id")
+            if not approval_id:
+                runnable.append(task)
+                continue
+            try:
+                approval = self.store.get_approval(project_id, approval_id)
+            except KeyError:
+                self.store.block_task(project_id, task["task_id"],
+                                      "approval record is missing")
+                continue
+            status = approval["status"]
+            if status == "approved":
+                runnable.append(task)
+            elif status == "pending":
+                awaiting.append(task["task_id"])
+            else:
+                self.store.block_task(
+                    project_id, task["task_id"],
+                    f"approval {approval_id} is {status}",
+                )
+        return runnable, awaiting
+
+    def _run_batch(self, project_id: str, batch: list[dict[str, Any]],
+                   goal: str) -> list[TaskReport]:
+        if len(batch) == 1:
+            return [self._execute(project_id, batch[0]["task_id"], goal)]
+        with ThreadPoolExecutor(max_workers=len(batch),
+                                thread_name_prefix="osiris-brain") as pool:
+            futures = [
+                pool.submit(self._execute, project_id, task["task_id"], goal)
+                for task in batch
+            ]
+            return [future.result() for future in futures]
+
+    # ----------------------------------------------------------- one task run
+    def _execute(self, project_id: str, task_id: str, goal: str) -> TaskReport:
+        owner = self._owner()
+        try:
+            task = self.store.claim_task(project_id, task_id, owner,
+                                         self.lease_seconds)
+        except ApprovalRequired as exc:
+            return TaskReport(task_id, "awaiting_approval", 0, str(exc))
+        except (LeaseError, StoreError) as exc:
+            return TaskReport(task_id, "skipped", 0, str(exc))
+        except (TaskNotFound, ProjectMismatch) as exc:
+            return TaskReport(task_id, "failed", 0, str(exc))
+
+        fencing_token = task["fencing_token"]
+        try:
+            agent = self.registry.get(task["kind"])
+            context = self._context(project_id, task, goal)
+            result = agent.run(task, context)
+            verification = self.verifier.verify(task, result)
+            if not verification.ok:
+                return self._fail(project_id, task, owner, fencing_token,
+                                  "verification failed: " + "; ".join(verification.reasons),
+                                  verification)
+            redacted = redact_mapping(result)
+            finished = self.store.finish_task(
+                project_id, task_id, owner, fencing_token, "completed",
+                result=redacted,
+            )
+            self.memory.record_artifact(
+                project_id, task_id,
+                f"{task['title']}\n{redacted.get('output', '')}",
+            )
+            return TaskReport(task_id, finished["status"], finished["attempts"],
+                              verification=verification.to_dict())
+        except AgentError as exc:
+            return self._fail(project_id, task, owner, fencing_token, str(exc))
+        except Exception as exc:  # agent failure must not kill the queue
+            return self._fail(project_id, task, owner, fencing_token,
+                              f"{type(exc).__name__}: {exc}")
+
+    def _fail(self, project_id: str, task: dict[str, Any], owner: str,
+              fencing_token: int, error: str,
+              verification: VerificationResult | None = None) -> TaskReport:
+        try:
+            finished = self.store.finish_task(
+                project_id, task["task_id"], owner, fencing_token, "failed",
+                error=error, backoff_seconds=self.backoff_seconds,
+            )
+        except (LeaseError, StoreError, TaskNotFound, ProjectMismatch):
+            return TaskReport(task["task_id"], "lease_lost", task["attempts"],
+                              error, verification.to_dict() if verification else None)
+        return TaskReport(task["task_id"], finished["status"], finished["attempts"],
+                          error, verification.to_dict() if verification else None)
+
+    def _context(self, project_id: str, task: dict[str, Any],
+                 goal: str) -> dict[str, Any]:
+        upstream: dict[str, Any] = {}
+        for dep in task.get("depends_on") or ():
+            try:
+                dep_task = self.store.get_task(project_id, dep)
+            except (TaskNotFound, ProjectMismatch):
+                continue
+            if dep_task.get("result"):
+                upstream[dep] = dep_task["result"]
+        return {
+            "project_id": project_id,
+            "goal": goal,
+            "task_counts": self.store.task_counts(project_id),
+            "memory": self.memory.recall_relevant(project_id, task.get("title", "")),
+            "upstream_results": upstream,
+            "now": time.time(),
+        }

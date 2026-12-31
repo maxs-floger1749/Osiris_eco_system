@@ -22,12 +22,17 @@ class StoreTests(unittest.TestCase):
         result = Orchestrator(self.store).run_one_cycle()
         self.assertEqual(result.status, "stopped")
 
-    def test_task_persists_and_is_selected(self):
+    def test_task_persists_and_is_claimed_by_the_cycle(self):
         self.store.set_enabled(True)
         self.store.add_task("T-001", "Implement durable queue")
         result = Orchestrator(self.store).run_one_cycle()
-        self.assertEqual(result.status, "ready")
+        # Without a reviewed execution adapter the cycle claims the task and
+        # blocks it for human review instead of silently pretending to work.
+        self.assertEqual(result.status, "blocked")
         self.assertEqual(result.task_id, "T-001")
+        with self.store._connect() as db:
+            row = db.execute("SELECT status FROM tasks WHERE task_id='T-001'").fetchone()
+        self.assertEqual(row["status"], "blocked")
 
     def test_audit_events_are_appended(self):
         self.store.add_task("T-002", "Audit trail test")

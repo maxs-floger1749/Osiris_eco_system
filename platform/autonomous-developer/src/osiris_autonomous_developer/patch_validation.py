@@ -48,9 +48,17 @@ def validate_file_updates(
     normalized_allowlist: set[str] = set()
     for raw_path in allowed_paths:
         safe_path = normalize_repo_path(raw_path)
-        if is_protected_path(safe_path):
-            raise ValueError("allowlist contains a protected path")
         normalized_allowlist.add(safe_path)
+
+    # A protected update target is a permission violation even when the caller
+    # also allowlisted it, so report that before complaining about the allowlist.
+    for raw_path in updates:
+        if is_protected_path(normalize_repo_path(raw_path)):
+            raise PermissionError("proposal targets a protected path")
+
+    for raw_path in normalized_allowlist:
+        if is_protected_path(raw_path):
+            raise ValueError("allowlist contains a protected path")
 
     validated: list[ValidatedUpdate] = []
     seen: set[str] = set()

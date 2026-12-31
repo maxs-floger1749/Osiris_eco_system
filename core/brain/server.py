@@ -1,15 +1,72 @@
+"""HTTP boundary for the unified Brain: token auth, project scoping, approvals."""
 from __future__ import annotations
 
 import os
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from .guard import constant_time_token_match
 from .orchestrator import BrainCore
+from .store import (
+    ApprovalRequired,
+    LeaseError,
+    ProjectMismatch,
+    ProjectNotFound,
+    StoreError,
+    TaskNotFound,
+)
 
-app = FastAPI(title="OSIRIS Unified Brain", version="0.1.0")
-brain = BrainCore()
+app = FastAPI(title="OSIRIS Unified Brain", version="0.2.0")
+_brain: BrainCore | None = None
+
+
+def get_brain() -> BrainCore:
+    """Lazily build the single Brain instance used by the API."""
+    global _brain
+    if _brain is None:
+        _brain = BrainCore()
+        _brain.ensure_project("general", "General")
+    return _brain
+
+
+def set_brain(brain: BrainCore | None) -> None:
+    """Replace the process-wide Brain (used by tests and embedded callers)."""
+    global _brain
+    _brain = brain
+
+
+def require_token(
+    x_osiris_token: str | None = Header(default=None, alias="X-Osiris-Token"),
+    authorization: str | None = Header(default=None),
+    brain: BrainCore = Depends(get_brain),
+) -> BrainCore:
+    config = brain.config
+    if not config.require_auth:
+        return brain
+    if not config.auth_token:
+        raise HTTPException(status_code=503,
+                            detail="OSIRIS_BRAIN_TOKEN is not configured; API is closed")
+    provided = x_osiris_token
+    if not provided and authorization and authorization.lower().startswith("bearer "):
+        provided = authorization[7:]
+    if not constant_time_token_match(provided, config.auth_token):
+        raise HTTPException(status_code=401, detail="invalid or missing API token")
+    return brain
+
+
+def _translate(exc: Exception) -> HTTPException:
+    """Map domain failures onto stable HTTP status codes."""
+    if isinstance(exc, (ProjectMismatch, ApprovalRequired, LeaseError)):
+        return HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, (ProjectNotFound, TaskNotFound, KeyError)):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, ValueError):
+        return HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, StoreError):
+        return HTTPException(status_code=409, detail=str(exc))
+    return HTTPException(status_code=500, detail="internal brain error")
 
 
 class ThinkRequest(BaseModel):
@@ -19,6 +76,7 @@ class ThinkRequest(BaseModel):
     persona_hint: str = ""
     use_model: bool = True
     expected_value: float = 0.0
+    project_id: str = "general"
 
 
 class OutcomeRequest(BaseModel):
@@ -27,17 +85,59 @@ class OutcomeRequest(BaseModel):
     actual_value: float | None = None
 
 
+class ProjectRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    name: str = ""
+
+
+class GoalRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    goal: str = Field(..., min_length=1)
+    use_model: bool = True
+
+
+class RunRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    max_parallel: int | None = Field(default=None, ge=1, le=32)
+    max_tasks: int | None = Field(default=None, ge=1, le=1000)
+
+
+class ApprovalDecisionRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    approval_id: str = Field(..., min_length=1)
+    approved: bool
+    decided_by: str = Field(..., min_length=1)
+    note: str = ""
+
+
+class PauseRequest(BaseModel):
+    paused: bool
+    actor: str = "operator"
+
+
+class DeleteMemoryRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    actor: str = Field(..., min_length=1)
+    confirm: bool = False
+
+
 @app.get("/health")
-def health() -> dict[str, Any]:
+def health(brain: BrainCore = Depends(get_brain)) -> dict[str, Any]:
     return {
         "status": "ok",
         "providers": [p.name for p in brain.config.providers],
+        "provider_health": brain.router.health_snapshot(),
         "db": str(brain.config.sqlite_path),
+        "max_parallel": brain.config.max_parallel,
+        "paused": brain.store.is_paused(),
+        "auth_required": brain.config.require_auth,
     }
 
 
 @app.post("/think")
-def think(req: ThinkRequest) -> dict[str, Any]:
+def think(req: ThinkRequest,
+          brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    brain.ensure_project(req.project_id)
     res = brain.think(
         question=req.question,
         domain=req.domain,
@@ -45,23 +145,127 @@ def think(req: ThinkRequest) -> dict[str, Any]:
         persona_hint=req.persona_hint,
         use_model=req.use_model,
         expected_value=req.expected_value,
+        project_id=req.project_id,
     )
     return res.to_dict()
 
 
+@app.post("/projects")
+def create_project(req: ProjectRequest,
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.ensure_project(req.project_id, req.name)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/projects/{project_id}/status")
+def project_status(project_id: str,
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.project_status(project_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/goals")
+def submit_goal(req: GoalRequest,
+                brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.submit_goal(req.project_id, req.goal, use_model=req.use_model)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/run")
+def run_tasks(req: RunRequest,
+              brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.run(req.project_id, max_parallel=req.max_parallel,
+                         max_tasks=req.max_tasks)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/tasks")
+def tasks(project_id: str = Query(..., min_length=1),
+          brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"items": brain.store.list_tasks(project_id)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
 @app.get("/memory")
-def memory(limit: int = 20, domain: str | None = None) -> dict[str, Any]:
-    return {"items": brain.memory.recall(limit=limit, domain=domain)}
+def memory(limit: int = 20, project_id: str = "general",
+           kind: str | None = None,
+           brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        brain.store.get_project(project_id)
+        return {"items": brain.memory.recall(limit=limit, project_id=project_id,
+                                             kind=kind)}
+    except Exception as exc:
+        raise _translate(exc) from exc
 
 
 @app.get("/approvals")
-def approvals(status: str = "pending", limit: int = 50) -> dict[str, Any]:
-    return {"items": brain.memory.list_approvals(status=status, limit=limit)}
+def approvals(status: str = "pending", limit: int = 50,
+              project_id: str = "general",
+              brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"items": brain.store.list_approvals(project_id, status=status,
+                                                    limit=limit)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/approvals/decide")
+def decide_approval(req: ApprovalDecisionRequest,
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.approve(req.project_id, req.approval_id, req.approved,
+                             req.decided_by, req.note)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/runtime/pause")
+def set_pause(req: PauseRequest,
+              brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.pause(req.paused, req.actor)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/export")
+def export_project(project_id: str = Query(..., min_length=1),
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.export_project(project_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/memory/delete")
+def delete_memory(req: DeleteMemoryRequest,
+                  brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    if not req.confirm:
+        raise HTTPException(status_code=400,
+                            detail="confirmation is required to delete project memory")
+    try:
+        return brain.delete_project_data(req.project_id, req.actor)
+    except Exception as exc:
+        raise _translate(exc) from exc
 
 
 @app.post("/decisions/outcome")
-def outcome(req: OutcomeRequest) -> dict[str, str]:
-    brain.memory.record_outcome(req.decision_id, req.outcome, req.actual_value)
+def outcome(req: OutcomeRequest,
+            brain: BrainCore = Depends(require_token)) -> dict[str, str]:
+    try:
+        brain.memory.record_outcome(req.decision_id, req.outcome, req.actual_value)
+    except Exception as exc:
+        raise _translate(exc) from exc
     return {"status": "recorded"}
 
 
