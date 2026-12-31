@@ -78,6 +78,7 @@ class BrainConfig:
     lease_seconds: int = 300
     max_attempts: int = 3
     backoff_seconds: float = 0.5
+    max_repairs: int = 1
     max_tasks_per_run: int = 20
     max_plan_tasks: int = 8
     max_goal_chars: int = 4000
@@ -148,6 +149,7 @@ class BrainConfig:
             lease_seconds=_int_env("OSIRIS_BRAIN_LEASE_SECONDS", 300, 10, 86400),
             max_attempts=_int_env("OSIRIS_BRAIN_MAX_ATTEMPTS", 3, 1, 20),
             backoff_seconds=_float_env("OSIRIS_BRAIN_BACKOFF_SECONDS", 0.5, 0.0, 3600.0),
+            max_repairs=_int_env("OSIRIS_BRAIN_MAX_REPAIRS", 1, 0, 3),
             max_tasks_per_run=_int_env("OSIRIS_BRAIN_MAX_TASKS_PER_RUN", 20, 1, 1000),
             max_plan_tasks=_int_env("OSIRIS_BRAIN_MAX_PLAN_TASKS", 8, 1, 20),
             max_goal_chars=_int_env("OSIRIS_BRAIN_MAX_GOAL_CHARS", 4000, 16, 20000),

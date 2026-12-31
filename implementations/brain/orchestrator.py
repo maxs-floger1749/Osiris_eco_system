@@ -121,6 +121,7 @@ class BrainCore:
             lease_seconds=self.config.lease_seconds,
             backoff_seconds=self.config.backoff_seconds,
             max_cost_per_project=self.config.max_cost_per_project,
+            max_repairs=self.config.max_repairs,
         )
 
     # ------------------------------------------------------------- projects

@@ -48,6 +48,21 @@ def _prompt_for(task: Mapping[str, Any], context: Mapping[str, Any]) -> str:
             if isinstance(value, dict):
                 output = str(value.get("output", ""))
             lines.append(f"- {task_id}: {redact_secrets(output)[:800]}")
+    repair = context.get("repair") or {}
+    if repair:
+        lines.append(
+            f"Предыдущая попытка отклонена проверкой (попытка {repair.get('attempt')})."
+        )
+        lines.append("Причины отказа:")
+        for reason in list(repair.get("reasons") or [])[:10]:
+            lines.append(f"- {redact_secrets(str(reason))[:300]}")
+        previous = repair.get("previous_output") or {}
+        if isinstance(previous, dict):
+            previous = previous.get("output", "")
+        if previous:
+            lines.append("Отклонённый ответ:")
+            lines.append(redact_secrets(str(previous))[:2000])
+        lines.append("Исправь именно эти недостатки и верни полный ответ заново.")
     lines.append(
         "Верни результат на русском языке. Разделяй подтверждённые данные, "
         "расчёты и гипотезы. Не выполняй внешних действий."

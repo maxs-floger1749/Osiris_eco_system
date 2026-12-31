@@ -36,7 +36,7 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `plan.Planner` | Goal → validated task plan (model JSON or deterministic fallback) | Queue unvalidated model output |
 | `agents.AgentRegistry` | Task kind → agent selection; model agents and deterministic helpers | Write to the store |
 | `verification.ResultVerifier` | Deterministic acceptance checks (structure, substance, stubs, policy, secrets, evidence) | Trust or execute agent output |
-| `dispatch.Dispatcher` | Parallel execution under leases, dependency order, retries with backoff, approval gating, lease heartbeat while an agent works, `execute_claimed` for externally claimed tasks | Skip verification |
+| `dispatch.Dispatcher` | Parallel execution under leases, dependency order, retries with backoff, approval gating, lease heartbeat while an agent works, bounded self-repair of rejected results, `execute_claimed` for externally claimed tasks | Skip verification |
 | `worker.WorkerPool` | Several concurrent workers drain one project queue (`run_until_idle`, `run_forever`, `stop`, `status`), recover leases of dead workers, retry contention, isolate per-worker errors | Bypass the dispatcher or verify results itself |
 | `orchestrator.BrainCore` | Single entry point: projects, goals, runs, approvals, status, export/delete | Bypass the approval gate |
 | `sandbox.CommandSandbox` | Bounded command execution: allowlist, no shell, fresh run directory, scrubbed environment, timeout with process-group kill, output cap, `resource.prlimit` limits (CPU seconds, address space, file size, open files, processes) applied from the parent | Guarantee OS-level isolation (no namespaces, no egress blocking) or run non-allowlisted binaries |
@@ -51,7 +51,7 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `fitness` | Validated training journal, weekly aggregates, personal bests, least-squares trend, acute/chronic load band, CSV export | Give medical advice |
 | `backup` | Verified database backups: SQLite backup API (WAL included), manifest with sha256/size/row counts, integrity check, confirmed restore that keeps a safety copy | Restore without confirmation or accept an unverified file |
 | `catalog` | Capability provenance (kind, version, licence, source URL), injection screening, offline discovery from a local index, weighted assessment of price/quota/reliability, trial evidence digests, status flow `screened → trialled → approved/rejected` | Approve a capability that has not passed a sandbox trial |
-| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, worker pool, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 221 invariants across 26 scenarios | Reach the network or touch a real project database |
+| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, worker pool, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 230 invariants across 27 scenarios | Reach the network or touch a real project database |
 
 ## 3. Task lifecycle
 
@@ -66,6 +66,12 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
   task and every dependent task are `blocked`, so the queue cannot spin.
 - `recover_expired_leases` requeues work abandoned by a crashed worker, which is
   what makes restarts safe.
+- A result that fails verification is not dropped at once: the verifier's
+  reasons and the rejected output go back to the same agent as `repair`
+  context, up to `max_repairs` times (default 1, `OSIRIS_BRAIN_MAX_REPAIRS`,
+  0–3). Each repair is audited as `task_repair`. Repairs stay inside the claim,
+  so the lease keeps running and the task's attempt counter does not move; if
+  the last repair still fails, the normal retry/block path takes over.
 
 ## 4. Approval gate
 
@@ -110,6 +116,7 @@ an expired request. Quorum approvals are consumed exactly like single ones.
 | `OSIRIS_BRAIN_TOKEN` | empty | API token; empty closes the mutating API |
 | `OSIRIS_BRAIN_REQUIRE_AUTH` | `true` | Disable only for isolated local experiments |
 | `OSIRIS_BRAIN_MAX_PARALLEL` | `4` | Concurrent tasks per run |
+| `OSIRIS_BRAIN_MAX_REPAIRS` | `1` | Times a rejected result is sent back to the agent with the verifier's reasons (0–3) |
 | `OSIRIS_BRAIN_LEASE_SECONDS` | `300` | Task lease duration |
 | `OSIRIS_BRAIN_MAX_ATTEMPTS` | `3` | Retries before a task is blocked |
 | `OSIRIS_BRAIN_BACKOFF_SECONDS` | `0.5` | Delay before a retry is claimable |
@@ -295,7 +302,8 @@ inside the sandbox with the limits above.
   `status_report` path; analysis, research, and coding tasks retry and then block.
 - The verifier is deterministic, not semantic: it cannot judge whether an answer
   is factually correct, only whether it is well-formed, substantive, safe, and
-  evidence-bearing.
+  evidence-bearing. Self-repair inherits that limit: the agent is told which
+  deterministic check failed, not whether its reasoning was right.
 - The API is request/response HTTP plus one server-sent event feed (`GET /events`,
   cursor-based and resumable via `Last-Event-ID`). There is no WebSocket channel and
   no bidirectional streaming of model tokens; voice is not part of this slice.

@@ -587,6 +587,41 @@ def scenario_verification_rejects(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_repair_loop(tmp: Path) -> ScenarioResult:
+    """A rejected answer is sent back with the verifier's reasons and retried."""
+    result = ScenarioResult("repair_loop")
+    replies = ["TODO: implement",
+               "Подробный ответ модели: данные, расчёты и гипотезы проекта."]
+    payloads: list[str] = []
+
+    def transport(url: str, payload: dict[str, Any], headers: dict[str, str],
+                  timeout: float, max_bytes: int) -> dict[str, Any]:
+        payloads.append(json.dumps(payload, ensure_ascii=False))
+        text = replies[min(len(payloads), len(replies)) - 1]
+        return {"choices": [{"message": {"content": text}}]}
+
+    brain = _brain(tmp / "repair.db", transport=transport, attempts=1)
+    brain.submit_goal("alpha", "Цель", plan=Plan(
+        goal="Цель", summary="Одна задача", source="sim",
+        tasks=(PlannedTask("t1", "analysis", "Анализ"),)))
+    run = brain.run("alpha")
+    task = brain.store.get_task("alpha", "t1")
+    events = [event["event_type"] for event in brain.store.audit_events("alpha")]
+    result.facts["run"] = {"stop_reason": run["stop_reason"],
+                           "status": task["status"],
+                           "model_calls": len(payloads)}
+    result.add("task_completed_after_repair", task["status"] == "completed",
+               task["status"])
+    result.add("one_repair_happened", len(payloads) == 2, len(payloads))
+    result.add("repair_event_audited", "task_repair" in events, events[-4:])
+    result.add("first_prompt_had_no_repair_section",
+               "Предыдущая попытка отклонена" not in payloads[0])
+    result.add("second_prompt_carried_the_reasons",
+               len(payloads) > 1 and "Предыдущая попытка отклонена" in payloads[1])
+    _common_checks(brain, result, "alpha")
+    return result
+
+
 def scenario_restart_continuity(tmp: Path) -> ScenarioResult:
     """A fresh process on the same database keeps memory, spec and audit intact."""
     result = ScenarioResult("restart_continuity")
@@ -1662,6 +1697,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "multi_project": scenario_multi_project,
     "quota": scenario_quota,
     "verification_rejects": scenario_verification_rejects,
+    "repair_loop": scenario_repair_loop,
     "restart_continuity": scenario_restart_continuity,
     "stress_mixed": scenario_stress_mixed,
     "collaboration": scenario_collaboration,

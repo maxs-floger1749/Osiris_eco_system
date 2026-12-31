@@ -76,9 +76,12 @@ class Dispatcher:
         owner_prefix: str = "brain",
         max_cost_per_project: float = 0.0,
         heartbeat: bool = True,
+        max_repairs: int = 1,
     ) -> None:
         if not 1 <= int(max_parallel) <= 32:
             raise ValueError("max_parallel must be between 1 and 32")
+        if not 0 <= int(max_repairs) <= 3:
+            raise ValueError("max_repairs must be between 0 and 3")
         if float(max_cost_per_project) < 0:
             raise ValueError("max_cost_per_project must not be negative")
         self.max_cost_per_project = float(max_cost_per_project)
@@ -91,6 +94,7 @@ class Dispatcher:
         self.backoff_seconds = float(backoff_seconds)
         self.owner_prefix = owner_prefix
         self.heartbeat = bool(heartbeat)
+        self.max_repairs = int(max_repairs)
         self._counter = 0
         self._counter_lock = threading.Lock()
 
@@ -210,8 +214,8 @@ class Dispatcher:
         try:
             agent = self.registry.get(task["kind"])
             context = self._context(project_id, task, goal)
-            result = agent.run(task, context)
-            verification = self.verifier.verify(task, result)
+            result, verification = self._run_with_repair(
+                project_id, task, agent, context)
             if not verification.ok:
                 return self._fail(project_id, task, owner, fencing_token,
                                   "verification failed: " + "; ".join(verification.reasons),
@@ -235,6 +239,35 @@ class Dispatcher:
                               f"{type(exc).__name__}: {exc}")
         finally:
             stop_heartbeat()
+
+    def _run_with_repair(self, project_id: str, task: dict[str, Any],
+                         agent: Any, context: dict[str, Any],
+                         ) -> tuple[dict[str, Any], VerificationResult]:
+        """Run the agent, then let it fix its own rejected output.
+
+        A rejected result is not thrown away immediately: the verification
+        reasons and the previous output go back to the agent as ``repair``
+        context, up to ``max_repairs`` times, so a retry is informed instead of
+        blind. Every repair is audited.
+        """
+        result = agent.run(task, context)
+        verification = self.verifier.verify(task, result)
+        repairs = 0
+        while not verification.ok and repairs < self.max_repairs:
+            repairs += 1
+            self.store.log_event(project_id, "task_repair", {
+                "task_id": task["task_id"], "attempt": repairs,
+                "reasons": list(verification.reasons),
+            })
+            context = dict(context)
+            context["repair"] = {
+                "attempt": repairs,
+                "reasons": list(verification.reasons),
+                "previous_output": redact_mapping(result),
+            }
+            result = agent.run(task, context)
+            verification = self.verifier.verify(task, result)
+        return result, verification
 
     def _start_heartbeat(self, project_id: str, task_id: str, owner: str,
                          fencing_token: int) -> Callable[[], None]:

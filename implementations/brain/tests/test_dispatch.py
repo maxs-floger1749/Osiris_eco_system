@@ -1,3 +1,4 @@
+import json
 import sys
 import tempfile
 import threading
@@ -52,6 +53,35 @@ class StubAgent:
 
     def run(self, task, context):
         return {"output": "placeholder response", "evidence": []}
+
+
+class RecordingTransport:
+    """Records every request payload so tests can inspect the real prompt."""
+
+    def __init__(self, replies: list[str]) -> None:
+        self.replies = list(replies)
+        self.payloads: list[dict] = []
+
+    def __call__(self, url, payload, headers, timeout, max_bytes):
+        self.payloads.append(payload)
+        reply = self.replies.pop(0) if self.replies else "готово"
+        return support.openai_reply(reply)
+
+class RepairingAgent:
+    """Fails verification until it receives the verifier's reasons."""
+
+    kinds = frozenset({"review"})
+
+    def __init__(self, rejections: int = 1) -> None:
+        self.rejections = rejections
+        self.calls: list[dict] = []
+
+    def run(self, task, context):
+        self.calls.append(dict(context.get("repair") or {}))
+        if len(self.calls) <= self.rejections:
+            return {"output": "todo", "evidence": []}
+        return {"output": OUTPUT, "evidence": [{"kind": "model_call",
+                                                "provider": "test"}]}
 
 
 class DispatcherTestCase(unittest.TestCase):
@@ -189,6 +219,70 @@ class DispatcherTestCase(unittest.TestCase):
         self.assertEqual(report["completed"], 1, report)
         self.assertEqual(brain.store.get_task("p1", "t1")["attempts"],
                          claimed["attempts"] + 1)
+
+    def test_rejected_result_is_repaired_with_verifier_feedback(self):
+        agent = RepairingAgent(rejections=1)
+        brain = self.brain_with(agent, max_parallel=1, max_attempts=1)
+        brain.store.create_project("p1", "Repair")
+        brain.store.add_task("p1", "t1", "review", "review the plan",
+                             {"goal": "repair"}, max_attempts=1)
+        report = brain.run("p1")
+        self.assertEqual(report["completed"], 1, report)
+        self.assertEqual(len(agent.calls), 2)
+        self.assertEqual(agent.calls[0], {})
+        repair = agent.calls[1]
+        self.assertEqual(repair["attempt"], 1)
+        self.assertTrue(repair["reasons"])
+        self.assertIn("todo", str(repair["previous_output"]))
+        events = [event["event_type"] for event in brain.store.audit_events("p1")]
+        self.assertIn("task_repair", events)
+        self.assertEqual(brain.store.get_task("p1", "t1")["status"], "completed")
+
+    def test_repairs_are_bounded_and_the_task_still_fails(self):
+        agent = RepairingAgent(rejections=99)
+        brain = self.brain_with(agent, max_parallel=1, max_attempts=1)
+        brain.dispatcher.max_repairs = 2
+        brain.store.create_project("p1", "Repair bound")
+        brain.store.add_task("p1", "t1", "review", "never good", {"goal": "x"},
+                             max_attempts=1)
+        report = brain.run("p1")
+        self.assertEqual(len(agent.calls), 3, "one run plus two repairs")
+        self.assertEqual(report["completed"], 0)
+        self.assertIn(brain.store.get_task("p1", "t1")["status"],
+                      {"blocked", "failed"})
+
+    def test_zero_repairs_keeps_the_old_single_attempt_behaviour(self):
+        agent = RepairingAgent(rejections=99)
+        brain = self.brain_with(agent, max_parallel=1, max_attempts=1)
+        brain.dispatcher.max_repairs = 0
+        brain.store.create_project("p1", "No repair")
+        brain.store.add_task("p1", "t1", "review", "once", {"goal": "x"},
+                             max_attempts=1)
+        brain.run("p1")
+        self.assertEqual(len(agent.calls), 1)
+
+    def test_max_repairs_is_validated(self):
+        brain = self.brain_with()
+        with self.assertRaises(ValueError):
+            type(brain.dispatcher)(brain.store, brain.registry, brain.verifier,
+                                   brain.memory, max_repairs=4)
+
+    def test_repair_feedback_reaches_the_model_prompt(self):
+        answer = ("Подробный исправленный ответ: шаги, риски, зависимости и "
+                  "проверяемые данные проекта.")
+        transport = RecordingTransport(["todo", answer])
+        brain = support.make_brain(self.db, router=support.make_router(transport))
+        brain.store.create_project("p1", "Model repair")
+        brain.store.add_task("p1", "t1", "analysis", "разобрать цель",
+                             {"goal": "repair via model"}, max_attempts=1)
+        report = brain.run("p1")
+        self.assertEqual(report["completed"], 1, report)
+        self.assertEqual(len(transport.payloads), 2)
+        first = json.dumps(transport.payloads[0], ensure_ascii=False)
+        second = json.dumps(transport.payloads[1], ensure_ascii=False)
+        self.assertNotIn("Предыдущая попытка отклонена", first)
+        self.assertIn("Предыдущая попытка отклонена", second)
+        self.assertIn("Отклонённый ответ", second)
 
 
 if __name__ == "__main__":
