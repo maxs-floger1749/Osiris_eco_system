@@ -206,6 +206,38 @@ if __name__ == "__main__":
                                   params={"project_id": "api"})
         self.assertEqual(len(listing.json()["documents"]), 1)
 
+    def test_sync_outbox_endpoints(self):
+        self.brain.ensure_project("api")
+        self.client.post("/sync/devices", headers=HEADERS, json={
+            "project_id": "api", "device_id": "laptop"})
+        self.brain.outbox.enqueue("api", "notes", "laptop", base_revision=0,
+                                  payload={"text": "queued"}, op_id="op-q")
+        self.assertEqual(self.client.get("/sync/outbox").status_code, 401)
+        queued = self.client.get("/sync/outbox", headers=HEADERS,
+                                 params={"device_id": "laptop"})
+        self.assertEqual(queued.status_code, 200)
+        self.assertEqual([item["op_id"] for item in queued.json()["pending"]],
+                         ["op-q"])
+        flushed = self.client.post("/sync/outbox/flush", headers=HEADERS, json={})
+        self.assertEqual(flushed.status_code, 200)
+        self.assertEqual(flushed.json()["applied"], ["op-q"])
+        document = self.client.get("/sync/documents", headers=HEADERS,
+                                   params={"project_id": "api", "doc_id": "notes"})
+        self.assertEqual(document.json()["payload"], {"text": "queued"})
+
+        self.brain.outbox.enqueue("api", "notes", "laptop", base_revision=0,
+                                  payload={"text": "stale"}, op_id="op-stale")
+        conflicted = self.client.post("/sync/outbox/flush", headers=HEADERS, json={})
+        self.assertEqual(conflicted.json()["conflicts"], ["op-stale"])
+        retried = self.client.post("/sync/outbox/retry", headers=HEADERS,
+                                   json={"op_id": "op-stale"})
+        self.assertEqual(retried.status_code, 200)
+        self.assertEqual(retried.json()["base_revision"], 1)
+        self.assertEqual(self.client.post("/sync/outbox/discard", headers=HEADERS,
+                                          json={"op_id": "op-stale"}).status_code, 200)
+        self.assertEqual(self.client.post("/sync/outbox/discard", headers=HEADERS,
+                                          json={"op_id": "missing"}).status_code, 404)
+
     def test_sync_rejects_unregistered_device(self):
         self.brain.ensure_project("api")
         response = self.client.post("/sync/apply", headers=HEADERS, json={

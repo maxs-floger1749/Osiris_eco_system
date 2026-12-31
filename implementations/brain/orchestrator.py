@@ -30,7 +30,7 @@ from .router import ModelRouter
 from .sandbox import CommandSandbox
 from .science import Claim, ClaimLedger
 from .store import ApprovalRequired, BrainStore, approval_scope
-from .sync import SyncStore
+from .sync import OutboxQueue, SyncStore
 from .verification import ResultVerifier
 
 
@@ -82,6 +82,8 @@ class BrainCore:
         self.claims.init()
         self.sync = SyncStore(self.config.sqlite_path)
         self.sync.init()
+        self.outbox = OutboxQueue(self.config.sqlite_path)
+        self.outbox.init()
         self.journal = TrainingJournal(self.config.sqlite_path)
         self.journal.init()
         self.catalog = Catalog(self.config.sqlite_path)

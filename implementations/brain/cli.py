@@ -153,6 +153,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--op", default="")
     p.add_argument("--resolution", default="", choices=["", "server", "client"])
     p.add_argument("--revoke", action="store_true")
+    p.add_argument("--queue", action="store_true",
+                   help="store the write in the offline outbox instead of sending it")
+    p.add_argument("--flush", action="store_true",
+                   help="try to apply every queued write")
+    p.add_argument("--outbox", action="store_true", help="list queued writes")
+    p.add_argument("--retry", default="", metavar="OP_ID",
+                   help="return a conflicted or rejected write to the queue")
+    p.add_argument("--discard", default="", metavar="OP_ID")
 
     p = sub.add_parser("scan-secrets",
                        help="scan files for credentials (values are redacted)")
@@ -353,7 +361,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             else:
                 _emit(brain.training_summary(args.athlete, weeks=args.weeks))
         elif args.command == "sync":
-            if not args.device:
+            if args.outbox:
+                _emit({"pending": brain.outbox.pending(args.device or None)})
+            elif args.flush:
+                _emit(brain.outbox.flush(brain.sync, device_id=args.device or None))
+            elif args.retry:
+                _emit(brain.outbox.retry(args.retry))
+            elif args.discard:
+                _emit(brain.outbox.discard(args.discard))
+            elif args.queue:
+                _emit(brain.outbox.enqueue(
+                    args.project, args.document, args.device,
+                    base_revision=args.base,
+                    payload=json.loads(args.payload or "null"),
+                    op_id=args.op or None))
+            elif not args.device:
                 _emit({"documents": brain.sync.list_documents(args.project)})
             elif args.revoke:
                 _emit(brain.sync.revoke_device(args.device))

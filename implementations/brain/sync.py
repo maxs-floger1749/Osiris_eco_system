@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 MAX_PAYLOAD_BYTES = 256_000
 RESOLUTIONS = ("server", "client")
+OUTBOX_STATES = ("pending", "applied", "conflict", "rejected", "superseded")
+MAX_OUTBOX_ATTEMPTS = 5
 
 
 class SyncConflict(RuntimeError):
@@ -257,3 +260,188 @@ class SyncStore:
                 " created FROM sync_ops WHERE project_id=? AND doc_id=?"
                 " ORDER BY created, rowid", (project_id, doc_id)).fetchall()
         return [dict(row) for row in rows]
+
+
+class OutboxQueue:
+    """Durable client-side queue of writes waiting for a reachable server.
+
+    A write is stored locally first, so a disconnected device loses nothing.
+    ``flush`` drains the queue in insertion order: an applied write records the
+    new revision, a stale base becomes a recorded ``conflict`` instead of being
+    dropped, and any other failure increments the attempt counter until
+    ``MAX_OUTBOX_ATTEMPTS`` is reached, after which the write is ``rejected`` and
+    must be discarded or re-queued explicitly.
+    """
+
+    def __init__(self, db_path: Path | str) -> None:
+        self.db_path = Path(db_path)
+        self._initialized = False
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.db_path)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def init(self) -> None:
+        if self._initialized:
+            return
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as db:
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sync_outbox (
+                    op_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    doc_id TEXT NOT NULL,
+                    device_id TEXT NOT NULL,
+                    base_revision INTEGER NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'pending',
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    result_revision INTEGER,
+                    last_error TEXT NOT NULL DEFAULT '',
+                    server_json TEXT NOT NULL DEFAULT '',
+                    created TEXT NOT NULL,
+                    updated TEXT NOT NULL
+                )
+                """
+            )
+        self._initialized = True
+
+    def enqueue(self, project_id: str, doc_id: str, device_id: str, *,
+                base_revision: int, payload: Any,
+                op_id: str | None = None) -> dict[str, Any]:
+        if not doc_id.strip() or not device_id.strip() or not project_id.strip():
+            raise ValueError("project_id, doc_id and device_id are required")
+        if base_revision < 0:
+            raise ValueError("base_revision must be >= 0")
+        encoded = _encode(payload)
+        self.init()
+        operation = op_id or f"op-{uuid.uuid4().hex[:16]}"
+        with self._connect() as db:
+            db.execute(
+                "INSERT INTO sync_outbox(op_id, project_id, doc_id, device_id,"
+                " base_revision, payload_json, state, created, updated)"
+                " VALUES(?,?,?,?,?,?,'pending',datetime('now'),datetime('now'))",
+                (operation, project_id, doc_id, device_id, base_revision, encoded))
+        return self.get(operation)
+
+    def get(self, op_id: str) -> dict[str, Any]:
+        self.init()
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM sync_outbox WHERE op_id=?",
+                             (op_id,)).fetchone()
+        if row is None:
+            raise KeyError(op_id)
+        return _outbox_row(row)
+
+    def pending(self, device_id: str | None = None) -> list[dict[str, Any]]:
+        self.init()
+        query = "SELECT * FROM sync_outbox WHERE state='pending'"
+        params: list[Any] = []
+        if device_id:
+            query += " AND device_id=?"
+            params.append(device_id)
+        query += " ORDER BY created, rowid"
+        with self._connect() as db:
+            rows = db.execute(query, params).fetchall()
+        return [_outbox_row(row) for row in rows]
+
+    def flush(self, store: SyncStore, *, device_id: str | None = None) -> dict[str, Any]:
+        """Try to apply every pending write; never raises for a failed write."""
+        applied: list[str] = []
+        conflicts: list[str] = []
+        rejected: list[str] = []
+        failed: list[str] = []
+        for item in self.pending(device_id):
+            try:
+                result = store.apply(
+                    item["project_id"], item["doc_id"], item["device_id"],
+                    base_revision=item["base_revision"],
+                    payload=item["payload"], op_id=item["op_id"])
+            except SyncConflict as exc:
+                conflicts.append(item["op_id"])
+                self._update(item["op_id"], "conflict", item["attempts"] + 1,
+                             revision=exc.server_revision,
+                             error=str(exc),
+                             server={"revision": exc.server_revision,
+                                     "payload": exc.server_payload})
+            except (PermissionError, ValueError, KeyError) as exc:
+                attempts = item["attempts"] + 1
+                state = "rejected" if attempts >= MAX_OUTBOX_ATTEMPTS else "pending"
+                (rejected if state == "rejected" else failed).append(item["op_id"])
+                self._update(item["op_id"], state, attempts, error=str(exc))
+            else:
+                if result.duplicate and result.status != "applied":
+                    conflicts.append(item["op_id"])
+                    self._update(item["op_id"], "conflict", item["attempts"] + 1,
+                                 revision=result.revision,
+                                 error=f"operation already recorded as {result.status}")
+                    continue
+                applied.append(item["op_id"])
+                self._update(item["op_id"], "applied", item["attempts"],
+                             revision=result.revision)
+        return {"applied": applied, "conflicts": conflicts, "failed": failed,
+                "rejected": rejected, "pending": len(self.pending(device_id))}
+
+    def retry(self, op_id: str, *, base_revision: int | None = None) -> dict[str, Any]:
+        """Re-queue a conflicted or rejected write as a fresh operation.
+
+        Operation ids are idempotency keys, so a retry cannot reuse one: the
+        original is marked ``superseded`` and a new id is issued. The base
+        revision defaults to the server revision seen at conflict time, which
+        re-applies the client's intent on top of the current document instead of
+        colliding with it again.
+        """
+        item = self.get(op_id)
+        if item["state"] == "applied":
+            raise ValueError("an applied write cannot be retried")
+        if item["state"] == "pending":
+            raise ValueError("the write is already queued")
+        if item["state"] == "superseded":
+            raise ValueError("the write was already superseded by a retry")
+        rebased = base_revision
+        if rebased is None:
+            rebased = (item["server"] or {}).get("revision", item["base_revision"])
+        if rebased < 0:
+            raise ValueError("base_revision must be >= 0")
+        new_id = f"op-{uuid.uuid4().hex[:16]}"
+        with self._connect() as db:
+            db.execute(
+                "INSERT INTO sync_outbox(op_id, project_id, doc_id, device_id,"
+                " base_revision, payload_json, state, created, updated)"
+                " VALUES(?,?,?,?,?,?,'pending',datetime('now'),datetime('now'))",
+                (new_id, item["project_id"], item["doc_id"], item["device_id"],
+                 rebased, _encode(item["payload"])))
+            db.execute("UPDATE sync_outbox SET state='superseded',"
+                       " updated=datetime('now') WHERE op_id=?", (op_id,))
+        return self.get(new_id)
+
+    def discard(self, op_id: str) -> dict[str, Any]:
+        self.init()
+        with self._connect() as db:
+            cur = db.execute("DELETE FROM sync_outbox WHERE op_id=?", (op_id,))
+            if cur.rowcount == 0:
+                raise KeyError(op_id)
+        return {"op_id": op_id, "discarded": True}
+
+    def _update(self, op_id: str, state: str, attempts: int, *,
+                revision: int | None = None, error: str = "",
+                server: dict[str, Any] | None = None) -> None:
+        if state not in OUTBOX_STATES:
+            raise ValueError(f"state must be one of {OUTBOX_STATES}")
+        with self._connect() as db:
+            db.execute(
+                "UPDATE sync_outbox SET state=?, attempts=?, result_revision=?,"
+                " last_error=?, server_json=?, updated=datetime('now')"
+                " WHERE op_id=?",
+                (state, attempts, revision, error[:500],
+                 json.dumps(server) if server else "", op_id))
+
+
+def _outbox_row(row: sqlite3.Row) -> dict[str, Any]:
+    item = dict(row)
+    item["payload"] = json.loads(item.pop("payload_json"))
+    server = item.pop("server_json", "")
+    item["server"] = json.loads(server) if server else None
+    return item

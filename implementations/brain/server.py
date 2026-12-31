@@ -159,6 +159,15 @@ class SyncResolveRequest(BaseModel):
     resolution: str = Field(..., pattern="^(server|client)$")
 
 
+class SyncOutboxFlushRequest(BaseModel):
+    device_id: str = Field(default="", max_length=128)
+
+
+class SyncOutboxOpRequest(BaseModel):
+    op_id: str = Field(..., min_length=1, max_length=128)
+    base_revision: int | None = Field(default=None, ge=0)
+
+
 @app.get("/health")
 def health(brain: BrainCore = Depends(get_brain)) -> dict[str, Any]:
     return {
@@ -395,6 +404,42 @@ def sync_resolve(req: SyncResolveRequest,
         return brain.sync.resolve(req.project_id, req.doc_id, req.device_id,
                                   op_id=req.op_id,
                                   resolution=req.resolution).to_dict()
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/sync/outbox")
+def sync_outbox(device_id: str | None = Query(default=None),
+                brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"pending": brain.outbox.pending(device_id)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/sync/outbox/flush")
+def sync_outbox_flush(req: SyncOutboxFlushRequest,
+                      brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.outbox.flush(brain.sync, device_id=req.device_id or None)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/sync/outbox/retry")
+def sync_outbox_retry(req: SyncOutboxOpRequest,
+                      brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.outbox.retry(req.op_id, base_revision=req.base_revision)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/sync/outbox/discard")
+def sync_outbox_discard(req: SyncOutboxOpRequest,
+                        brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.outbox.discard(req.op_id)
     except Exception as exc:
         raise _translate(exc) from exc
 

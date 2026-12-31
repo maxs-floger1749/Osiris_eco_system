@@ -34,7 +34,7 @@ from .report import render_markdown
 from .science import Quantity, UnitError
 from .secrets import scan_paths
 from .store import ApprovalRequired
-from .sync import SyncConflict
+from .sync import MAX_OUTBOX_ATTEMPTS, SyncConflict
 from .router import ModelRouter
 from .runtime import BrainRuntime
 from .sandbox import CommandSandbox
@@ -1218,6 +1218,65 @@ def scenario_backup_restore(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_sync_outbox(tmp: Path) -> ScenarioResult:
+    """A queued write survives a stale base, a resolution and a revoked device."""
+    result = ScenarioResult("sync_outbox")
+    brain = _brain(tmp / "outbox.db")
+    brain.ensure_project("alpha", "Alpha")
+    brain.sync.register_device("laptop", "alpha")
+    brain.sync.register_device("phone", "alpha")
+    brain.sync.register_device("tablet", "alpha")
+
+    queued = brain.outbox.enqueue("alpha", "notes", "laptop", base_revision=0,
+                                  payload={"text": "laptop"}, op_id="op-laptop")
+    pending_offline = len(brain.outbox.pending("laptop"))
+    brain.sync.apply("alpha", "notes", "phone", base_revision=0,
+                     payload={"text": "phone"}, op_id="op-phone")
+    first_flush = brain.outbox.flush(brain.sync)
+    conflicted = brain.outbox.get(queued["op_id"])
+
+    brain.sync.resolve("alpha", "notes", "phone", op_id=queued["op_id"],
+                       resolution="server")
+    retried = brain.outbox.retry(queued["op_id"])
+    second_flush = brain.outbox.flush(brain.sync)
+    document = brain.sync.get("alpha", "notes")
+
+    brain.outbox.enqueue("alpha", "notes", "tablet", base_revision=document["revision"],
+                         payload={"text": "tablet"}, op_id="op-tablet")
+    brain.sync.revoke_device("tablet")
+    attempts = []
+    for _ in range(MAX_OUTBOX_ATTEMPTS):
+        attempts.append(brain.outbox.flush(brain.sync))
+    rejected = brain.outbox.get("op-tablet")
+
+    result.facts.update({
+        "pending_offline": pending_offline,
+        "first_flush": first_flush,
+        "conflict_state": {k: conflicted[k] for k in ("state", "server", "payload")},
+        "retried": {k: retried[k] for k in ("op_id", "state", "base_revision")},
+        "second_flush": second_flush,
+        "document": document,
+        "rejected": {k: rejected[k] for k in ("state", "attempts", "last_error")},
+    })
+    result.add("write_is_kept_while_disconnected", pending_offline == 1)
+    result.add("stale_write_becomes_a_recorded_conflict",
+               first_flush["conflicts"] == ["op-laptop"]
+               and conflicted["state"] == "conflict"
+               and conflicted["server"]["payload"] == {"text": "phone"})
+    result.add("server_version_is_untouched_by_the_conflict",
+               document["payload"] == {"text": "laptop"})
+    result.add("retry_issues_a_new_operation_rebased_on_the_server",
+               retried["op_id"] != "op-laptop" and retried["base_revision"] == 1)
+    result.add("retried_write_applies_on_top_of_the_resolution",
+               second_flush["applied"] == [retried["op_id"]]
+               and document["revision"] == 2)
+    result.add("revoked_device_write_is_rejected_after_retries",
+               rejected["state"] == "rejected"
+               and rejected["attempts"] == MAX_OUTBOX_ATTEMPTS
+               and "revoked" in rejected["last_error"])
+    return result
+
+
 def _counts(db: Path) -> dict[str, int]:
     with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as connection:
         return {"brain_tasks": int(connection.execute(
@@ -1244,6 +1303,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "fitness_journal": scenario_fitness_journal,
     "capability_trial": scenario_capability_trial,
     "backup_restore": scenario_backup_restore,
+    "sync_outbox": scenario_sync_outbox,
 }
 
 

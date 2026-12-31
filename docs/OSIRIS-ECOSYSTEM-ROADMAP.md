@@ -97,9 +97,9 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 
 ### H. Cross-device platform and synchronization
 - [~] IN PROGRESS (2026-12-31) — Define secure central server and client architecture. Partial: token-authenticated `server.py` is the only network boundary, and `sync.py` defines the storage contract. Remaining: no client architecture and no transport for sync.
-- [~] IN PROGRESS (2026-12-31) — Define authenticated REST/WebSocket contracts. Partial: token-authenticated REST endpoints for projects, goals, runs, tasks, memory, approvals, specs, metrics, export and sync (`/sync/devices`, `/sync/documents`, `/sync/apply` with a 409 conflict body, `/sync/resolve`) are implemented and tested (`tests/test_server.py`, 10 tests including a 401 and a 409). Remaining: no WebSocket/streaming contract.
+- [~] IN PROGRESS (2026-12-31) — Define authenticated REST/WebSocket contracts. Partial: token-authenticated REST endpoints for projects, goals, runs, tasks, memory, approvals, specs, metrics, export and sync (`/sync/devices`, `/sync/documents`, `/sync/apply` with a 409 conflict body, `/sync/resolve`, `/sync/outbox`, `/sync/outbox/flush`, `/sync/outbox/retry`, `/sync/outbox/discard`) are implemented and tested (`tests/test_server.py`, 11 tests including a 401, a 409 and a 404). Remaining: no WebSocket/streaming contract.
 - [~] IN PROGRESS (2026-12-31) — Synchronize authorized conversations, project state, tasks, and selected memory across desktop and Android. Partial: `sync.SyncStore` synchronizes JSON documents per project with monotonic revisions. Remaining: conversations, tasks and memory are not exposed as sync documents, and no Android/desktop client exists.
-- [~] IN PROGRESS (2026-12-31) — Add conflict resolution, offline queueing, and reconnection behavior. Partial: stale-base writes raise `SyncConflict` with the server revision/payload, resolution is explicit (`server|client`) and recorded as its own operation, and operations are idempotent by `op_id`. Remaining: no client-side offline queue or reconnect logic. Tests: `tests/test_sync.py` (11), scenario `device_sync`.
+- [x] COMPLETE (2026-12-31) — Add conflict resolution, offline queueing, and reconnection behavior. Evidence: stale-base writes raise `SyncConflict` with the server revision/payload, resolution is explicit (`server|client`) and recorded as its own operation, operations are idempotent by `op_id`, and `sync.OutboxQueue` keeps writes in a durable SQLite outbox: `flush` drains them in order, records a conflict with the server payload instead of dropping the write, counts attempts and rejects after `MAX_OUTBOX_ATTEMPTS`, and `retry` issues a fresh operation id rebased on the server revision so the client intent re-applies after a resolution. Exposed through `/sync/outbox*` and the `sync --queue/--flush/--outbox/--retry/--discard` CLI. Tests: `tests/test_sync.py` (19), `tests/test_server.py::test_sync_outbox_endpoints`, scenario `sync_outbox`. Limitation: the queue lives in the same SQLite file as the server store; there is no separate device database, no backoff scheduling and no push notification on reconnect.
 - [~] IN PROGRESS (2026-12-31) — Add encryption, access control, audit logging, and device/session revocation. Partial: devices are registered per project, foreign/revoked devices are refused, and every operation is logged in `sync_ops`. Remaining: payload encryption and session tokens for devices.
 - [ ] NOT STARTED — Determine actual server resources and hosting capability; a DNS name alone is not compute hosting.
 
@@ -451,7 +451,8 @@ Added modules:
   conversion and a typed `ClaimLedger`.
 - `secrets.py` — credential scanning that reports only kind, path, line and a
   length marker.
-- `sync.py` — revision-based document sync with idempotent operations, recorded
+- `sync.py` — revision-based document sync with idempotent operations, a durable
+  offline outbox with retry/conflict handling, recorded
   conflicts, explicit resolution and device revocation.
 - `fitness.py` — validated training journal with weekly aggregates, personal
   bests, least-squares trend, load band, CSV export and confirmed deletion.
@@ -467,10 +468,10 @@ Added modules:
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest implementations/brain/tests -q` → 261 passed, 1 warning.
+- `python -m pytest implementations/brain/tests -q` → 269 passed, 1 warning.
 - `python -m pyflakes implementations/brain` → no findings.
 - `python -m implementations.brain --offline simulate` → `ok: true`,
-  19 scenarios, 178 checks passed, exit 0.
+  20 scenarios, 184 checks passed, exit 0.
 - `python -m implementations.brain --offline verify-run <report-dir>` → `ok: true`.
 - `python -m implementations.brain --offline scan-secrets .` → `ok: true`,
   430 files scanned, 0 findings.
