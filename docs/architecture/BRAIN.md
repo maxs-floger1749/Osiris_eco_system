@@ -282,8 +282,9 @@ inside the sandbox with the limits above.
 - The verifier is deterministic, not semantic: it cannot judge whether an answer
   is factually correct, only whether it is well-formed, substantive, safe, and
   evidence-bearing.
-- The API is synchronous HTTP without streaming or WebSocket updates; cross-device
-  sync and voice are not part of this slice.
+- The API is request/response HTTP plus one server-sent event feed (`GET /events`,
+  cursor-based and resumable via `Last-Event-ID`). There is no WebSocket channel and
+  no bidirectional streaming of model tokens; voice is not part of this slice.
 - Memory retrieval is lexical, not embedding-based.
 - The sandbox bounds *how* a command runs, not *what* it can reach: child
   processes still see the real filesystem outside the run directory and can open
@@ -292,10 +293,12 @@ inside the sandbox with the limits above.
   protection against hostile code.
 - `BrainRuntime` is a library loop, not a service: no supervisor unit, restart
   policy, or metrics exporter ships with it.
-- Cross-device sync is a storage contract only: revisions, idempotency, conflict
-  records and device revocation exist, but there is no REST/WebSocket transport,
-  no offline queue on a client, no encryption of synced payloads, and no mobile
-  or desktop client.
+- Cross-device sync has revisions, idempotency, conflict records, device revocation,
+  a durable offline outbox with retry/rebase and a token-authenticated REST contract
+  (`/sync/devices`, `/sync/documents`, `/sync/apply`, `/sync/resolve`,
+  `/sync/outbox*`). Missing: encryption of synced payloads, a scheduled flush, and
+  any real mobile or desktop client — tasks and memory are still not exposed as
+  sync documents.
 - The training journal records and aggregates what the operator logs. It has no
   voice entry, no wearable integration and no coaching engine; the load band is a
   descriptive heuristic and every summary carries a non-medical disclaimer.
