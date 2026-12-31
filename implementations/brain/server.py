@@ -17,6 +17,7 @@ from .store import (
     StoreError,
     TaskNotFound,
 )
+from .sync import SyncConflict
 
 app = FastAPI(title="OSIRIS Unified Brain", version="0.2.0")
 _brain: BrainCore | None = None
@@ -133,6 +134,29 @@ class DeleteMemoryRequest(BaseModel):
     project_id: str = Field(..., min_length=1, max_length=128)
     actor: str = Field(..., min_length=1)
     confirm: bool = False
+
+
+class SyncDeviceRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    device_id: str = Field(..., min_length=1, max_length=128)
+    revoke: bool = False
+
+
+class SyncApplyRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    doc_id: str = Field(..., min_length=1, max_length=128)
+    device_id: str = Field(..., min_length=1, max_length=128)
+    base_revision: int = Field(..., ge=0)
+    payload: Any = None
+    op_id: str = Field(..., min_length=1, max_length=128)
+
+
+class SyncResolveRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    doc_id: str = Field(..., min_length=1, max_length=128)
+    device_id: str = Field(..., min_length=1, max_length=128)
+    op_id: str = Field(..., min_length=1, max_length=128)
+    resolution: str = Field(..., pattern="^(server|client)$")
 
 
 @app.get("/health")
@@ -322,6 +346,57 @@ def outcome(req: OutcomeRequest,
     except Exception as exc:
         raise _translate(exc) from exc
     return {"status": "recorded"}
+
+
+@app.post("/sync/devices")
+def sync_device(req: SyncDeviceRequest,
+                brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        if req.revoke:
+            return brain.sync.revoke_device(req.device_id)
+        return brain.sync.register_device(req.device_id, req.project_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/sync/documents")
+def sync_documents(project_id: str = Query(..., min_length=1),
+                   doc_id: str | None = Query(default=None),
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        if doc_id:
+            return brain.sync.get(project_id, doc_id)
+        return {"documents": brain.sync.list_documents(project_id)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/sync/apply")
+def sync_apply(req: SyncApplyRequest,
+               brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.sync.apply(req.project_id, req.doc_id, req.device_id,
+                                base_revision=req.base_revision,
+                                payload=req.payload, op_id=req.op_id).to_dict()
+    except SyncConflict as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"message": str(exc),
+                    "server_revision": exc.server_revision,
+                    "server_payload": exc.server_payload}) from exc
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/sync/resolve")
+def sync_resolve(req: SyncResolveRequest,
+                 brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.sync.resolve(req.project_id, req.doc_id, req.device_id,
+                                  op_id=req.op_id,
+                                  resolution=req.resolution).to_dict()
+    except Exception as exc:
+        raise _translate(exc) from exc
 
 
 if __name__ == "__main__":

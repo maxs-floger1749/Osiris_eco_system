@@ -176,3 +176,39 @@ class ServerTestCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_sync_endpoints_require_token_and_record_conflicts(self):
+        self.brain.ensure_project("api")
+        registered = self.client.post("/sync/devices", headers=HEADERS, json={
+            "project_id": "api", "device_id": "laptop"})
+        self.assertEqual(registered.status_code, 200)
+        self.assertEqual(self.client.post("/sync/devices", json={
+            "project_id": "api", "device_id": "phone"}).status_code, 401)
+        first = self.client.post("/sync/apply", headers=HEADERS, json={
+            "project_id": "api", "doc_id": "notes", "device_id": "laptop",
+            "base_revision": 0, "payload": {"text": "v1"}, "op_id": "op-1"})
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json()["revision"], 1)
+        stale = self.client.post("/sync/apply", headers=HEADERS, json={
+            "project_id": "api", "doc_id": "notes", "device_id": "laptop",
+            "base_revision": 0, "payload": {"text": "stale"}, "op_id": "op-2"})
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.json()["detail"]["server_revision"], 1)
+        resolved = self.client.post("/sync/resolve", headers=HEADERS, json={
+            "project_id": "api", "doc_id": "notes", "device_id": "laptop",
+            "op_id": "op-2", "resolution": "client"})
+        self.assertEqual(resolved.status_code, 200)
+        document = self.client.get("/sync/documents", headers=HEADERS,
+                                   params={"project_id": "api",
+                                           "doc_id": "notes"})
+        self.assertEqual(document.json()["payload"], {"text": "stale"})
+        listing = self.client.get("/sync/documents", headers=HEADERS,
+                                  params={"project_id": "api"})
+        self.assertEqual(len(listing.json()["documents"]), 1)
+
+    def test_sync_rejects_unregistered_device(self):
+        self.brain.ensure_project("api")
+        response = self.client.post("/sync/apply", headers=HEADERS, json={
+            "project_id": "api", "doc_id": "notes", "device_id": "unknown",
+            "base_revision": 0, "payload": {}, "op_id": "op-1"})
+        self.assertEqual(response.status_code, 403)

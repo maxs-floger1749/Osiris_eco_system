@@ -119,7 +119,9 @@ Token-protected: `POST /think`, `POST /projects`,
 `GET /tasks`, `GET /memory`, `GET /approvals`, `POST /approvals/decide`,
 `POST /runtime/pause`, `GET /export`, `POST /memory/delete`,
 `POST /decisions/outcome`, `POST /spec`, `GET /spec`, `POST /spec/status`,
-`GET /metrics`. `POST /goals` accepts an optional `idempotency_key`; repeating a
+`GET /metrics`, `POST /sync/devices`, `GET /sync/documents`, `POST /sync/apply`,
+`POST /sync/resolve`. A stale `base_revision` on `/sync/apply` returns 409 with
+the server revision and payload, so a client never overwrites silently. `POST /goals` accepts an optional `idempotency_key`; repeating a
 request with the same key returns the original submission with
 `duplicate: true` instead of queueing new tasks.
 
