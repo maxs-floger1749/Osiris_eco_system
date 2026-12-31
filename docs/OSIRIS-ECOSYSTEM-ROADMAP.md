@@ -409,7 +409,7 @@ Evidence (commands actually run on 2026-12-31, Python 3.13):
 - `python -m implementations.brain --db <tmp> --offline init demo` then `goal`, `run`, `metrics` → 2 tasks completed, audit chain valid, sandbox allowlist reported as `["python", "python3"]`.
 - `python -m implementations.brain --db <tmp> goal demo "..."` without a reachable provider → task retried with an explicit provider error and `stop_reason: no_ready_tasks`; nothing is reported as completed.
 
-Known limitations recorded in [BRAIN.md](architecture/BRAIN.md) §9: in-process threading only, no multi-host worker pool, verification is deterministic plus an optional model review that degrades to `unavailable` (it cannot prove factual truth), memory retrieval is hybrid lexical/character rather than semantic (no trained embeddings, no cross-lingual matching), no streaming/WebSocket transport, no container/OS isolation for sandboxed commands (no rlimits, no egress blocking), no token-count quotas or billing reconciliation, no milestones/acceptance-criteria entities, and no supervisor unit for the runtime loop.
+Known limitations recorded in [BRAIN.md](architecture/BRAIN.md) §9: in-process threading only, no multi-host worker pool, verification is deterministic plus an optional model review that degrades to `unavailable` (it cannot prove factual truth), memory retrieval is hybrid lexical/character rather than semantic (no trained embeddings, no cross-lingual matching), no streaming/WebSocket transport, no container/OS isolation for sandboxed commands (no rlimits, no egress blocking), no token-count quotas or billing reconciliation, no milestones/acceptance-criteria entities, and no per-host metrics aggregation (the exposition covers one database) and no alerting rules.
 
 ### 2026-12-30 — Reuse-first research and integration workstream
 
@@ -499,6 +499,28 @@ clients, discovery, wearable integration, charts and confidence scoring do not.
 Browser-assisted research, wearable data and hosting decisions remain blocked or
 not started. Full limitations: [BRAIN.md](architecture/BRAIN.md) §9 and
 [SECURITY-MODEL.md](architecture/SECURITY-MODEL.md) §5.
+
+### 2026-12-31 — Fleet health and a Prometheus exposition
+
+Thirteenth round, standard library only.
+
+- The metrics existed per project but nothing answered "is anything wrong in
+  this installation?" and nothing could be scraped. `monitoring.py` builds a
+  fleet snapshot from the existing `Orchestrator.metrics()` (no second source of
+  truth) and adds a verdict: `ok` plus a `degraded` list naming a broken audit
+  chain, an engaged pause and unavailable providers. `prometheus()` renders the
+  same numbers as text exposition: up, healthy, projects, paused, tasks by
+  status, oldest queued age, pending approvals, audit events, audit chain
+  validity, retries, attempts and provider availability.
+- Served as `GET /healthz` and `GET /metrics.prom` (text/plain), and from the
+  CLI: `metrics` now covers every project when no project is named, and
+  `metrics --prom` prints the exposition. A tampered audit event or an engaged
+  pause flips `osiris_brain_healthy` to 0, so a monitor pages on the real state
+  rather than on process liveness alone.
+- Tests: `test_monitoring.py` (7) plus two server tests — aggregation against
+  `metrics()`, a well-formed exposition (every line re-parsed), task counts
+  matching the store, pause and tamper degradation, and a check that a stored
+  credential never appears in the output.
 
 ### 2026-12-31 — Provider probe: prove a provider works before trusting it
 

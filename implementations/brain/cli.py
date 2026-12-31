@@ -30,6 +30,7 @@ from .secrets import scan_paths
 from .orchestrator import BrainCore
 from .router import RouterError
 from .report import render_markdown
+from . import monitoring
 from .notify import Progress
 from .runtime import BrainRuntime
 
@@ -170,7 +171,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("project")
 
     p = sub.add_parser("metrics", help="operational metrics")
-    p.add_argument("project")
+    p.add_argument("project", nargs="?", default=None,
+                   help="omit to report every project")
+    p.add_argument("--prom", action="store_true",
+                   help="render Prometheus text exposition instead of JSON")
 
     p = sub.add_parser("tasks", help="list tasks")
     p.add_argument("project")
@@ -512,7 +516,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "status":
             _emit(brain.project_status(args.project))
         elif args.command == "metrics":
-            _emit(brain.metrics(args.project))
+            if args.prom:
+                sys.stdout.write(monitoring.prometheus(
+                    brain, [args.project] if args.project else None))
+            elif args.project:
+                _emit(brain.metrics(args.project))
+            else:
+                _emit(monitoring.snapshot(brain))
         elif args.command == "tasks":
             _emit({"items": brain.store.list_tasks(args.project, status=args.status)})
         elif args.command == "approvals":

@@ -7,13 +7,14 @@ import os
 from typing import Any, AsyncIterator
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .catalog import Capability, CatalogStateError
 from .tools import ToolError, ToolSpec
 from .guard import constant_time_token_match
 from .github import GitHubDenied, GitHubError, GitHubTransportError
+from . import monitoring
 from .replay import reconcile
 from .resources import ResourceBlocked
 from .orchestrator import BrainCore
@@ -280,6 +281,19 @@ class ClaimVerifyRequest(BaseModel):
     claim_id: int = Field(..., ge=1)
     by: str = Field(..., min_length=1, max_length=128)
     evidence: str = Field(..., min_length=1, max_length=4000)
+
+
+@app.get("/healthz")
+def healthz(brain: BrainCore = Depends(get_brain)) -> dict[str, Any]:
+    """Fleet-wide health: every project plus a verdict for the monitor."""
+    return monitoring.snapshot(brain)
+
+
+@app.get("/metrics.prom", response_class=PlainTextResponse)
+def metrics_prom(brain: BrainCore = Depends(get_brain)) -> PlainTextResponse:
+    """Prometheus text exposition of the per-project metrics."""
+    return PlainTextResponse(monitoring.prometheus(brain),
+                             media_type=monitoring.TEXT_CONTENT_TYPE)
 
 
 @app.get("/health")

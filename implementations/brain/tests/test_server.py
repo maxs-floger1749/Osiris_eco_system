@@ -32,6 +32,24 @@ class ServerTestCase(unittest.TestCase):
         server.set_brain(None)
         self.temp.cleanup()
 
+    def test_healthz_reports_every_project(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "api", "name": "Api"})
+        response = self.client.get("/healthz", headers=HEADERS)
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertTrue(body["ok"], body)
+        self.assertIn("api", body["projects"])
+
+    def test_the_prometheus_endpoint_serves_text(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "api", "name": "Api"})
+        response = self.client.get("/metrics.prom", headers=HEADERS)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("text/plain", response.headers["content-type"])
+        self.assertIn("osiris_brain_up 1", response.text)
+        self.assertIn('project="api"', response.text)
+
     def test_audit_endpoint_replays_a_project(self):
         self.client.post("/projects", headers=HEADERS,
                          json={"project_id": "api", "name": "Api"})

@@ -37,6 +37,7 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `agents.AgentRegistry` | Task kind → agent selection; model agents and deterministic helpers | Write to the store |
 | `verification.ResultVerifier` | Deterministic acceptance checks (structure, substance, stubs, policy, secrets, evidence) plus an optional semantic review by `judge.SemanticJudge` | Trust or execute agent output |
 | `judge.SemanticJudge` | Asks a model to score an accepted answer against the task, strict JSON only, degrades to `unavailable` on any doubt, never approves what the deterministic checks refused | Replace the deterministic checks or pass an unparseable verdict |
+| `monitoring` | Fleet health (`/healthz`, `metrics` with no project) and a Prometheus text exposition (`/metrics.prom`, `metrics --prom`) built from the existing per-project metrics, so there is no second source of truth | Replace the per-project metrics or scrape secrets: it only formats them |
 | `router.ModelRouter.probe` | Calls every configured provider once and reports ok, latency, error, tokens and cost; failures cool the provider down for real work | Be run in a loop: each probe spends tokens |
 | `notify` | `sd_notify` readiness, per-cycle watchdog pings and shutdown for supervised runs; a no-op without `NOTIFY_SOCKET` | Claim liveness without loop progress: the beat comes from the loop |
 | `embedding` | Deterministic local character/word feature hashing (blake2b, no model, no network) used to rank memory by hybrid lexical and character similarity | Claim semantic understanding: it matches inflection and typos, not synonyms |
@@ -294,7 +295,23 @@ python -m implementations.brain --offline simulate --report-dir /tmp/sim
 `tests/test_simulation.py` runs them all and adds a negative control: forcing the
 dispatcher to run serially must make the parallel check fail.
 
-### 8.2 Provider probe
+### 8.2 Monitoring
+
+`monitoring.py` turns the per-project snapshot into an operational answer without
+recomputing anything: `snapshot()` collects `Orchestrator.metrics()` for every
+project and returns `ok`, a `degraded` list (broken audit chain, engaged pause,
+unavailable providers) and the raw numbers; `prometheus()` renders the same data
+as Prometheus text (`osiris_brain_up`, `osiris_brain_healthy`,
+`osiris_brain_tasks{project,status}`, `osiris_brain_oldest_queued_seconds`,
+`osiris_brain_pending_approvals`, `osiris_brain_audit_events`,
+`osiris_brain_audit_chain_ok`, `osiris_brain_retried_tasks`,
+`osiris_brain_attempts_total`, `osiris_brain_provider_available`). Served at
+`GET /healthz` and `GET /metrics.prom`, and from the CLI as `metrics` (all
+projects) and `metrics --prom`. A tampered audit event and a paused brain both
+flip `osiris_brain_healthy` to 0, which is what a monitor should page on
+(`test_monitoring.py`, 7 tests, and two server tests).
+
+### 8.3 Provider probe
 
 `providers --probe` calls every configured provider once and reports what
 actually happened: `ok`, `latency_ms`, `error`, the first 80 characters of the
@@ -306,7 +323,7 @@ command, not part of routing: every probe spends tokens. `test_provider_outage.p
 covers the healthy path against a local OpenAI-compatible server on a real
 socket, a refused port and the empty router.
 
-### 8.3 Supervision
+### 8.4 Supervision
 
 `notify.py` speaks `sd_notify`: `Progress.ready()` sends `READY=1` with a status
 line, `Progress.beat()` sends `WATCHDOG=1`, `Progress.stop()` sends `STOPPING=1`.
@@ -319,7 +336,7 @@ without a watchdog window (`test_notify.py`, 6 tests, including a real
 subprocess run that receives `READY=1`, at least two `WATCHDOG=1` pings and
 `STOPPING=1`).
 
-### 8.4 Building and deploying
+### 8.5 Building and deploying
 
 The Brain ships as one file. `build` stages the package and writes
 `dist/osiris-brain-<version>.pyz` plus `manifest.json`; the archive is built with
@@ -343,7 +360,7 @@ rules (non-root, restart policy, hardening, `--db` inside `ReadWritePaths`,
 loopback bind, bounded scoped worker), and `deploy-check` exits non-zero when a
 unit drifts.
 
-### 8.5 Capability, cost and research tooling
+### 8.6 Capability, cost and research tooling
 
 ```bash
 # Reproducible provider comparison; every task is offline and quality-checked
@@ -411,7 +428,7 @@ A capability trial is refused while the approval is `pending`, the approval is
 consumed exactly once, and a replay is rejected. Trial evidence stores exit
 code, timeout flag and sha256 digests of stdout/stderr, never the raw output.
 
-### 8.6 Recovering parked work
+### 8.7 Recovering parked work
 
 Blocked tasks stay parked until an operator releases them, which keeps
 fail-closed behaviour explicit:
