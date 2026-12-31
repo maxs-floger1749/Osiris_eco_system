@@ -449,7 +449,14 @@ window is rejected immediately. After the cause is fixed, clear it explicitly:
 python -m implementations.brain providers                   # health snapshot
 python -m implementations.brain providers --reset           # all providers
 python -m implementations.brain providers --reset --name gemini
+python -m implementations.brain providers --probe           # one live call each
+python -m implementations.brain metrics --prom              # scrapeable numbers
+python -m implementations.brain metrics                     # every project, JSON
 ```
+
+`providers --probe` is the only command here that spends tokens: it calls each
+provider once and reports `ok`, latency, error, tokens and cost, so "is the
+provider actually reachable?" is answered before a task fails on it.
 
 Command tasks (`kind: "command"`) always carry `approval_action: "run_command"`
 and an `argv` list; the plan is rejected without the gate, the run stops at
