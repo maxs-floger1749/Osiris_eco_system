@@ -90,6 +90,7 @@ class BrainConfig:
     sandbox_max_output_bytes: int = 20_000
     sandbox_root: Path | None = None
     offline: bool = False
+    max_cost_per_project: float = 0.0
 
     @classmethod
     def from_env(cls) -> "BrainConfig":
@@ -141,6 +142,8 @@ class BrainConfig:
         return cls(
             providers=() if offline else tuple(specs),
             offline=offline,
+            max_cost_per_project=_float_env("OSIRIS_BRAIN_MAX_COST_PER_PROJECT",
+                                            0.0, 0.0, 1_000_000.0),
             max_parallel=_int_env("OSIRIS_BRAIN_MAX_PARALLEL", 4, 1, 32),
             lease_seconds=_int_env("OSIRIS_BRAIN_LEASE_SECONDS", 300, 10, 86400),
             max_attempts=_int_env("OSIRIS_BRAIN_MAX_ATTEMPTS", 3, 1, 20),

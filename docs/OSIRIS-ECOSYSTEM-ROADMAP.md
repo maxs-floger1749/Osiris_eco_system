@@ -266,7 +266,7 @@ Inspected on the `main` branch:
 
 #### Phase 2 — Model and tool independence
 - [x] COMPLETE (2026-12-31) — Define provider-neutral adapters and capability descriptors. Evidence: `ProviderAdapter` protocol, `GeminiAdapter`, `OpenAICompatibleAdapter`, capability tuples validated by `ModelRouter.providers_for`, and `ProviderSpec.cost_per_1k_tokens`/`max_response_bytes` descriptors.
-- [~] IN PROGRESS (2026-12-31) — Implement health-aware task routing, timeout budgets, fallback, quotas, privacy and cost policies. Partial: capability + cost ordering, health cool-down, per-provider timeouts, response-size caps, fallback across providers, cost/token accounting, and credential redaction. Remaining: hard quota enforcement (stop after N tokens/spend per project) and provider privacy-policy metadata are not implemented.
+- [~] IN PROGRESS (2026-12-31) — Implement health-aware task routing, timeout budgets, fallback, quotas, privacy and cost policies. Partial: capability + cost ordering, health cool-down, per-provider timeouts, response-size caps, fallback across providers, per-call cost/token accounting persisted in `brain_usage`, hard per-project spend cap (`OSIRIS_BRAIN_MAX_COST_PER_PROJECT`, run stops with `stop_reason: quota_exceeded`), and credential redaction. Tests: `test_usage.py`. Remaining: token-count quotas and provider privacy-policy metadata are not implemented.
 - [x] COMPLETE (2026-12-31) — Add local and permitted remote provider adapters, beginning with a small testable set. Evidence: local OpenAI-compatible (Ollama/vLLM) and OpenAI adapters in `implementations/brain/router.py`, Gemini adapter, `OSIRIS_BRAIN_OFFLINE=true` for deployments with no network provider; tests use injected transports only.
 - [ ] NOT STARTED — Add tool registry and permission scopes distinct from model providers.
 - [~] IN PROGRESS (2026-12-31) — Benchmark and verify providers; test graceful operation when every remote model is unavailable. Partial: graceful degradation is tested (`test_dispatch.py`, `test_runtime.py`, `test_router.py` cover unreachable providers, retries and cool-down) and `--offline` runs the whole loop with zero providers. Remaining: no reproducible benchmark task set or routing evaluation harness.
@@ -395,20 +395,20 @@ Changed and added modules:
 - `implementations/brain/sandbox.py` — bounded command execution boundary: allowlist, no shell, fresh run directory, scrubbed environment, timeout with process-group kill, output cap; `CommandAgent` is the only agent allowed to run processes and is gated by the `run_command` approval.
 - `implementations/brain/runtime.py` — `BrainRuntime`: bounded cycles over several projects with pause/idle handling, failure isolation and cooperative stop.
 - `implementations/brain/cli.py` — operator CLI (`python -m implementations.brain`) for init, goal, run, work, status, metrics, tasks, approvals, approve, spec, export and pause, with `--offline` for deployments with no model provider.
-- `implementations/brain/tests/` — 109 tests covering queue atomicity, concurrency, dependency order, retries, recovery, isolation, approval scope and single use, audit tampering, parallel execution, planner validation, router fallback/health/cost order, verification, project specs, idempotent goals, the sandbox, the runtime loop, the CLI, end-to-end goal execution, and the HTTP API.
+- `implementations/brain/tests/` — 114 tests covering queue atomicity, concurrency, dependency order, retries, recovery, isolation, approval scope and single use, audit tampering, parallel execution, planner validation, router fallback/health/cost order, verification, project specs, idempotent goals, the sandbox, the runtime loop, the CLI, cost accounting and spend quotas, end-to-end goal execution, and the HTTP API.
 - `implementations/autonomous_developer/` — fixed four stale tests that still described the pre-hardening lease API, corrected protected-path validation order, and replaced the placeholder orchestrator with a cycle that really claims tasks and stages validated files (blocking for human review when no reviewed adapter exists). 79 tests pass.
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest implementations/brain/tests -q` → 109 passed.
-- `python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests -q` → 109 tests OK.
+- `python -m pytest implementations/brain/tests -q` → 114 passed.
+- `python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests -q` → 114 tests OK.
 - `cd implementations/autonomous_developer && python -m pytest -q` → 79 passed, 13 subtests passed (previously 4 failed).
 - `python -m uvicorn implementations.brain.server:app` + curl: `/health` returns provider health; `/goals` plans a goal; `/run` executes it; an unauthenticated `/goals` request returns 401.
 - `python -m osiris_autonomous_developer --db <tmp> cycle` → claims and blocks the task with an explicit reason; audit chain valid.
 - `python -m implementations.brain --db <tmp> --offline init demo` then `goal`, `run`, `metrics` → 2 tasks completed, audit chain valid, sandbox allowlist reported as `["python", "python3"]`.
 - `python -m implementations.brain --db <tmp> goal demo "..."` without a reachable provider → task retried with an explicit provider error and `stop_reason: no_ready_tasks`; nothing is reported as completed.
 
-Known limitations recorded in [BRAIN.md](architecture/BRAIN.md) §9: in-process threading only, no multi-host worker pool, deterministic (not semantic) verification, lexical memory retrieval, no streaming/WebSocket transport, no container/OS isolation for sandboxed commands (no rlimits, no egress blocking), no hard spend quotas, no milestones/acceptance-criteria entities, and no supervisor unit for the runtime loop.
+Known limitations recorded in [BRAIN.md](architecture/BRAIN.md) §9: in-process threading only, no multi-host worker pool, deterministic (not semantic) verification, lexical memory retrieval, no streaming/WebSocket transport, no container/OS isolation for sandboxed commands (no rlimits, no egress blocking), no token-count quotas or billing reconciliation, no milestones/acceptance-criteria entities, and no supervisor unit for the runtime loop.
 
 ### 2026-12-30 — Reuse-first research and integration workstream
 

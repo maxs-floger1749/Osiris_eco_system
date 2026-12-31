@@ -74,9 +74,13 @@ class Dispatcher:
         lease_seconds: int = 300,
         backoff_seconds: float = 0.5,
         owner_prefix: str = "brain",
+        max_cost_per_project: float = 0.0,
     ) -> None:
         if not 1 <= int(max_parallel) <= 32:
             raise ValueError("max_parallel must be between 1 and 32")
+        if float(max_cost_per_project) < 0:
+            raise ValueError("max_cost_per_project must not be negative")
+        self.max_cost_per_project = float(max_cost_per_project)
         self.store = store
         self.registry = registry
         self.verifier = verifier
@@ -109,6 +113,9 @@ class Dispatcher:
         while executed < int(max_tasks) and report.rounds < int(max_rounds):
             if self.store.is_paused():
                 report.stop_reason = "paused"
+                break
+            if self._quota_exhausted(project_id):
+                report.stop_reason = "quota_exceeded"
                 break
             ready = self.store.ready_tasks(project_id, limit=parallel * 2)
             if not ready:
@@ -194,6 +201,7 @@ class Dispatcher:
                                   "verification failed: " + "; ".join(verification.reasons),
                                   verification)
             redacted = redact_mapping(result)
+            self._record_usage(project_id, task_id, redacted)
             finished = self.store.finish_task(
                 project_id, task_id, owner, fencing_token, "completed",
                 result=redacted,
@@ -209,6 +217,30 @@ class Dispatcher:
         except Exception as exc:  # agent failure must not kill the queue
             return self._fail(project_id, task, owner, fencing_token,
                               f"{type(exc).__name__}: {exc}")
+
+    def _quota_exhausted(self, project_id: str) -> bool:
+        if self.max_cost_per_project <= 0:
+            return False
+        spent = self.store.usage_summary(project_id)["cost"]
+        return spent >= self.max_cost_per_project
+
+    def _record_usage(self, project_id: str, task_id: str,
+                      result: dict[str, Any]) -> None:
+        evidence = result.get("evidence")
+        if not isinstance(evidence, list):
+            return
+        for item in evidence:
+            if not isinstance(item, dict) or item.get("kind") != "model_call":
+                continue
+            provider = str(item.get("provider") or "")
+            if not provider:
+                continue
+            try:
+                tokens = int(item.get("estimated_tokens") or 0)
+                cost = float(item.get("estimated_cost") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            self.store.record_usage(project_id, provider, tokens, cost, task_id)
 
     def _fail(self, project_id: str, task: dict[str, Any], owner: str,
               fencing_token: int, error: str,

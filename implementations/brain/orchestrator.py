@@ -96,6 +96,7 @@ class BrainCore:
             max_parallel=self.config.max_parallel,
             lease_seconds=self.config.lease_seconds,
             backoff_seconds=self.config.backoff_seconds,
+            max_cost_per_project=self.config.max_cost_per_project,
         )
 
     # ------------------------------------------------------------- projects
@@ -112,6 +113,7 @@ class BrainCore:
             "project": project,
             "tasks": counts,
             "memory": self.memory.stats(project_id),
+            "usage": self.store.usage_summary(project_id),
             "spec": {
                 "requirements": self.memory.list_spec(project_id, kind="requirement"),
                 "constraints": self.memory.list_spec(project_id, kind="constraint"),
@@ -348,6 +350,7 @@ class BrainCore:
             "pending_approvals": len(self.store.list_approvals(project_id,
                                                               status="pending")),
             "memory": self.memory.stats(project_id),
+            "usage": self.store.usage_summary(project_id),
             "paused": self.store.is_paused(),
             "audit_events": len(events),
             "audit_chain_valid": self.store.verify_audit_chain(),

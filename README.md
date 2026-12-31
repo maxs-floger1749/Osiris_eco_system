@@ -19,7 +19,7 @@
 
 ```bash
 pip install -r implementations/brain/requirements.txt
-python -m pytest implementations/brain/tests -q          # 109 тестов
+python -m pytest implementations/brain/tests -q          # 114 тестов
 export OSIRIS_BRAIN_TOKEN=change-me           # без токена изменяющие запросы закрыты
 python -m uvicorn implementations.brain.server:app --host 127.0.0.1 --port 8090
 

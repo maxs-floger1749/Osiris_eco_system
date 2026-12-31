@@ -100,6 +100,7 @@ are never executed. Consequential actions (`publish_artifact`, `spend_money`,
 | `OSIRIS_BRAIN_SANDBOX_TIMEOUT` | `10` | Wall-clock limit per command, seconds |
 | `OSIRIS_BRAIN_SANDBOX_MAX_OUTPUT` | `20000` | Captured stdout/stderr cap per command, bytes |
 | `OSIRIS_BRAIN_OFFLINE` | `false` | Disable every network provider (deterministic agents only) |
+| `OSIRIS_BRAIN_MAX_COST_PER_PROJECT` | `0` | Hard spend cap per project in provider cost units; `0` means unlimited |
 | `GEMINI_API_KEY`, `OPENAI_API_KEY`, `OLLAMA_BASE_URL` | empty | Model providers (optional) |
 
 ## 7. HTTP API
@@ -157,7 +158,9 @@ inside the sandbox with the limits above.
   protection against hostile code.
 - `BrainRuntime` is a library loop, not a service: no supervisor unit, restart
   policy, or metrics exporter ships with it.
-- Spend is estimated from character counts (`len/4` tokens) and reported; hard
-  quota enforcement per project is not implemented.
+- Spend is estimated from character counts (`len/4` tokens), recorded per model
+  call, and enforced per project (`OSIRIS_BRAIN_MAX_COST_PER_PROJECT`) by stopping
+  the run with `stop_reason: quota_exceeded`; there is no token-count quota and no
+  provider-reported billing reconciliation.
 - Milestones and acceptance criteria are not first-class entities; acceptance
   criteria are stored as requirement records.

@@ -190,6 +190,16 @@ class BrainStore:
                     previous_hash TEXT NOT NULL,
                     event_hash TEXT NOT NULL UNIQUE
                 );
+                CREATE TABLE IF NOT EXISTS brain_usage (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id TEXT NOT NULL,
+                    task_id TEXT,
+                    provider TEXT NOT NULL,
+                    tokens INTEGER NOT NULL DEFAULT 0,
+                    cost REAL NOT NULL DEFAULT 0,
+                    created TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_usage_project ON brain_usage(project_id);
                 INSERT OR IGNORE INTO brain_runtime(key, value) VALUES ('paused', '0');
                 INSERT OR IGNORE INTO brain_runtime(key, value) VALUES ('next_fencing_token', '0');
                 """
@@ -374,6 +384,52 @@ class BrainStore:
             return self.add_task(project_id, task_id, kind, title, **kwargs), True
         except DuplicateTask as exc:
             return self.get_task(project_id, exc.task_id), False
+
+    def record_usage(self, project_id: str, provider: str, tokens: int, cost: float,
+                     task_id: str | None = None) -> None:
+        """Persist one model call's estimated spend."""
+        project_id = _require_id(project_id, "project_id")
+        if not isinstance(provider, str) or not provider.strip():
+            raise ValueError("provider must be a non-empty string")
+        tokens = int(tokens)
+        cost = float(cost)
+        if tokens < 0 or cost < 0:
+            raise ValueError("usage values must not be negative")
+        with self._tx() as db:
+            self._assert_project(db, project_id)
+            db.execute(
+                "INSERT INTO brain_usage(project_id, task_id, provider, tokens, cost,"
+                " created) VALUES (?, ?, ?, ?, ?, ?)",
+                (project_id, task_id, provider.strip()[:128], tokens, cost,
+                 _iso(time.time())),
+            )
+
+    def usage_summary(self, project_id: str) -> dict[str, Any]:
+        project_id = _require_id(project_id, "project_id")
+        with self._ro() as db:
+            self._assert_project(db, project_id)
+            row = db.execute(
+                "SELECT COUNT(*) AS requests, COALESCE(SUM(tokens), 0) AS tokens,"
+                " COALESCE(SUM(cost), 0) AS cost FROM brain_usage WHERE project_id=?",
+                (project_id,),
+            ).fetchone()
+            per_provider = [
+                {"provider": item["provider"], "requests": item["requests"],
+                 "tokens": item["tokens"], "cost": round(item["cost"], 6)}
+                for item in db.execute(
+                    "SELECT provider, COUNT(*) AS requests, SUM(tokens) AS tokens,"
+                    " SUM(cost) AS cost FROM brain_usage WHERE project_id=?"
+                    " GROUP BY provider ORDER BY cost DESC",
+                    (project_id,),
+                )
+            ]
+        return {
+            "project_id": project_id,
+            "requests": int(row["requests"]),
+            "tokens": int(row["tokens"]),
+            "cost": round(float(row["cost"]), 6),
+            "by_provider": per_provider,
+        }
 
     def all_task_ids(self) -> set[str]:
         """Every stored task id; ids are unique across projects."""

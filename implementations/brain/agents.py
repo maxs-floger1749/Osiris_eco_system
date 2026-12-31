@@ -80,6 +80,8 @@ class ModelAgent:
             "capability": self.capability,
             "latency_ms": round(route.latency_ms, 1),
             "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+            "estimated_tokens": route.estimated_tokens,
+            "estimated_cost": route.estimated_cost,
         }
         return redact_mapping({"output": route.text, "evidence": [evidence]})
 

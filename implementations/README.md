@@ -22,7 +22,7 @@ implementations/
 │   ├── guard.py              policy, redaction, constant-time auth
 │   ├── config.py             fail-closed configuration
 │   ├── server.py             token-authenticated FastAPI boundary
-│   └── tests/                109 tests, no network
+│   └── tests/                114 tests, no network
 └── autonomous_developer/     repository worker (own installable package)
     ├── src/osiris_autonomous_developer/
     │   ├── store.py          durable task state, leases, fencing tokens, audit
