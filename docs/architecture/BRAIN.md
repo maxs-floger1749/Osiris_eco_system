@@ -37,7 +37,7 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `agents.AgentRegistry` | Task kind → agent selection; model agents and deterministic helpers | Write to the store |
 | `verification.ResultVerifier` | Deterministic acceptance checks (structure, substance, stubs, policy, secrets, evidence) plus an optional semantic review by `judge.SemanticJudge` | Trust or execute agent output |
 | `judge.SemanticJudge` | Asks a model to score an accepted answer against the task, strict JSON only, degrades to `unavailable` on any doubt, never approves what the deterministic checks refused | Replace the deterministic checks or pass an unparseable verdict |
-| `monitoring` | Fleet health (`/healthz`, `metrics` with no project) and a Prometheus text exposition (`/metrics.prom`, `metrics --prom`) built from the existing per-project metrics, so there is no second source of truth | Replace the per-project metrics or scrape secrets: it only formats them |
+| `monitoring` | Fleet health (`/healthz`, `metrics` with no project), threshold alerts (`/alerts`, `alerts`), and a Prometheus text exposition (`/metrics.prom`, `metrics --prom`) built from the existing per-project metrics, so there is no second source of truth | Replace the per-project metrics, scrape secrets, or alert on states the store cannot reach |
 | `router.ModelRouter.probe` | Calls every configured provider once and reports ok, latency, error, tokens and cost; failures cool the provider down for real work | Be run in a loop: each probe spends tokens |
 | `notify` | `sd_notify` readiness, per-cycle watchdog pings and shutdown for supervised runs; a no-op without `NOTIFY_SOCKET` | Claim liveness without loop progress: the beat comes from the loop |
 | `embedding` | Deterministic local character/word feature hashing (blake2b, no model, no network) used to rank memory by hybrid lexical and character similarity | Claim semantic understanding: it matches inflection and typos, not synonyms |
@@ -309,7 +309,20 @@ as Prometheus text (`osiris_brain_up`, `osiris_brain_healthy`,
 `GET /healthz` and `GET /metrics.prom`, and from the CLI as `metrics` (all
 projects) and `metrics --prom`. A tampered audit event and a paused brain both
 flip `osiris_brain_healthy` to 0, which is what a monitor should page on
-(`test_monitoring.py`, 7 tests, and two server tests).
+(`test_monitoring.py`, and three server tests).
+
+`alerts()` turns those numbers into decisions instead of dashboards. Defaults
+are deliberately loose — an alert that fires on a healthy installation stops
+being read — and each one is a comparison against a value an operator can act
+on: `queue_stalled` (warning above `oldest_queued_seconds`, critical above three
+times it, so a queue that has stopped moving is not confused with a slow one),
+`approval_waiting`, `tasks_blocked`, `tasks_retried`, `provider_unavailable`
+(critical when it is the only provider), `resources_warning`,
+`resources_critical`, `brain_paused`, and `audit_chain_broken` (always critical:
+nothing else in the installation can be trusted once the log does not
+reconcile). The queue age is measured against a caller-supplied clock, so the
+thresholds are tested without sleeping. `alerts --strict` exits 1 on a critical
+alert, which is what a cron or systemd timer should run.
 
 ### 8.3 Provider probe
 
@@ -458,6 +471,20 @@ python -m implementations.brain metrics                     # every project, JSO
 provider once and reports `ok`, latency, error, tokens and cost, so "is the
 provider actually reachable?" is answered before a task fails on it.
 
+The API speaks plain HTTP on loopback by default. To terminate TLS in the
+server, pass a certificate and a key:
+
+```bash
+chmod 600 /etc/osiris/tls/key.pem
+python -m implementations.brain server --port 8090 \
+  --https-cert /etc/osiris/tls/cert.pem --https-key /etc/osiris/tls/key.pem
+```
+
+Both files or neither, the key must not be readable by group or others, and the
+startup message names the scheme it actually serves. A plain-HTTP client on that
+port is refused rather than served (`test_server_https.py` checks the handshake,
+the verification and the refusal).
+
 Command tasks (`kind: "command"`) always carry `approval_action: "run_command"`
 and an `argv` list; the plan is rejected without the gate, the run stops at
 `awaiting_approval` until an operator decides, and the execution itself happens
@@ -505,9 +532,12 @@ inside the sandbox with the limits above.
   model.
 - The release path is tested, the hosting is not: the bundle, its manifest and
   the systemd units are covered by `test_release.py` and `test_deploy.py`, but no
-  container image is shipped, no TLS or reverse proxy is included (the server
-  binds loopback and expects a proxy you trust), and nothing has been installed
-  on a real host from this repository, so first-install friction is untested.
+  container image is shipped and nothing has been installed on a real host from
+  this repository, so first-install friction is untested. TLS can be terminated
+  by the server itself (`server --https-cert --https-key`, key mode 600 or it
+  refuses to start, verified by a real handshake in `test_server_https.py`), but
+  no reverse proxy, no client certificates, no HSTS and no rate limiting are
+  included.
 - The sandbox bounds *how* a command runs, not *what* it can reach: child
   processes still see the real filesystem outside the run directory and can open
   network sockets. CPU, address-space, file-size, descriptor and process limits

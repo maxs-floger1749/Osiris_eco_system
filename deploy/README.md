@@ -74,8 +74,10 @@ stored head and compares the replayed state with the tables.
 
 ## What this deployment does not do
 
-- No TLS termination and no reverse proxy are included; the server binds
-  loopback, so put it behind a proxy you trust or reach it over an SSH tunnel.
+- No reverse proxy is included; the server binds loopback. TLS can be terminated
+  by the server itself: add `--https-cert /etc/osiris/tls/cert.pem --https-key
+  /etc/osiris/tls/key.pem` to `ExecStart` (key mode 600, or it refuses to start),
+  or keep a proxy you trust in front.
 - No container image is shipped or tested; the units are the tested path.
 - Multi-host operation is not proven: SQLite plus one worker per project is the
   supported shape.

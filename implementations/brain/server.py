@@ -289,6 +289,12 @@ def healthz(brain: BrainCore = Depends(get_brain)) -> dict[str, Any]:
     return monitoring.snapshot(brain)
 
 
+@app.get("/alerts")
+def alerts(brain: BrainCore = Depends(get_brain)) -> dict[str, Any]:
+    """Thresholds that fired, with a verdict for the on-call operator."""
+    return monitoring.alerts(brain)
+
+
 @app.get("/metrics.prom", response_class=PlainTextResponse)
 def metrics_prom(brain: BrainCore = Depends(get_brain)) -> PlainTextResponse:
     """Prometheus text exposition of the per-project metrics."""

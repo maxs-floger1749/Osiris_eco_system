@@ -41,6 +41,16 @@ class ServerTestCase(unittest.TestCase):
         self.assertTrue(body["ok"], body)
         self.assertIn("api", body["projects"])
 
+    def test_the_alerts_endpoint_reports_the_fleet(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "api", "name": "Api"})
+        response = self.client.get("/alerts", headers=HEADERS)
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertTrue(body["ok"], body["alerts"])
+        self.assertEqual(body["alerts"], [])
+        self.assertIn("oldest_queued_seconds", body["thresholds"])
+
     def test_the_prometheus_endpoint_serves_text(self):
         self.client.post("/projects", headers=HEADERS,
                          json={"project_id": "api", "name": "Api"})

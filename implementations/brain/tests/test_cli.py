@@ -28,6 +28,23 @@ class CliTestCase(unittest.TestCase):
         text = buffer.getvalue().strip()
         return code, (json.loads(text) if text else None)
 
+    def test_alerts_exit_code_follows_the_verdict(self):
+        code, _ = self.run_cli("init", "demo", "--name", "Демо")
+        self.assertEqual(code, 0)
+        code, report = self.run_cli("alerts")
+        self.assertEqual(code, 0)
+        self.assertTrue(report["ok"], report["alerts"])
+        self.assertEqual(report["alerts"], [])
+        code, submission = self.run_cli("goal", "demo", "Подготовить план",
+                                        "--no-model")
+        self.assertEqual(code, 0)
+        self.assertTrue(submission["task_ids"])
+        code, report = self.run_cli("alerts", "--queue-seconds", "0.000001",
+                                    "--strict")
+        self.assertEqual(code, 1)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["alerts"][0]["name"], "queue_stalled")
+
     def test_init_goal_run_status_roundtrip(self):
         code, project = self.run_cli("init", "demo", "--name", "Демо")
         self.assertEqual(code, 0)

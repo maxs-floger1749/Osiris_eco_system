@@ -145,7 +145,7 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 - [x] COMPLETE (2026-12-31) — Add audit trails for agent actions, approvals, and external effects. Evidence: hash-linked `brain_audit` with `store.verify_audit_chain`, approval request/decision/consumption events, task and run events, and sync operation history; the log is anchored in `brain_audit_head` inside the same transaction, so a deleted tail is detected rather than passing as a shorter consistent log; `replay.reconcile` folds the `task_*` events back into task state and reports every row that disagrees, exposed as CLI `reconcile` (exit 1 on a mismatch) and `GET /projects/{id}/audit`. Tests: `test_store.py` (tamper detection, truncated tail, missing anchor, one-time adoption), `test_replay.py` (11), `test_server.py` (audit endpoint), scenarios `capability_trial` (`audit_chain_still_valid`) and `audit_reconcile` (5 checks).
 - [x] COMPLETE (2026-12-31) — Define approval gates for production, money, contracts, communications, data migrations, and hardware. Evidence: `guard.requires_approval` classifies consequential actions, `plan.Planner` refuses a gated task without `approval_action`, `store` enforces single-use scope-hashed approvals, k-of-n quorum with attributed votes is available for high-impact actions, and capability trials reuse the same gate. Tests: `test_guard.py`, `test_plan.py`, `test_approvals.py`, `test_quorum.py`, `test_orchestrator.py::CapabilityTrialTestCase`. Limitation: money/contract/hardware actions have no execution path at all, so the gate is the only thing that exists for them.
 - [x] COMPLETE (2026-12-31) — Add service health checks, monitoring, backups, and recovery procedures. Evidence: `/health` provider snapshot, per-project metrics, expired-lease recovery, operator requeue, pause control and `verify-run` manifest checks; `backup.py` writes a copy with SQLite's backup API (WAL included) plus a manifest (sha256, size, row counts), `verify_backup` checks the digest, `PRAGMA integrity_check` and the row counts, and `restore_backup` requires `confirm=True` and keeps a safety copy. CLI `backup`/`verify-backup`/`restore`. A backup taken *while the queue is running* is exercised by `test_backup.py::test_backup_of_a_running_queue_restores_an_intact_chain`: the copy is self-contained, its audit chain verifies, its task counts add up to the 12 seeded tasks with as many `task_finished` events as completed rows, and restoring it over a fresh path yields a usable database that accepts new work. Tests: `test_backup.py` (12), scenario `backup_restore`. Limitation: no scheduler, off-site copy, encryption or retention policy.
-- [x] COMPLETE (2026-12-31) — Verify each service is authenticated before network exposure. Evidence: `server.py` requires a bearer token with constant-time comparison, returns 401 without it, and scopes every request to a project; `test_server.py` covers the unauthenticated rejection and project isolation. Limitation: TLS termination is deployment-side and not provided by the app.
+- [x] COMPLETE (2026-12-31) — Verify each service is authenticated before network exposure. Evidence: `server.py` requires a bearer token with constant-time comparison, returns 401 without it, and scopes every request to a project; `test_server.py` covers the unauthenticated rejection and project isolation. TLS can be terminated by the server itself (`--https-cert/--https-key`), verified by a real handshake; reverse proxy, client certificates and rate limiting remain deployment-side.
 - [x] COMPLETE (2026-12-31) — Keep unattended operation disabled until sandbox and approval gates are proven. Evidence: no daemon, supervisor unit, cron or auto-start ships; `runtime.BrainRuntime` is a library loop an operator starts explicitly, and every consequential action still requires an approval record.
 
 ### M. Repository integration and migration
@@ -499,6 +499,40 @@ clients, discovery, wearable integration, charts and confidence scoring do not.
 Browser-assisted research, wearable data and hosting decisions remain blocked or
 not started. Full limitations: [BRAIN.md](architecture/BRAIN.md) §9 and
 [SECURITY-MODEL.md](architecture/SECURITY-MODEL.md) §5.
+
+### 2026-12-31 — Threshold alerts and HTTPS on the API
+
+Fourteenth round, standard library only (plus the optional fastapi/uvicorn extras).
+
+- Metrics answered "what are the numbers"; nothing answered "what needs me
+  now". `monitoring.alerts()` evaluates thresholds against those numbers and
+  returns `{ok, alerts[], counts, thresholds}`. Rules: `queue_stalled` (warning
+  above `oldest_queued_seconds`, critical above three times it), `approval_waiting`,
+  `tasks_blocked`, `tasks_retried`, `provider_unavailable` (critical when it is
+  the only provider), `resources_warning`/`resources_critical`, `brain_paused`
+  and `audit_chain_broken` (always critical). The queue age is measured against
+  a caller-supplied clock, so thresholds are tested without sleeping. Exposed as
+  `GET /alerts` and `alerts [project] [--queue-seconds/--approval-seconds/
+  --blocked/--retried] [--strict]`; `--strict` exits 1 on a critical alert for a
+  timer to run.
+- A dead rule was removed before it shipped: `tasks.failed` is never a terminal
+  state in this store (a failed task is requeued while attempts remain, then
+  blocked), so the alert became `tasks_retried`, which is reachable and means
+  "the work keeps failing".
+- The API can terminate TLS itself: `server --https-cert --https-key`. Both
+  files or neither, the key must be mode 600 (a 0644 key is refused with an
+  explicit message, because it looks safe and is not), and the ready message
+  names the scheme actually served. `test_server_https.py` starts the real
+  server on a self-signed certificate and (a) completes a verifying handshake
+  and reads `/health`, (b) shows a plain-HTTP client is refused on that port.
+- Fixed: `OSIRIS_BRAIN_*` booleans rejected `1/0/yes/no/on/off` with "must be
+  true or false", which broke the obvious `OSIRIS_BRAIN_OFFLINE=1`; all common
+  spellings are accepted now and nonsense is still refused (`test_config.py`).
+
+Verification for this round: `unittest discover` → **535 tests, OK**; `pyflakes
+implementations/brain` clean; `simulate` → 31 scenarios, 265 checks, exit 0;
+`verify-run`, `scan-secrets`, `deploy-check` → exit 0; `build` → bundle verified,
+39 files.
 
 ### 2026-12-31 — Fleet health and a Prometheus exposition
 

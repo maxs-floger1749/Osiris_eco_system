@@ -45,11 +45,17 @@ def _float_env(name: str, default: float, minimum: float, maximum: float) -> flo
     return value
 
 
+_TRUE = {"true", "1", "yes", "on"}
+_FALSE = {"false", "0", "no", "off"}
+
+
 def _bool_env(name: str, default: bool) -> bool:
     raw = os.getenv(name, "true" if default else "false").strip().lower()
-    if raw not in {"true", "false"}:
-        raise ValueError(f"{name} must be true or false")
-    return raw == "true"
+    if raw in _TRUE:
+        return True
+    if raw in _FALSE:
+        return False
+    raise ValueError(f"{name} must be true or false (also 1/0, yes/no, on/off)")
 
 
 def _allowlist_env(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
@@ -187,3 +193,28 @@ class BrainConfig:
     @property
     def sandbox_dir(self) -> Path:
         return Path(self.sandbox_root or (self.sqlite_path.parent / "sandbox"))
+
+def https_files(cert: str | None, key: str | None) -> tuple[str, str] | None:
+    """Validate the TLS material for ``server``; None means plain HTTP.
+
+    Both files or neither, and the private key must not be readable by anyone
+    but its owner: serving an API over TLS while the key sits at 0644 is a
+    worse posture than not offering TLS at all, because it looks safe.
+    """
+    if not cert and not key:
+        return None
+    if not cert or not key:
+        raise ValueError("give both --https-cert and --https-key, or neither")
+    paths = []
+    for label, value in (("certificate", cert), ("key", key)):
+        path = Path(value).expanduser()
+        if not path.is_file():
+            raise ValueError(f"https {label} file does not exist: {path}")
+        paths.append(path)
+    cert_path, key_path = paths
+    mode = key_path.stat().st_mode & 0o777
+    if mode & 0o077:
+        raise ValueError(
+            f"https key {key_path} is readable by group or others "
+            f"(mode {mode:o}): chmod 600 it first")
+    return str(cert_path), str(key_path)

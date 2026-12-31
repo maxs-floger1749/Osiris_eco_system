@@ -70,12 +70,22 @@ def _serve(args: argparse.Namespace) -> int:
     if args.db:
         # The API builds its Brain lazily from the environment.
         os.environ["OSIRIS_BRAIN_DB"] = str(Path(args.db).expanduser())
+    from .config import https_files
     from .server import app
 
-    progress = Progress()
-    progress.ready(f"api: {args.host}:{args.port}")
     try:
-        uvicorn.run(app, host=args.host, port=int(args.port), log_level="info")
+        tls = https_files(args.https_cert, args.https_key)
+    except ValueError as exc:
+        _emit({"ok": False, "error": str(exc)})
+        return 2
+
+    progress = Progress()
+    scheme = "https" if tls else "http"
+    progress.ready(f"api: {scheme}://{args.host}:{args.port}")
+    try:
+        uvicorn.run(app, host=args.host, port=int(args.port), log_level="info",
+                    **({"ssl_certfile": tls[0], "ssl_keyfile": tls[1]}
+                       if tls else {}))
     finally:
         progress.stop("api stopped")
     return 0
@@ -175,6 +185,19 @@ def build_parser() -> argparse.ArgumentParser:
                    help="omit to report every project")
     p.add_argument("--prom", action="store_true",
                    help="render Prometheus text exposition instead of JSON")
+
+    p = sub.add_parser("alerts", help="evaluate operational thresholds")
+    p.add_argument("project", nargs="?", default=None)
+    p.add_argument("--queue-seconds", type=float, default=None,
+                   help="warn when a queued task is older than this")
+    p.add_argument("--approval-seconds", type=float, default=None,
+                   help="warn when a pending approval is older than this")
+    p.add_argument("--blocked", type=float, default=None,
+                   help="warn when this many tasks are blocked")
+    p.add_argument("--retried", type=float, default=None,
+                   help="warn when this many tasks needed a retry")
+    p.add_argument("--strict", action="store_true",
+                   help="exit 1 when a critical alert fires")
 
     p = sub.add_parser("tasks", help="list tasks")
     p.add_argument("project")
@@ -344,6 +367,10 @@ def build_parser() -> argparse.ArgumentParser:
                        help="serve the HTTP API (needs the optional fastapi/uvicorn extras)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8090)
+    p.add_argument("--https-cert", default=None,
+                   help="PEM certificate; serve HTTPS instead of HTTP")
+    p.add_argument("--https-key", default=None,
+                   help="PEM private key, mode 600, used with --https-cert")
 
     p = sub.add_parser("deploy-check",
                        help="validate the shipped systemd units")
@@ -755,6 +782,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             else:
                 _emit(brain.reset_providers(args.name) if args.reset
                       else {"items": brain.router.health_snapshot()})
+        elif args.command == "alerts":
+            overrides = {key: value for key, value in (
+                ("oldest_queued_seconds", args.queue_seconds),
+                ("pending_approval_seconds", args.approval_seconds),
+                ("blocked_tasks", args.blocked),
+                ("retried_tasks", args.retried),
+            ) if value is not None}
+            report = monitoring.alerts(
+                brain, [args.project] if args.project else None, overrides)
+            _emit(report)
+            if args.strict and not report["ok"]:
+                return 1
         elif args.command == "pause":
             _emit(brain.pause(args.state == "on", actor="cli"))
         else:  # pragma: no cover - argparse enforces the command list
