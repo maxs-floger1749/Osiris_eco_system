@@ -1,8 +1,9 @@
 """Specialised task agents and the registry the dispatcher selects from.
 
 Agents receive a read-only task view plus project context and return a result
-object. They never write to the store, never touch another project, and never
-execute commands. Model-backed agents record provider provenance as evidence so
+object. They never write to the store and never touch another project. The only
+agent allowed to run external processes is :class:`CommandAgent`, and it runs
+them exclusively through the bounded :mod:`implementations.brain.sandbox`. Model-backed agents record provider provenance as evidence so
 a reviewer can see where an answer came from.
 """
 from __future__ import annotations
@@ -13,6 +14,7 @@ from typing import Any, Mapping, Protocol
 
 from .guard import redact_mapping, redact_secrets
 from .router import ModelRouter
+from .sandbox import CommandResult, CommandSandbox, SandboxError
 
 
 class AgentError(RuntimeError):
@@ -138,11 +140,62 @@ class AgentRegistry:
             return frozenset(self._agents)
 
 
+class CommandAgent:
+    """Run an allowlisted, approval-gated command inside the bounded sandbox."""
+
+    kinds = frozenset({"command"})
+
+    def __init__(self, sandbox: CommandSandbox) -> None:
+        self.sandbox = sandbox
+
+    def run(self, task: Mapping[str, Any], context: Mapping[str, Any]) -> dict[str, Any]:
+        payload = task.get("payload") or {}
+        argv = payload.get("argv")
+        if not isinstance(argv, (list, tuple)) or not argv:
+            raise AgentError("command task requires payload.argv")
+        timeout = payload.get("timeout_sec")
+        try:
+            result = self.sandbox.run(argv, timeout_sec=timeout)
+        except SandboxError as exc:
+            raise AgentError(f"sandbox rejected the command: {exc}") from exc
+        return self._result(result)
+
+    @staticmethod
+    def _result(result: CommandResult) -> dict[str, Any]:
+        command = " ".join(result.argv)
+        body = (result.stdout or "").strip()
+        lines = [f"Команда: {command}", f"Код возврата: {result.exit_code}"]
+        if body:
+            lines.append("Вывод:")
+            lines.append(body)
+        if result.stderr.strip():
+            lines.append("stderr:")
+            lines.append(result.stderr.strip()[:2000])
+        if result.truncated:
+            lines.append("[вывод обрезан по лимиту песочницы]")
+        if not result.ok:
+            reason = "timeout" if result.timed_out else f"exit={result.exit_code}"
+            raise AgentError(f"command failed ({reason}): {command}")
+        return {
+            "output": "\n".join(lines),
+            "evidence": [{
+                "kind": "sandbox_command",
+                "argv": list(result.argv),
+                "exit_code": result.exit_code,
+                "duration_sec": round(result.duration_sec, 3),
+                "truncated": result.truncated,
+            }],
+        }
+
+
 def default_registry(router: ModelRouter | None,
-                     system_prompt: str = "") -> AgentRegistry:
+                     system_prompt: str = "",
+                     sandbox: CommandSandbox | None = None) -> AgentRegistry:
     """Registry used by the Brain: model agents plus deterministic helpers."""
     registry = AgentRegistry()
     registry.register(StatusReportAgent())
+    if sandbox is not None:
+        registry.register(CommandAgent(sandbox))
     if router is not None and router.adapter_names():
         for capability, kinds in (
             ("reasoning", ("analysis",)),

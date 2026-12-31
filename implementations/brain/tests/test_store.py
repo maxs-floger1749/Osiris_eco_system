@@ -216,6 +216,31 @@ class StoreTestCase(unittest.TestCase):
         self.assertEqual(legacy_rows, 1)
         self.assertEqual(migrated.get_approval("p1", "ap-new")["status"], "pending")
 
+    def test_idempotency_key_prevents_duplicate_tasks(self):
+        first, created = self.store.add_task_once(
+            "p1", "t1", "status_report", "goal task", idempotency_key="goal-1")
+        self.assertTrue(created)
+        again, created_again = self.store.add_task_once(
+            "p1", "t2", "status_report", "goal task", idempotency_key="goal-1")
+        self.assertFalse(created_again)
+        self.assertEqual(again["task_id"], "t1")
+        self.assertEqual(len(self.store.list_tasks("p1")), 1)
+        with self.assertRaises(ValueError):
+            self.store.add_task("p1", "t3", "status_report", "x",
+                                idempotency_key="  ")
+        with self.assertRaises(ValueError):
+            self.store.add_task("p1", "t4", "status_report", "x",
+                                idempotency_key="k" * 129)
+        self.assertEqual(self.store.tasks_by_idempotency("p1", "goal-1")[0]["task_id"],
+                         "t1")
+        self.assertEqual(self.store.tasks_by_idempotency("p1", "other"), [])
+
+    def test_idempotency_keys_are_scoped_per_project(self):
+        self.store.add_task("p1", "t1", "status_report", "x", idempotency_key="shared")
+        self.store.add_task("p2", "t2", "status_report", "y", idempotency_key="shared")
+        self.assertEqual([task["task_id"] for task in self.store.list_tasks("p2")],
+                         ["t2"])
+
     def test_counts_and_cancellation(self):
         self.store.add_tasks("p1", [
             {"task_id": "t1", "kind": "status_report", "title": "one"},

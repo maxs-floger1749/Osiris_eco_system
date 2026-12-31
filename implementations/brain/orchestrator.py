@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+from datetime import datetime
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,8 +22,19 @@ from .guard import build_system_prompt, redact_mapping, requires_approval
 from .memory import BrainMemory
 from .plan import Plan, Planner
 from .router import ModelRouter
+from .sandbox import CommandSandbox
 from .store import BrainStore, approval_scope
 from .verification import ResultVerifier
+
+
+def _epoch(value: Any) -> float | None:
+    """Parse a stored ISO timestamp into epoch seconds."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value).timestamp()
+    except ValueError:
+        return None
 
 
 @dataclass
@@ -60,8 +72,17 @@ class BrainCore:
         self.memory = BrainMemory(self.config.sqlite_path)
         self.memory.init()
         self.router = router if router is not None else ModelRouter(self.config.providers)
+        self.sandbox: CommandSandbox | None = None
+        if self.config.sandbox_enabled:
+            self.sandbox = CommandSandbox(
+                self.config.sandbox_dir,
+                allowlist=self.config.sandbox_allowlist,
+                timeout_sec=self.config.sandbox_timeout_sec,
+                max_output_bytes=self.config.sandbox_max_output_bytes,
+            )
         self.registry = registry or default_registry(
-            self.router, build_system_prompt(self.config.default_persona)
+            self.router, build_system_prompt(self.config.default_persona),
+            sandbox=self.sandbox,
         )
         self.planner = Planner(self.registry, self.router,
                                max_tasks=self.config.max_plan_tasks,
@@ -91,6 +112,12 @@ class BrainCore:
             "project": project,
             "tasks": counts,
             "memory": self.memory.stats(project_id),
+            "spec": {
+                "requirements": self.memory.list_spec(project_id, kind="requirement"),
+                "constraints": self.memory.list_spec(project_id, kind="constraint"),
+                "rejected_options": self.memory.list_spec(
+                    project_id, kind="rejected_option"),
+            },
             "pending_approvals": [
                 approval["approval_id"]
                 for approval in self.store.list_approvals(project_id, status="pending")
@@ -176,22 +203,53 @@ class BrainCore:
 
     # ---------------------------------------------------------- goal intake
     def submit_goal(self, project_id: str, goal: str, *, use_model: bool = True,
-                    context: str = "", plan: Plan | None = None) -> dict[str, Any]:
-        """Plan a goal and enqueue its tasks, creating approvals where required."""
+                    context: str = "", plan: Plan | None = None,
+                    idempotency_key: str | None = None) -> dict[str, Any]:
+        """Plan a goal and enqueue its tasks, creating approvals where required.
+
+        Repeating the call with the same ``idempotency_key`` returns the original
+        submission instead of creating a second set of tasks.
+        """
         self.ensure_project(project_id)
         if not isinstance(goal, str) or not goal.strip():
             raise ValueError("goal must be non-empty text")
         goal = goal.strip()
         if len(goal) > self.config.max_goal_chars:
             raise ValueError("goal exceeds the configured size limit")
+        if idempotency_key is not None:
+            existing = self.store.tasks_by_idempotency(project_id, idempotency_key)
+            if existing:
+                return {
+                    "project_id": project_id,
+                    "goal": existing[0]["title"],
+                    "plan": {"goal": goal, "summary": "idempotent replay",
+                             "source": "idempotent", "notes": [], "tasks": []},
+                    "task_ids": [task["task_id"] for task in existing],
+                    "approval_ids": [task["approval_id"] for task in existing
+                                     if task["approval_id"]],
+                    "duplicate": True,
+                }
         chosen = plan or self.planner.plan(goal, use_model=use_model, context=context)
+
+        # A plan reuses short ids (t1, t2, ...), and stored ids are globally
+        # unique, so every submission gets its own ids.
+        taken = self.store.all_task_ids()
+        id_map: dict[str, str] = {}
+        for planned in chosen.tasks:
+            candidate = planned.task_id
+            suffix = 2
+            while candidate in taken:
+                candidate = f"{planned.task_id}-{suffix}"
+                suffix += 1
+            taken.add(candidate)
+            id_map[planned.task_id] = candidate
 
         specs: list[dict[str, Any]] = []
         approval_ids: list[str] = []
         for planned in chosen.tasks:
             approval_id = None
             if planned.approval_action:
-                approval_id = f"ap-{hashlib.sha256((project_id + planned.task_id + goal).encode()).hexdigest()[:12]}"
+                approval_id = f"ap-{hashlib.sha256((project_id + id_map[planned.task_id] + goal).encode()).hexdigest()[:12]}"
                 details = approval_scope(planned.approval_action, planned.kind,
                                          planned.title, planned.payload)
                 self.store.request_approval(
@@ -200,15 +258,17 @@ class BrainCore:
                 )
                 approval_ids.append(approval_id)
             specs.append({
-                "task_id": planned.task_id,
+                "task_id": id_map[planned.task_id],
                 "kind": planned.kind,
                 "title": planned.title,
-                "depends_on": list(planned.depends_on),
+                "depends_on": [id_map[dep] for dep in planned.depends_on],
                 "priority": planned.priority,
                 "payload": dict(planned.payload),
                 "approval_id": approval_id,
                 "approval_action": planned.approval_action,
                 "max_attempts": self.config.max_attempts,
+                "idempotency_key": (f"{idempotency_key}:{id_map[planned.task_id]}"
+                                    if idempotency_key else None),
             })
         self.store.add_tasks(project_id, specs)
         self.memory.remember(f"Цель: {goal}\nПлан: {chosen.summary}", kind="goal",
@@ -219,6 +279,7 @@ class BrainCore:
             "plan": chosen.to_dict(),
             "task_ids": [spec["task_id"] for spec in specs],
             "approval_ids": approval_ids,
+            "duplicate": False,
         }
 
     def run(self, project_id: str, *, max_parallel: int | None = None,
@@ -256,6 +317,71 @@ class BrainCore:
 
     def cancel_task(self, project_id: str, task_id: str, note: str = "") -> dict[str, Any]:
         return self.store.cancel_task(project_id, task_id, note)
+
+    # --------------------------------------------------------------- metrics
+    def metrics(self, project_id: str) -> dict[str, Any]:
+        """Operational snapshot used by dashboards and health checks."""
+        self.store.get_project(project_id)
+        tasks = self.store.list_tasks(project_id)
+        counts = self.store.task_counts(project_id)
+        now = time.time()
+        oldest_queued = None
+        attempts_total = 0
+        retried = 0
+        for task in tasks or []:
+            attempts_total += int(task.get("attempts") or 0)
+            if int(task.get("attempts") or 0) > 1:
+                retried += 1
+            if task.get("status") == "queued":
+                created = _epoch(task.get("created"))
+                if created is not None:
+                    age = now - created
+                    oldest_queued = max(oldest_queued or 0.0, age)
+        events = self.store.audit_events()
+        return {
+            "project_id": project_id,
+            "tasks": counts,
+            "total_tasks": len(tasks or []),
+            "retried_tasks": retried,
+            "attempts_total": attempts_total,
+            "oldest_queued_sec": round(oldest_queued, 3) if oldest_queued else 0.0,
+            "pending_approvals": len(self.store.list_approvals(project_id,
+                                                              status="pending")),
+            "memory": self.memory.stats(project_id),
+            "paused": self.store.is_paused(),
+            "audit_events": len(events),
+            "audit_chain_valid": self.store.verify_audit_chain(),
+            "provider_health": self.router.health_snapshot(),
+            "providers": [spec.name for spec in self.config.providers],
+            "sandbox_allowlist": (sorted(self.sandbox.allowlist)
+                                  if self.sandbox is not None else []),
+            "generated_at": time.time(),
+        }
+
+    # ------------------------------------------------------------ project spec
+    def add_spec(self, project_id: str, kind: str, title: str, detail: str = "") -> int:
+        self.ensure_project(project_id)
+        return self.memory.add_spec(project_id, kind, title, detail)
+
+    def add_requirement(self, project_id: str, title: str, detail: str = "") -> int:
+        self.ensure_project(project_id)
+        return self.memory.add_requirement(project_id, title, detail)
+
+    def add_constraint(self, project_id: str, title: str, detail: str = "") -> int:
+        self.ensure_project(project_id)
+        return self.memory.add_constraint(project_id, title, detail)
+
+    def reject_option(self, project_id: str, option: str, reason: str = "") -> int:
+        self.ensure_project(project_id)
+        return self.memory.reject_option(project_id, option, reason)
+
+    def project_spec(self, project_id: str, kind: str | None = None) -> list[dict[str, Any]]:
+        self.store.get_project(project_id)
+        return self.memory.list_spec(project_id, kind=kind)
+
+    def set_spec_status(self, project_id: str, record_id: int,
+                        status: str) -> dict[str, Any]:
+        return self.memory.set_spec_status(project_id, record_id, status)
 
     def export_project(self, project_id: str) -> dict[str, Any]:
         return {

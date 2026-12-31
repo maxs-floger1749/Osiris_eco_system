@@ -239,6 +239,7 @@ class Dispatcher:
             "goal": goal,
             "task_counts": self.store.task_counts(project_id),
             "memory": self.memory.recall_relevant(project_id, task.get("title", "")),
+            "brief": self.memory.project_brief(project_id, task.get("title", "")),
             "upstream_results": upstream,
             "now": time.time(),
         }

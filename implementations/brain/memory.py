@@ -1,4 +1,4 @@
-"""Canonical OSIRIS Brain memory: project-scoped notes, decisions, artifacts.
+"""Canonical OSIRIS Brain memory: notes, decisions, artifacts and project specs.
 
 There is exactly one memory implementation in the ecosystem. Every record is
 bound to a project id, credentials are redacted before storage, and the export
@@ -19,6 +19,17 @@ from typing import Any
 from .guard import redact_mapping, redact_secrets
 
 _MEMORY_MAX_CHARS = 10_000
+_SPEC_KINDS = ("requirement", "constraint", "rejected_option")
+_SPEC_STATUSES = {
+    "requirement": {"active", "met", "dropped"},
+    "constraint": {"active", "violated", "waived"},
+    "rejected_option": {"standing", "revoked"},
+}
+_SPEC_DEFAULT_STATUS = {
+    "requirement": "active",
+    "constraint": "active",
+    "rejected_option": "standing",
+}
 _WORD = re.compile(r"[0-9a-zA-Zа-яА-ЯёЁ_]{3,}")
 
 
@@ -69,6 +80,24 @@ class BrainMemory:
                     updated TEXT
                 )
                 """
+            )
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS brain_project_specs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    detail TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL,
+                    created TEXT NOT NULL,
+                    updated TEXT NOT NULL
+                )
+                """
+            )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_brain_specs_project "
+                "ON brain_project_specs(project_id, kind, id)"
             )
             self._ensure_columns(db, "brain_memory", {
                 "project_id": "TEXT NOT NULL DEFAULT 'general'",
@@ -223,6 +252,87 @@ class BrainMemory:
         return BrainStore(self.db_path).list_approvals(project_id, status=status,
                                                        limit=limit)
 
+    def add_spec(self, project_id: str, kind: str, title: Any, detail: Any = "") -> int:
+        """Record a requirement, a constraint, or a rejected option."""
+        self.init()
+        if kind not in _SPEC_KINDS:
+            raise ValueError(f"kind must be one of {_SPEC_KINDS}")
+        clean_title = redact_secrets(str(title)).strip()[:500]
+        if not clean_title:
+            raise ValueError("title is required")
+        clean_detail = redact_secrets(str(detail or "")).strip()[:4000]
+        now = self._now()
+        with self._connect() as db:
+            cur = db.execute(
+                "INSERT INTO brain_project_specs(project_id, kind, title, detail,"
+                " status, created, updated) VALUES(?,?,?,?,?,?,?)",
+                (project_id, kind, clean_title, clean_detail,
+                 _SPEC_DEFAULT_STATUS[kind], now, now),
+            )
+            return int(cur.lastrowid)
+
+    def add_requirement(self, project_id: str, title: Any, detail: Any = "") -> int:
+        return self.add_spec(project_id, "requirement", title, detail)
+
+    def add_constraint(self, project_id: str, title: Any, detail: Any = "") -> int:
+        return self.add_spec(project_id, "constraint", title, detail)
+
+    def reject_option(self, project_id: str, option: Any, reason: Any = "") -> int:
+        return self.add_spec(project_id, "rejected_option", option, reason)
+
+    def list_spec(self, project_id: str, kind: str | None = None,
+                  status: str | None = None) -> list[dict[str, Any]]:
+        self.init()
+        if kind is not None and kind not in _SPEC_KINDS:
+            raise ValueError(f"kind must be one of {_SPEC_KINDS}")
+        clauses = ["project_id=?"]
+        params: list[Any] = [project_id]
+        if kind is not None:
+            clauses.append("kind=?")
+            params.append(kind)
+        if status is not None:
+            clauses.append("status=?")
+            params.append(status)
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT * FROM brain_project_specs WHERE "
+                + " AND ".join(clauses) + " ORDER BY id",
+                tuple(params),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_spec_status(self, project_id: str, record_id: int, status: str) -> dict[str, Any]:
+        self.init()
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM brain_project_specs WHERE id=? AND project_id=?",
+                (int(record_id), project_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError(record_id)
+            allowed = _SPEC_STATUSES[row["kind"]]
+            if status not in allowed:
+                raise ValueError(f"status for {row['kind']} must be one of "
+                                 f"{sorted(allowed)}")
+            db.execute(
+                "UPDATE brain_project_specs SET status=?, updated=? WHERE id=?",
+                (status, self._now(), int(record_id)),
+            )
+        updated = dict(row)
+        updated["status"] = status
+        return updated
+
+    def project_brief(self, project_id: str, query: str = "",
+                      memory_limit: int = 5) -> dict[str, Any]:
+        """Compact project context for planning and agent prompts."""
+        return {
+            "requirements": self.list_spec(project_id, kind="requirement"),
+            "constraints": self.list_spec(project_id, kind="constraint"),
+            "rejected_options": self.list_spec(project_id, kind="rejected_option"),
+            "decisions": self.list_decisions(project_id, limit=5),
+            "memory": self.recall_relevant(project_id, query, limit=memory_limit),
+        }
+
     def export_project(self, project_id: str) -> dict[str, Any]:
         """Portable, redacted export of one project's memory records."""
         self.init()
@@ -233,11 +343,16 @@ class BrainMemory:
             decisions = [dict(row) for row in db.execute(
                 "SELECT * FROM brain_decisions WHERE project_id=? ORDER BY id", (project_id,)
             )]
+            specs = [dict(row) for row in db.execute(
+                "SELECT * FROM brain_project_specs WHERE project_id=? ORDER BY id",
+                (project_id,),
+            )]
         return {
             "project_id": project_id,
             "exported_at": self._now(),
             "memory": redact_mapping(memory),
             "decisions": redact_mapping(decisions),
+            "specs": redact_mapping(specs),
         }
 
     def delete_project(self, project_id: str) -> dict[str, int]:
@@ -250,7 +365,10 @@ class BrainMemory:
             decisions = db.execute(
                 "DELETE FROM brain_decisions WHERE project_id=?", (project_id,)
             ).rowcount
-        return {"memory": int(memory), "decisions": int(decisions)}
+            specs = db.execute(
+                "DELETE FROM brain_project_specs WHERE project_id=?", (project_id,)
+            ).rowcount
+        return {"memory": int(memory), "decisions": int(decisions), "specs": int(specs)}
 
     def stats(self, project_id: str) -> dict[str, Any]:
         self.init()
@@ -263,7 +381,11 @@ class BrainMemory:
                 "SELECT COUNT(*) AS total FROM brain_decisions WHERE project_id=?",
                 (project_id,),
             ).fetchone()["total"]
-        return {"memory": int(memory), "decisions": int(decisions)}
+            specs = db.execute(
+                "SELECT COUNT(*) AS total FROM brain_project_specs WHERE project_id=?",
+                (project_id,),
+            ).fetchone()["total"]
+        return {"memory": int(memory), "decisions": int(decisions), "specs": int(specs)}
 
     def to_json(self, project_id: str) -> str:
         return json.dumps(self.export_project(project_id), ensure_ascii=False,

@@ -31,6 +31,57 @@ class ServerTestCase(unittest.TestCase):
         server.set_brain(None)
         self.temp.cleanup()
 
+    def test_spec_endpoints_roundtrip(self):
+        created = self.client.post("/spec", headers=HEADERS, json={
+            "project_id": "api", "kind": "requirement", "title": "Работать офлайн"})
+        self.assertEqual(created.status_code, 200, created.text)
+        record_id = created.json()["record_id"]
+        self.client.post("/spec", headers=HEADERS, json={
+            "project_id": "api", "kind": "constraint", "title": "Только stdlib"})
+
+        listed = self.client.get("/spec", headers=HEADERS,
+                                 params={"project_id": "api", "kind": "requirement"})
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(len(listed.json()["items"]), 1)
+
+        updated = self.client.post("/spec/status", headers=HEADERS, json={
+            "project_id": "api", "record_id": record_id, "status": "met"})
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.json()["status"], "met")
+
+        bad = self.client.post("/spec", headers=HEADERS, json={
+            "project_id": "api", "kind": "wish", "title": "x"})
+        self.assertEqual(bad.status_code, 422)
+        missing = self.client.get("/spec", headers=HEADERS,
+                                  params={"project_id": "ghost"})
+        self.assertEqual(missing.status_code, 404)
+
+    def test_metrics_endpoint_reports_runtime_state(self):
+        self.client.post("/goals", headers=HEADERS,
+                         json={"project_id": "api", "goal": "План", "use_model": False})
+        self.client.post("/run", headers=HEADERS, json={"project_id": "api"})
+        response = self.client.get("/metrics", headers=HEADERS,
+                                   params={"project_id": "api"})
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["tasks"]["completed"], 2)
+        self.assertTrue(payload["audit_chain_valid"])
+        self.assertIn("python", payload["sandbox_allowlist"])
+        self.assertEqual(self.client.get("/metrics", headers=HEADERS,
+                                         params={"project_id": "ghost"}).status_code, 404)
+
+    def test_goal_idempotency_key_is_honoured_over_http(self):
+        body = {"project_id": "api", "goal": "План", "use_model": False,
+                "idempotency_key": "http-1"}
+        first = self.client.post("/goals", headers=HEADERS, json=body)
+        self.assertEqual(first.status_code, 200, first.text)
+        second = self.client.post("/goals", headers=HEADERS, json=body)
+        self.assertTrue(second.json()["duplicate"])
+        self.assertEqual(second.json()["task_ids"], first.json()["task_ids"])
+        tasks = self.client.get("/tasks", headers=HEADERS,
+                                params={"project_id": "api"}).json()["items"]
+        self.assertEqual(len(tasks), 2)
+
     def test_health_is_public_and_reports_configuration(self):
         response = self.client.get("/health")
         self.assertEqual(response.status_code, 200)

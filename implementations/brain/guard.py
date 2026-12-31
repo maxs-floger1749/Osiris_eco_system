@@ -27,6 +27,7 @@ HIGH_RISK_KEYWORDS = (
 
 # Actions that always require a human approval record before they can run.
 APPROVAL_ACTIONS = frozenset({
+    "run_command",
     "publish_artifact",
     "send_external_message",
     "spend_money",

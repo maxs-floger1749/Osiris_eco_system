@@ -7,6 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 import support  # noqa: E402
+from implementations.brain.plan import Plan, PlannedTask  # noqa: E402
 
 
 class BrainOrchestratorTestCase(unittest.TestCase):
@@ -111,6 +112,100 @@ class BrainOrchestratorTestCase(unittest.TestCase):
         self.assertEqual(brain.memory.recall(project_id="alpha", kind="artifact"), [])
         with self.assertRaises(ValueError):
             brain.delete_project_data("alpha", "   ")
+
+    def _command_plan(self):
+        return Plan(
+            goal="Выполнить проверку",
+            summary="Одна команда под approval.",
+            tasks=(
+                PlannedTask(
+                    "t1", "command", "Запустить проверку окружения",
+                    payload={"argv": ["python", "-c", "print('ok: python available')"]},
+                    approval_action="run_command",
+                ),
+            ),
+            source="test",
+        )
+
+    def test_command_task_waits_for_approval_then_runs_in_the_sandbox(self):
+        brain = support.make_brain(self.db)
+        submission = brain.submit_goal("alpha", "Выполнить проверку",
+                                       plan=self._command_plan())
+        self.assertEqual(len(submission["approval_ids"]), 1)
+
+        blocked = brain.run("alpha")
+        self.assertEqual(blocked["completed"], 0)
+        self.assertEqual(blocked["awaiting_approval"], ["t1"])
+        self.assertEqual(brain.store.get_task("alpha", "t1")["status"], "queued")
+
+        approval_id = submission["approval_ids"][0]
+        brain.approve("alpha", approval_id, True, "operator", "проверено")
+
+        run = brain.run("alpha")
+        self.assertEqual(run["completed"], 1, run)
+        task = brain.store.get_task("alpha", "t1")
+        self.assertEqual(task["status"], "completed")
+        self.assertEqual(task["result"]["evidence"][0]["kind"], "sandbox_command")
+        self.assertIn("ok: python available", task["result"]["output"])
+        self.assertTrue(brain.store.verify_audit_chain())
+
+    def test_command_task_is_not_run_when_the_approval_is_denied(self):
+        brain = support.make_brain(self.db)
+        submission = brain.submit_goal("alpha", "Выполнить проверку",
+                                       plan=self._command_plan())
+        brain.approve("alpha", submission["approval_ids"][0], False, "operator", "нет")
+        run = brain.run("alpha")
+        self.assertEqual(run["completed"], 0)
+        task = brain.store.get_task("alpha", "t1")
+        self.assertIn(task["status"], {"blocked", "failed", "cancelled"})
+        self.assertIsNone(task["result"])
+
+    def test_command_kind_cannot_be_planned_without_the_run_command_gate(self):
+        brain = support.make_brain(self.db)
+        bad = {"summary": "Плохой план", "tasks": [
+            {"id": "t1", "kind": "command", "title": "Запустить",
+             "argv": ["python", "-c", "print(1)"]},
+        ]}
+        with self.assertRaises(Exception):
+            brain.planner.validate(bad)
+        bad_gate = {"summary": "Плохой план", "tasks": [
+            {"id": "t1", "kind": "command", "title": "Запустить",
+             "argv": ["python", "-c", "print(1)"], "approval_action": "publish_artifact"},
+        ]}
+        with self.assertRaises(Exception):
+            brain.planner.validate(bad_gate)
+        argv_on_other_kind = {"summary": "Плохой план", "tasks": [
+            {"id": "t1", "kind": "status_report", "title": "Отчёт",
+             "argv": ["python", "-c", "print(1)"]},
+        ]}
+        with self.assertRaises(Exception):
+            brain.planner.validate(argv_on_other_kind)
+
+    def test_repeated_submission_with_idempotency_key_is_a_noop(self):
+        brain = support.make_brain(self.db)
+        first = brain.submit_goal("alpha", "Подготовить план", idempotency_key="req-1")
+        self.assertFalse(first["duplicate"])
+        second = brain.submit_goal("alpha", "Подготовить план", idempotency_key="req-1")
+        self.assertTrue(second["duplicate"])
+        self.assertEqual(second["task_ids"], first["task_ids"])
+        self.assertEqual(len(brain.store.list_tasks("alpha")), 2)
+        brain.run("alpha")
+        again = brain.submit_goal("alpha", "Подготовить план", idempotency_key="req-1",
+                                  use_model=False)
+        self.assertTrue(again["duplicate"])
+        self.assertEqual(len(brain.store.list_tasks("alpha")), 2)
+
+    def test_project_spec_reaches_agent_context(self):
+        brain = support.make_brain(self.db)
+        brain.ensure_project("alpha")
+        brain.add_requirement("alpha", "Работать офлайн")
+        brain.add_constraint("alpha", "Только стандартная библиотека")
+        brain.reject_option("alpha", "Docker", "тяжело")
+        brief = brain.export_project("alpha")["memory"]["specs"]
+        self.assertEqual(len(brief), 3)
+        status = brain.project_status("alpha")
+        self.assertIn("spec", status)
+        self.assertEqual(len(status["spec"]["requirements"]), 1)
 
     def test_cancel_task_stops_pending_work(self):
         brain = support.make_brain(self.db)

@@ -20,8 +20,9 @@ MIN_OUTPUT_CHARS = {
     "summarization": 20,
     "verification": 20,
     "status_report": 10,
+    "command": 10,
 }
-EVIDENCE_REQUIRED = frozenset({"analysis", "research", "verification"})
+EVIDENCE_REQUIRED = frozenset({"analysis", "research", "verification", "command"})
 
 STUB_MARKERS = (
     "lorem ipsum",

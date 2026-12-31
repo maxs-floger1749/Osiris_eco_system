@@ -33,6 +33,19 @@ def _require_id(value: Any, name: str) -> str:
     return value
 
 
+def _normalize_key(value: Any) -> str | None:
+    if value is None:
+        return None
+    key = str(value).strip()
+    if not key:
+        raise ValueError("idempotency_key must not be blank")
+    if len(key) > 128:
+        raise ValueError("idempotency_key must be at most 128 characters")
+    if any(char in key for char in "\n\r\x00"):
+        raise ValueError("idempotency_key must not contain control characters")
+    return key
+
+
 def _canonical_json(payload: Any) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
 
@@ -61,6 +74,14 @@ class StoreError(RuntimeError):
 
 class ProjectMismatch(PermissionError):
     """A caller tried to reach a task or approval owned by another project."""
+
+
+class DuplicateTask(ValueError):
+    """An idempotency key was reused; carries the original task id."""
+
+    def __init__(self, task_id: str) -> None:
+        super().__init__(f"task already exists for this idempotency key: {task_id}")
+        self.task_id = task_id
 
 
 class ProjectNotFound(KeyError):
@@ -120,6 +141,7 @@ class BrainStore:
                     available_at REAL NOT NULL DEFAULT 0,
                     approval_id TEXT,
                     approval_action TEXT,
+                    idempotency_key TEXT,
                     result_json TEXT,
                     error TEXT,
                     created TEXT NOT NULL,
@@ -127,6 +149,9 @@ class BrainStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_brain_tasks_queue
                     ON brain_tasks(project_id, status, available_at);
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_brain_tasks_idempotency
+                    ON brain_tasks(project_id, idempotency_key)
+                    WHERE idempotency_key IS NOT NULL;
                 CREATE TABLE IF NOT EXISTS brain_task_deps (
                     task_id TEXT NOT NULL,
                     depends_on TEXT NOT NULL,
@@ -172,7 +197,13 @@ class BrainStore:
             self._ensure_columns(db, "brain_tasks", {
                 "approval_id": "TEXT",
                 "approval_action": "TEXT",
+                "idempotency_key": "TEXT",
             })
+            db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_brain_tasks_idempotency "
+                "ON brain_tasks(project_id, idempotency_key) "
+                "WHERE idempotency_key IS NOT NULL"
+            )
 
     @staticmethod
     def _ensure_columns(db: sqlite3.Connection, table: str,
@@ -266,6 +297,7 @@ class BrainStore:
         approval_id: str | None = None,
         approval_action: str | None = None,
         status: str = "queued",
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         project_id = _require_id(project_id, "project_id")
         task_id = _require_id(task_id, "task_id")
@@ -287,9 +319,17 @@ class BrainStore:
         if (approval_id is None) != (approval_action is None):
             raise ValueError("approval_id and approval_action must be set together")
 
+        key = _normalize_key(idempotency_key)
         now = time.time()
         with self._tx() as db:
             self._assert_project(db, project_id)
+            if key is not None:
+                existing = db.execute(
+                    "SELECT task_id FROM brain_tasks WHERE project_id=? AND idempotency_key=?",
+                    (project_id, key),
+                ).fetchone()
+                if existing is not None:
+                    raise DuplicateTask(existing["task_id"])
             for dep in depends_on:
                 dep = _require_id(dep, "dependency id")
                 row = db.execute(
@@ -302,10 +342,11 @@ class BrainStore:
             db.execute(
                 "INSERT INTO brain_tasks(task_id, project_id, kind, title, payload_json, "
                 "status, priority, attempts, max_attempts, available_at, approval_id, "
-                "approval_action, created, updated) VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?,?)",
+                "approval_action, idempotency_key, created, updated) "
+                "VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?,?,?)",
                 (task_id, project_id, kind, title.strip(), _canonical_json(payload),
                  status, int(priority), int(max_attempts), now, approval_id,
-                 approval_action, _iso(now), _iso(now)),
+                 approval_action, key, _iso(now), _iso(now)),
             )
             for dep in depends_on:
                 db.execute(
@@ -322,6 +363,39 @@ class BrainStore:
             deps = self._deps_for(db, row["task_id"])
         return _task_row(row, deps)
 
+    def add_task_once(self, project_id: str, task_id: str, kind: str, title: str,
+                      **kwargs: Any) -> tuple[dict[str, Any], bool]:
+        """Create a task unless its idempotency key already exists.
+
+        Returns ``(task, created)``; the task is the original one when the key
+        was seen before, so repeated API calls never duplicate work.
+        """
+        try:
+            return self.add_task(project_id, task_id, kind, title, **kwargs), True
+        except DuplicateTask as exc:
+            return self.get_task(project_id, exc.task_id), False
+
+    def all_task_ids(self) -> set[str]:
+        """Every stored task id; ids are unique across projects."""
+        with self._ro() as db:
+            return {row["task_id"] for row in db.execute("SELECT task_id FROM brain_tasks")}
+
+    def tasks_by_idempotency(self, project_id: str, prefix: str) -> list[dict[str, Any]]:
+        """Tasks whose idempotency key equals ``prefix`` or starts with ``prefix:``."""
+        project_id = _require_id(project_id, "project_id")
+        key = _normalize_key(prefix)
+        if key is None:
+            return []
+        with self._ro() as db:
+            self._assert_project(db, project_id)
+            rows = db.execute(
+                "SELECT * FROM brain_tasks WHERE project_id=? "
+                "AND (idempotency_key=? OR idempotency_key LIKE ?) ORDER BY rowid",
+                (project_id, key, f"{key}:%"),
+            ).fetchall()
+            dep_map = self._deps_map(db, project_id)
+        return [_task_row(row, dep_map.get(row["task_id"], ())) for row in rows]
+
     def add_tasks(self, project_id: str, tasks: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
         """Insert a validated batch; either every task is stored or none is."""
         project_id = _require_id(project_id, "project_id")
@@ -336,10 +410,18 @@ class BrainStore:
                     "SELECT task_id FROM brain_tasks WHERE project_id=?", (project_id,)
                 )
             }
+            requested = [_require_id(spec.get("task_id"), "task_id") for spec in batch]
+            taken_elsewhere = {
+                row["task_id"]
+                for row in db.execute(
+                    "SELECT task_id FROM brain_tasks WHERE task_id IN (%s)"
+                    % ",".join("?" * len(requested)),
+                    tuple(requested),
+                )
+            }
             batch_ids: set[str] = set()
-            for spec in batch:
-                task_id = _require_id(spec.get("task_id"), "task_id")
-                if task_id in known or task_id in batch_ids:
+            for task_id in requested:
+                if task_id in taken_elsewhere or task_id in batch_ids:
                     raise ValueError(f"duplicate task id {task_id}")
                 batch_ids.add(task_id)
             available = known | batch_ids
@@ -362,13 +444,15 @@ class BrainStore:
                 db.execute(
                     "INSERT INTO brain_tasks(task_id, project_id, kind, title, payload_json, "
                     "status, priority, attempts, max_attempts, available_at, approval_id, "
-                    "approval_action, created, updated) VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?,?)",
+                    "approval_action, idempotency_key, created, updated) "
+                    "VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?,?,?)",
                     (
                         spec["task_id"], project_id, spec["kind"], spec["title"].strip(),
                         _canonical_json(spec.get("payload") or {}),
                         spec.get("status", "queued"), int(spec.get("priority", 0)),
                         int(spec.get("max_attempts", 3)), time.time(),
                         spec.get("approval_id"), spec.get("approval_action"),
+                        _normalize_key(spec.get("idempotency_key")),
                         _iso(time.time()), _iso(time.time()),
                     ),
                 )

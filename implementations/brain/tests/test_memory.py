@@ -87,12 +87,50 @@ class MemoryTestCase(unittest.TestCase):
             self.memory.request_approval("publish_artifact", "x",
                                          project_id="missing-project")
 
+    def test_requirements_constraints_and_rejected_options(self):
+        self.memory.add_requirement("alpha", "Работать офлайн")
+        self.memory.add_constraint("alpha", "Только стандартная библиотека")
+        rejected = self.memory.reject_option("alpha", "Docker", "тяжёлый рантайм")
+        self.memory.add_requirement("beta", "Чужая цель")
+
+        brief = self.memory.project_brief("alpha")
+        self.assertEqual([row["title"] for row in brief["requirements"]],
+                         ["Работать офлайн"])
+        self.assertEqual([row["title"] for row in brief["constraints"]],
+                         ["Только стандартная библиотека"])
+        self.assertEqual([row["title"] for row in brief["rejected_options"]],
+                         ["Docker"])
+
+        updated = self.memory.set_spec_status("alpha", rejected, "revoked")
+        self.assertEqual(updated["status"], "revoked")
+        with self.assertRaises(ValueError):
+            self.memory.set_spec_status("alpha", rejected, "active")
+        with self.assertRaises(ValueError):
+            self.memory.add_spec("alpha", "wish", "Любая идея")
+        with self.assertRaises(KeyError):
+            self.memory.set_spec_status("beta", rejected, "revoked")
+
+        exported = self.memory.export_project("alpha")
+        self.assertEqual(len(exported["specs"]), 3)
+        self.assertEqual(self.memory.stats("alpha")["specs"], 3)
+        self.memory.delete_project("alpha")
+        self.assertEqual(self.memory.project_brief("alpha")["requirements"], [])
+
+    def test_spec_titles_are_redacted(self):
+        self.memory.add_requirement("alpha", f"Ключ {FAKE_GOOGLE_KEY}")
+        stored = self.memory.list_spec("alpha")[0]["title"]
+        self.assertNotIn(FAKE_GOOGLE_KEY, stored)
+        with self.assertRaises(ValueError):
+            self.memory.add_requirement("alpha", "   ")
+
     def test_stats_counts_only_the_project(self):
         self.memory.remember("one", project_id="alpha")
         self.memory.remember("two", project_id="alpha")
         self.memory.record_decision("d", project_id="alpha")
-        self.assertEqual(self.memory.stats("alpha"), {"memory": 2, "decisions": 1})
-        self.assertEqual(self.memory.stats("beta"), {"memory": 0, "decisions": 0})
+        self.assertEqual(self.memory.stats("alpha"),
+                         {"memory": 2, "decisions": 1, "specs": 0})
+        self.assertEqual(self.memory.stats("beta"),
+                         {"memory": 0, "decisions": 0, "specs": 0})
 
 
 if __name__ == "__main__":

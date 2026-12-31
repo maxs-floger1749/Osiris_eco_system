@@ -1,0 +1,92 @@
+"""Operator CLI: the documented commands must work on a real database."""
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from implementations.brain.cli import main  # noqa: E402
+
+
+class CliTestCase(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = str(Path(self.temp.name) / "brain.db")
+        self.base = ["--offline"]
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def run_cli(self, *args: str) -> tuple[int, dict | list | None]:
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(io.StringIO()):
+            code = main(["--db", self.db, *self.base, *args])
+        text = buffer.getvalue().strip()
+        return code, (json.loads(text) if text else None)
+
+    def test_init_goal_run_status_roundtrip(self):
+        code, project = self.run_cli("init", "demo", "--name", "Демо")
+        self.assertEqual(code, 0)
+        self.assertEqual(project["project_id"], "demo")
+
+        code, submission = self.run_cli("goal", "demo", "Подготовить план", "--no-model")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(submission["task_ids"]), 2)
+        self.assertFalse(submission["duplicate"])
+
+        code, replay = self.run_cli("goal", "demo", "Подготовить план", "--no-model",
+                                    "--idempotency-key", "k1")
+        self.assertEqual(code, 0)
+        code, replay = self.run_cli("goal", "demo", "Подготовить план", "--no-model",
+                                    "--idempotency-key", "k1")
+        self.assertTrue(replay["duplicate"])
+
+        code, run = self.run_cli("run", "demo")
+        self.assertEqual(code, 0)
+        # two submissions (the original goal and the k1 goal) each queue two tasks
+        self.assertEqual(run["completed"], 4)
+
+        code, status = self.run_cli("status", "demo")
+        self.assertEqual(code, 0)
+        self.assertEqual(status["tasks"]["completed"], 4)
+        self.assertTrue(status["audit_chain_valid"])
+
+        code, metrics = self.run_cli("metrics", "demo")
+        self.assertEqual(code, 0)
+        self.assertTrue(metrics["audit_chain_valid"])
+        self.assertIn("python", metrics["sandbox_allowlist"])
+
+    def test_spec_commands(self):
+        self.run_cli("init", "demo")
+        code, record = self.run_cli("spec", "demo", "--kind", "requirement",
+                                    "--title", "Работать офлайн")
+        self.assertEqual(code, 0)
+        self.assertEqual(record["kind"], "requirement")
+        self.run_cli("spec", "demo", "--kind", "constraint", "--title", "Только stdlib")
+        code, listed = self.run_cli("spec", "demo")
+        self.assertEqual(len(listed["items"]), 2)
+        code, updated = self.run_cli("spec", "demo", "--record-id",
+                                     str(record["record_id"]), "--set-status", "met")
+        self.assertEqual(updated["status"], "met")
+
+    def test_approvals_and_pause(self):
+        self.run_cli("init", "demo")
+        code, paused = self.run_cli("pause", "on")
+        self.assertTrue(paused["paused"])
+        code, approvals = self.run_cli("approvals", "demo")
+        self.assertEqual(approvals["items"], [])
+        code, tasks = self.run_cli("tasks", "demo")
+        self.assertEqual(tasks["items"], [])
+        self.run_cli("pause", "off")
+
+    def test_unknown_project_is_reported_not_crashed(self):
+        code, _ = self.run_cli("status", "missing")
+        self.assertEqual(code, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

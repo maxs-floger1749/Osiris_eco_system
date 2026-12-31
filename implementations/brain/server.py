@@ -94,6 +94,20 @@ class GoalRequest(BaseModel):
     project_id: str = Field(..., min_length=1, max_length=128)
     goal: str = Field(..., min_length=1)
     use_model: bool = True
+    idempotency_key: str | None = Field(default=None, max_length=128)
+
+
+class SpecRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    kind: str = Field(..., pattern="^(requirement|constraint|rejected_option)$")
+    title: str = Field(..., min_length=1, max_length=500)
+    detail: str = Field(default="", max_length=4000)
+
+
+class SpecStatusRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    record_id: int = Field(..., ge=1)
+    status: str = Field(..., min_length=1, max_length=32)
 
 
 class RunRequest(BaseModel):
@@ -131,6 +145,8 @@ def health(brain: BrainCore = Depends(get_brain)) -> dict[str, Any]:
         "max_parallel": brain.config.max_parallel,
         "paused": brain.store.is_paused(),
         "auth_required": brain.config.require_auth,
+        "sandbox": (sorted(brain.sandbox.allowlist)
+                    if brain.sandbox is not None else []),
     }
 
 
@@ -172,7 +188,46 @@ def project_status(project_id: str,
 def submit_goal(req: GoalRequest,
                 brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
     try:
-        return brain.submit_goal(req.project_id, req.goal, use_model=req.use_model)
+        return brain.submit_goal(req.project_id, req.goal, use_model=req.use_model,
+                                 idempotency_key=req.idempotency_key)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/spec")
+def add_spec(req: SpecRequest,
+             brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        record_id = brain.add_spec(req.project_id, req.kind, req.title, req.detail)
+    except Exception as exc:
+        raise _translate(exc) from exc
+    return {"project_id": req.project_id, "kind": req.kind, "record_id": record_id}
+
+
+@app.get("/spec")
+def list_spec(project_id: str = Query(..., min_length=1),
+              kind: str | None = Query(default=None),
+              brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"items": brain.project_spec(project_id, kind=kind)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/spec/status")
+def set_spec_status(req: SpecStatusRequest,
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.set_spec_status(req.project_id, req.record_id, req.status)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/metrics")
+def metrics(project_id: str = Query(..., min_length=1),
+            brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.metrics(project_id)
     except Exception as exc:
         raise _translate(exc) from exc
 
@@ -273,7 +328,7 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(
-        "core.brain.server:app",
+        "implementations.brain.server:app",
         host=os.getenv("BRAIN_HOST", "127.0.0.1"),
         port=int(os.getenv("BRAIN_PORT", "8090")),
     )

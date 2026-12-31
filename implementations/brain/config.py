@@ -51,6 +51,16 @@ def _bool_env(name: str, default: bool) -> bool:
     return raw == "true"
 
 
+def _allowlist_env(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    parts = tuple(part.strip() for part in raw.split(",") if part.strip())
+    if not parts:
+        raise ValueError(f"{name} must list at least one executable")
+    return parts
+
+
 @dataclass(frozen=True)
 class BrainConfig:
     root_dir: Path = field(default_factory=lambda: Path(__file__).resolve().parents[2])
@@ -73,6 +83,12 @@ class BrainConfig:
     approval_ttl_seconds: int = 86400
     auth_token: str = ""
     require_auth: bool = True
+    sandbox_enabled: bool = True
+    sandbox_allowlist: tuple[str, ...] = ("python", "python3")
+    sandbox_timeout_sec: float = 10.0
+    sandbox_max_output_bytes: int = 20_000
+    sandbox_root: Path | None = None
+    offline: bool = False
 
     @classmethod
     def from_env(cls) -> "BrainConfig":
@@ -117,8 +133,10 @@ class BrainConfig:
                 capabilities=("reasoning", "summarization", "coding"),
             )
         )
+        offline = _bool_env("OSIRIS_BRAIN_OFFLINE", False)
         return cls(
-            providers=tuple(specs),
+            providers=() if offline else tuple(specs),
+            offline=offline,
             max_parallel=_int_env("OSIRIS_BRAIN_MAX_PARALLEL", 4, 1, 32),
             lease_seconds=_int_env("OSIRIS_BRAIN_LEASE_SECONDS", 300, 10, 86400),
             max_attempts=_int_env("OSIRIS_BRAIN_MAX_ATTEMPTS", 3, 1, 20),
@@ -129,4 +147,14 @@ class BrainConfig:
             approval_ttl_seconds=_int_env("OSIRIS_BRAIN_APPROVAL_TTL", 86400, 60, 2592000),
             auth_token=os.getenv("OSIRIS_BRAIN_TOKEN", "").strip(),
             require_auth=_bool_env("OSIRIS_BRAIN_REQUIRE_AUTH", True),
+            sandbox_enabled=_bool_env("OSIRIS_BRAIN_SANDBOX_ENABLED", True),
+            sandbox_allowlist=_allowlist_env("OSIRIS_BRAIN_SANDBOX_ALLOWLIST",
+                                             ("python", "python3")),
+            sandbox_timeout_sec=_float_env("OSIRIS_BRAIN_SANDBOX_TIMEOUT", 10.0, 0.1, 600.0),
+            sandbox_max_output_bytes=_int_env("OSIRIS_BRAIN_SANDBOX_MAX_OUTPUT",
+                                              20_000, 1, 1_000_000),
         )
+
+    @property
+    def sandbox_dir(self) -> Path:
+        return Path(self.sandbox_root or (self.sqlite_path.parent / "sandbox"))

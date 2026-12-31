@@ -171,7 +171,7 @@ class Planner:
             if not isinstance(raw, Mapping):
                 raise PlanningError("each planned task must be an object")
             if set(raw) - {"id", "kind", "title", "depends_on", "priority",
-                           "approval_action"}:
+                           "approval_action", "argv"}:
                 raise PlanningError("planned task contains unexpected fields")
             task_id = raw.get("id")
             if not isinstance(task_id, str) or not _TASK_ID.match(task_id):
@@ -200,8 +200,20 @@ class Planner:
             if approval_action is not None:
                 if approval_action not in APPROVAL_ACTIONS:
                     raise PlanningError("approval_action is not a gated action")
+            payload: dict[str, Any] = {}
+            argv = raw.get("argv")
+            if argv is not None:
+                if kind != "command":
+                    raise PlanningError("argv is only allowed for command tasks")
+                payload["argv"] = self._validate_argv(argv)
+            if kind == "command":
+                if approval_action != "run_command":
+                    raise PlanningError(
+                        "command tasks must be gated by the run_command approval")
+                if "argv" not in payload:
+                    raise PlanningError("command tasks require argv")
             tasks.append(PlannedTask(task_id, kind, title.strip(),
-                                     tuple(depends_on), priority, {},
+                                     tuple(depends_on), priority, payload,
                                      approval_action))
 
         planned_ids = {task.task_id for task in tasks}
@@ -213,6 +225,19 @@ class Planner:
                     raise PlanningError(f"unknown dependency {dep}")
         self._assert_acyclic(tasks)
         return tuple(tasks)
+
+    @staticmethod
+    def _validate_argv(argv: Any) -> list[str]:
+        if not isinstance(argv, list) or not 1 <= len(argv) <= 32:
+            raise PlanningError("argv must be a list of 1..32 strings")
+        cleaned: list[str] = []
+        for part in argv:
+            if not isinstance(part, str) or not part or len(part) > 512:
+                raise PlanningError("argv items must be 1..512 character strings")
+            if "\x00" in part:
+                raise PlanningError("argv must not contain NUL bytes")
+            cleaned.append(part)
+        return cleaned
 
     @staticmethod
     def _assert_acyclic(tasks: tuple[PlannedTask, ...]) -> None:
