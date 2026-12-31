@@ -8,8 +8,8 @@
 - **apps/autoearn/** — система автоматического поиска заказов, CRM, генерации откликов и учёта выплат (AUTO MONEY AI MAX).
 - **apps/all-source/** — агрегатор источников данных.
 - **platform/osiris-ultimate/** — нативный Android-клиент с локальным инференсом (llama.cpp / JNI) и HUD-интерфейсом.
-- **core/brain/** — единое ядро OSIRIS: планировщик, очередь задач с зависимостями, параллельный диспетчер, маршрутизатор моделей, память проекта, проверка результатов и Approval Gate. Контракты: [docs/architecture/BRAIN.md](docs/architecture/BRAIN.md).
-- **platform/autonomous-developer/** — автономный агент разработки с политиками безопасности и контролем аренды задач (исполняющая возможность платформы, не отдельный Brain).
+- **implementations/brain/** — единое ядро OSIRIS: планировщик, очередь задач с зависимостями, параллельный диспетчер, маршрутизатор моделей, память проекта, проверка результатов и Approval Gate. Контракты: [docs/architecture/BRAIN.md](docs/architecture/BRAIN.md).
+- **implementations/autonomous_developer/** — автономный агент разработки с политиками безопасности и контролем аренды задач (исполняющая возможность платформы, не отдельный Brain).
 - **platform/osiris-bridge/** — файловый протокол обмена сообщениями между узлами экосистемы.
 - **platform/rsln/** — десктопный ассистент и плагинная система.
 - **platform/osirisa/** — пайплайн обучения и валидации моделей.
@@ -18,10 +18,10 @@
 ## Запуск ядра OSIRIS
 
 ```bash
-pip install -r core/brain/requirements.txt
-python -m pytest core/brain/tests -q          # 70 тестов
+pip install -r implementations/brain/requirements.txt
+python -m pytest implementations/brain/tests -q          # 70 тестов
 export OSIRIS_BRAIN_TOKEN=change-me           # без токена изменяющие запросы закрыты
-python -m uvicorn core.brain.server:app --host 127.0.0.1 --port 8090
+python -m uvicorn implementations.brain.server:app --host 127.0.0.1 --port 8090
 ```
 
 Полный набор переменных окружения и ограничения текущей реализации — в [docs/architecture/BRAIN.md](docs/architecture/BRAIN.md).

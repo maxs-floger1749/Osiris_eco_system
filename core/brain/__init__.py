@@ -1,45 +1,34 @@
-from .agents import AgentRegistry, ModelAgent, StatusReportAgent, default_registry
-from .config import BrainConfig, ProviderSpec
-from .dispatch import Dispatcher, RunReport, TaskReport
-from .memory import BrainMemory
-from .orchestrator import BrainCore, BrainResult
-from .plan import Plan, PlannedTask, Planner, PlanningError
-from .router import ModelRouter, RouteResult
-from .store import (
-    ApprovalRequired,
-    BrainStore,
-    LeaseError,
-    ProjectMismatch,
-    ProjectNotFound,
-    TaskNotFound,
-)
-from .verification import ResultVerifier, VerificationResult
+"""Compatibility shim for the historical `core.brain` import path.
 
-__all__ = [
-    "AgentRegistry",
-    "ApprovalRequired",
-    "BrainConfig",
-    "BrainCore",
-    "BrainMemory",
-    "BrainResult",
-    "BrainStore",
-    "Dispatcher",
-    "LeaseError",
-    "ModelAgent",
-    "ModelRouter",
-    "Plan",
-    "PlannedTask",
-    "Planner",
-    "PlanningError",
-    "ProjectMismatch",
-    "ProjectNotFound",
-    "ProviderSpec",
-    "ResultVerifier",
-    "RouteResult",
-    "RunReport",
-    "StatusReportAgent",
-    "TaskNotFound",
-    "TaskReport",
-    "VerificationResult",
-    "default_registry",
-]
+The implementation moved to `implementations/brain`; nothing else should be added
+here. New code must import `implementations.brain`.
+"""
+from __future__ import annotations
+
+import importlib
+import sys
+
+_SUBMODULES = (
+    "agents",
+    "config",
+    "dispatch",
+    "guard",
+    "memory",
+    "orchestrator",
+    "plan",
+    "router",
+    "server",
+    "store",
+    "verification",
+)
+
+for _name in _SUBMODULES:
+    try:
+        sys.modules[f"{__name__}.{_name}"] = importlib.import_module(
+            f"implementations.brain.{_name}"
+        )
+    except ImportError:  # optional boundary dependencies (fastapi/uvicorn)
+        pass
+
+from implementations.brain import *  # noqa: F401,F403,E402
+from implementations.brain import __all__  # noqa: F401,E402

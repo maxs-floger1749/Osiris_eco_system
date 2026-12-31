@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from core.brain.verification import ResultVerifier
+from implementations.brain.verification import ResultVerifier
 
 GOOD_OUTPUT = "Подтверждённый анализ цели проекта: определены три шага и их риски."
 FAKE_KEY = "sk-" + "a" * 32

@@ -6,8 +6,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 import support  # noqa: E402
-from core.brain.agents import AgentRegistry, StatusReportAgent  # noqa: E402
-from core.brain.plan import Planner, PlanningError  # noqa: E402
+from implementations.brain.agents import AgentRegistry, StatusReportAgent  # noqa: E402
+from implementations.brain.plan import Planner, PlanningError  # noqa: E402
 
 
 class PlannerTestCase(unittest.TestCase):

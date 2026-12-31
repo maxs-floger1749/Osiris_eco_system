@@ -5,8 +5,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 import support  # noqa: E402
-from core.brain.config import ProviderSpec  # noqa: E402
-from core.brain.router import (  # noqa: E402
+from implementations.brain.config import ProviderSpec  # noqa: E402
+from implementations.brain.router import (  # noqa: E402
     ModelRouter,
     RouterError,
     validated_endpoint,

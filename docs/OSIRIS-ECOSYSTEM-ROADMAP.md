@@ -29,20 +29,20 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 ## 3. Master workstreams
 
 ### A. Shared Brain, orchestration, and memory
-- [x] COMPLETE (2026-12-31) — Inventory all existing Brain, orchestrator, planner, router, and memory implementations across the source projects. Evidence: `core/brain/` (single Brain prototype), `apps/osiris/src/assistant/` + `src/lib/assistant-runtime.ts` (TypeScript assistant), `platform/autonomous-developer/` (repository worker with its own state store), `apps/autoearn/core/brain.py` (domain analysis helper, not a coordinator). Recorded in [BRAIN.md](architecture/BRAIN.md) §1.
+- [x] COMPLETE (2026-12-31) — Inventory all existing Brain, orchestrator, planner, router, and memory implementations across the source projects. Evidence: `implementations/brain/` (single Brain prototype), `apps/osiris/src/assistant/` + `src/lib/assistant-runtime.ts` (TypeScript assistant), `implementations/autonomous_developer/` (repository worker with its own state store), `apps/autoearn/core/brain.py` (domain analysis helper, not a coordinator). Recorded in [BRAIN.md](architecture/BRAIN.md) §1.
 - [x] COMPLETE (2026-12-31) — Define canonical Brain orchestration contracts and module boundaries. Evidence: [BRAIN.md](architecture/BRAIN.md) module contract table and lifecycle sections.
-- [ ] NOT STARTED — Compare the CodeAgent Mobile `osiris-memory` project with existing `core/brain/` and OSIRIS assistant runtime; document provenance and compatibility. Blocker: that archive is not present in this repository.
-- [x] COMPLETE (2026-12-31) — Select or adapt one canonical memory interface; prevent duplicate competing memory stores. Evidence: `core/brain/memory.py` is the only memory implementation; approval records live in `core/brain/store.py` and `BrainMemory.request_approval`/`list_approvals` delegate to it, so no second approval store exists.
+- [ ] NOT STARTED — Compare the CodeAgent Mobile `osiris-memory` project with existing `implementations/brain/` and OSIRIS assistant runtime; document provenance and compatibility. Blocker: that archive is not present in this repository.
+- [x] COMPLETE (2026-12-31) — Select or adapt one canonical memory interface; prevent duplicate competing memory stores. Evidence: `implementations/brain/memory.py` is the only memory implementation; approval records live in `implementations/brain/store.py` and `BrainMemory.request_approval`/`list_approvals` delegate to it, so no second approval store exists.
 - [~] IN PROGRESS (2026-12-31) — Implement project memory: goals, requirements, decisions, rejected options, constraints, task state, artifacts, and provenance. Partial: goals, decisions, task state, artifacts and model provenance are stored and project-scoped. Requirements, rejected options, and constraint records are not modelled yet.
-- [x] COMPLETE (2026-12-31) — Add context retrieval, retention controls, export, and user-directed deletion workflows. Evidence: `BrainMemory.recall_relevant`, `export_project`, `delete_project`; `GET /export` and `POST /memory/delete` (confirmation required); tests `core/brain/tests/test_memory.py`.
-- [x] COMPLETE (2026-12-31) — Add tests for memory consistency, access control, and recovery. Evidence: `core/brain/tests/test_memory.py`, `test_store.py`, `test_approvals.py`, `test_dispatch.py` (70 tests, run locally).
+- [x] COMPLETE (2026-12-31) — Add context retrieval, retention controls, export, and user-directed deletion workflows. Evidence: `BrainMemory.recall_relevant`, `export_project`, `delete_project`; `GET /export` and `POST /memory/delete` (confirmation required); tests `implementations/brain/tests/test_memory.py`.
+- [x] COMPLETE (2026-12-31) — Add tests for memory consistency, access control, and recovery. Evidence: `implementations/brain/tests/test_memory.py`, `test_store.py`, `test_approvals.py`, `test_dispatch.py` (70 tests, run locally).
 
 ### B. Model Router and model independence
-- [x] COMPLETE (2026-12-31) — Remove mandatory dependency on a single LLaMA server from the system architecture. Evidence: `core/brain/router.py` treats every provider, including the local OpenAI-compatible endpoint, as optional; `core/brain/tests/test_dispatch.py` and `test_orchestrator.py` run the full goal→plan→run loop with no model provider at all.
+- [x] COMPLETE (2026-12-31) — Remove mandatory dependency on a single LLaMA server from the system architecture. Evidence: `implementations/brain/router.py` treats every provider, including the local OpenAI-compatible endpoint, as optional; `implementations/brain/tests/test_dispatch.py` and `test_orchestrator.py` run the full goal→plan→run loop with no model provider at all.
 - [x] COMPLETE (2026-12-31) — Define a provider-neutral model/tool adapter contract. Evidence: `ProviderAdapter` protocol with `GeminiAdapter` and `OpenAICompatibleAdapter`; agents and planner depend only on `ModelRouter.complete`.
 - [~] IN PROGRESS (2026-12-31) — Support local, self-hosted, and permitted external model backends. Partial: Gemini and OpenAI-compatible (including local Ollama/vLLM) adapters exist and are tested with injected transports. No additional vendor SDKs are integrated.
 - [x] COMPLETE (2026-12-31) — Add task-based routing for coding, reasoning, research, image generation, presentation creation, speech, and verification. Evidence: capability tags (`reasoning`, `planning`, `coding`, `research`, `verification`, `summarization`) route analysis/research/coding/planning/summarization/verification tasks; image, presentation and speech capabilities are not yet defined.
-- [x] COMPLETE (2026-12-31) — Add capability registry, health checks, fallback, timeouts, and graceful degradation. Evidence: `ModelRouter.health_snapshot`, failure thresholds with cool-down, two attempts per provider, per-provider timeouts and response-size limits; tests `core/brain/tests/test_router.py`.
+- [x] COMPLETE (2026-12-31) — Add capability registry, health checks, fallback, timeouts, and graceful degradation. Evidence: `ModelRouter.health_snapshot`, failure thresholds with cool-down, two attempts per provider, per-provider timeouts and response-size limits; tests `implementations/brain/tests/test_router.py`.
 - [ ] NOT STARTED — Track licensing, cost, quotas, privacy, latency, hardware requirements, and availability.
 - [ ] NOT STARTED — Establish free-first selection without bypassing service restrictions or assuming unlimited free usage.
 - [ ] NOT STARTED — Add reproducible benchmark tasks and routing evaluation.
@@ -236,10 +236,10 @@ Implementation must proceed in dependency-aware phases rather than attempting al
 ### 9.1 Evidence-based repository snapshot (2026-12-30)
 
 Inspected on the `main` branch:
-- The repository contains `apps/osiris/`, `apps/autoearn/`, `apps/all-source/`, `platform/`, `core/brain/`, `infrastructure/`, and the governance documents.
+- The repository contains `apps/osiris/`, `apps/autoearn/`, `apps/all-source/`, `platform/`, `implementations/brain/`, `infrastructure/`, and the governance documents.
 - `apps/osiris/` is a Next.js 16 / TypeScript application whose README describes an OSINT intelligence dashboard and whose package manifest defines build, lint, and Vitest scripts. This is a substantial application base, but it is not by itself the complete OSIRIS collaborative ecosystem.
-- `core/brain/` now contains the unified Brain: durable project/task store with dependency graph, leases, fencing tokens, retries and recovery; project-scoped memory with export/delete; provider-neutral model router with capability routing and health cool-down; validated planner; agent registry; deterministic result verifier; parallel dispatcher; atomic single-use approval gate; token-authenticated FastAPI boundary; and 70 automated tests. It is an integrated, tested vertical slice, not yet a production-ready multi-host service (see [BRAIN.md](architecture/BRAIN.md) §9).
-- `apps/osiris/src/assistant/` and `src/lib/assistant-runtime.ts` indicate a separate assistant implementation. It must be audited and reconciled with `core/brain/` before either is expanded as the canonical brain.
+- `implementations/brain/` now contains the unified Brain: durable project/task store with dependency graph, leases, fencing tokens, retries and recovery; project-scoped memory with export/delete; provider-neutral model router with capability routing and health cool-down; validated planner; agent registry; deterministic result verifier; parallel dispatcher; atomic single-use approval gate; token-authenticated FastAPI boundary; and 70 automated tests. It is an integrated, tested vertical slice, not yet a production-ready multi-host service (see [BRAIN.md](architecture/BRAIN.md) §9).
+- `apps/osiris/src/assistant/` and `src/lib/assistant-runtime.ts` indicate a separate assistant implementation. It must be audited and reconciled with `implementations/brain/` before either is expanded as the canonical brain.
 - `apps/osiris/intel/` contains a separate service and test file. Its role and integration contract need verification.
 - `infrastructure/docker-compose.yml` describes Postgres, OSIRIS, Intel, Autoearn, and All-source services. The repository-level CI workflow currently defines conditional tests for OSIRIS, Autoearn, autonomous-developer, and All-source; it does not establish full ecosystem build, integration, security, or deployment validation.
 - The Compose file references `infrastructure/.env` and All-source backend/frontend build contexts. The expected environment template and those exact build paths were not confirmed in the inspected directory listings. Validate these paths before treating the Compose stack as runnable.
@@ -250,7 +250,7 @@ Inspected on the `main` branch:
 
 #### Phase 0 — Baseline audit and reproducible builds
 - [ ] NOT STARTED — Inventory allowed files and modules without accessing prohibited paths.
-- [ ] NOT STARTED — Audit `core/brain/`, `apps/osiris/src/assistant/`, `assistant-runtime.ts`, model integrations, memory stores, and approval code.
+- [ ] NOT STARTED — Audit `implementations/brain/`, `apps/osiris/src/assistant/`, `assistant-runtime.ts`, model integrations, memory stores, and approval code.
 - [ ] NOT STARTED — Reconcile Compose build contexts, environment templates, service ports, and health checks.
 - [ ] NOT STARTED — Run and record per-module lint, unit tests, type checks, and builds in a safe environment.
 - [ ] NOT STARTED — Establish module ownership, dependency map, source provenance, and baseline CI coverage.
@@ -258,11 +258,11 @@ Inspected on the `main` branch:
 
 #### Phase 1 — Secure OSIRIS foundation
 - [x] COMPLETE (2026-12-31) — Define versioned contracts for identity/session, projects, tasks, events, memory, model calls, tools, and approvals. Evidence: [BRAIN.md](architecture/BRAIN.md) §2–§7 documents the project/task/event/memory/approval contracts and the HTTP surface. Identity/session contracts remain minimal (single API token).
-- [x] COMPLETE (2026-12-31) — Select the canonical Brain and memory implementation after the Phase 0 comparison. Evidence: `core/brain/orchestrator.BrainCore` is the single coordinator; `core/brain/memory.BrainMemory` is the single memory store.
+- [x] COMPLETE (2026-12-31) — Select the canonical Brain and memory implementation after the Phase 0 comparison. Evidence: `implementations/brain/orchestrator.BrainCore` is the single coordinator; `implementations/brain/memory.BrainMemory` is the single memory store.
 - [~] IN PROGRESS (2026-12-31) — Implement authenticated API boundaries, authorization, audit events, secret handling, and least-privilege service identities. Partial: token-authenticated HTTP boundary with constant-time comparison, per-project authorization, hash-linked audit log, credential redaction, and fail-closed behaviour when no token is configured. Multi-user identity, session revocation, and per-service credentials are not implemented.
 - [~] IN PROGRESS (2026-12-31) — Implement durable task state, idempotency, retries, cancellation, and recovery. Partial: durable SQLite state, atomic claims with fencing tokens, dependency gating, bounded retries with backoff, cancellation, pause, and expired-lease recovery are implemented and tested. Idempotency keys for external side effects are not implemented.
-- [x] COMPLETE (2026-12-31) — Implement explicit approval records with action scope, requester, expiry, decision, and execution-time revalidation; keyword detection alone is insufficient. Evidence: `brain_approvals` stores action, SHA-256 scope hash, details, status, requester-independent `decided_by`, expiry; `BrainStore.claim_task` revalidates action and scope inside the claim transaction and consumes the record once. Tests: `core/brain/tests/test_approvals.py`, `test_dispatch.py`.
-- [ ] NOT STARTED — Add sandboxed execution boundaries and untrusted-input handling. Partial mitigation only: the Brain executes no code, and `platform/autonomous-developer` stages text changes in an ephemeral no-follow workspace; there is still no OS/container sandbox for test execution.
+- [x] COMPLETE (2026-12-31) — Implement explicit approval records with action scope, requester, expiry, decision, and execution-time revalidation; keyword detection alone is insufficient. Evidence: `brain_approvals` stores action, SHA-256 scope hash, details, status, requester-independent `decided_by`, expiry; `BrainStore.claim_task` revalidates action and scope inside the claim transaction and consumes the record once. Tests: `implementations/brain/tests/test_approvals.py`, `test_dispatch.py`.
+- [ ] NOT STARTED — Add sandboxed execution boundaries and untrusted-input handling. Partial mitigation only: the Brain executes no code, and `implementations/autonomous_developer` stages text changes in an ephemeral no-follow workspace; there is still no OS/container sandbox for test execution.
 
 #### Phase 2 — Model and tool independence
 - [ ] NOT STARTED — Define provider-neutral adapters and capability descriptors.
@@ -379,28 +379,28 @@ The GitHub search is a rolling discovery process, not a literal exhaustive scan 
 
 ### 2026-12-31 — Unified Brain vertical slice implemented
 
-Implemented and tested the shared orchestration loop described in §9.3, inside the existing `core/brain/` package: project creation (1), persisted specification/decisions/tasks/evidence (2), bounded task routing to an available model (3), resumable progress reporting (5), and a consequential action blocked pending explicit approval (6). Item 4 is only partly satisfied: a worker produces an artifact and a verification report, but it runs in-process and there is no OS/container sandbox for code execution. No new runtime dependency was added to the core: the store, memory, planner, dispatcher, verifier, and router use the Python standard library; FastAPI/uvicorn were already required by the HTTP boundary.
+Implemented and tested the shared orchestration loop described in §9.3, inside the existing `implementations/brain/` package: project creation (1), persisted specification/decisions/tasks/evidence (2), bounded task routing to an available model (3), resumable progress reporting (5), and a consequential action blocked pending explicit approval (6). Item 4 is only partly satisfied: a worker produces an artifact and a verification report, but it runs in-process and there is no OS/container sandbox for code execution. No new runtime dependency was added to the core: the store, memory, planner, dispatcher, verifier, and router use the Python standard library; FastAPI/uvicorn were already required by the HTTP boundary.
 
 Changed and added modules:
 
-- `core/brain/store.py` — projects, dependency-aware task queue, atomic claims, monotonic fencing tokens, bounded retries with backoff, expired-lease recovery, cascading blocks, single-use approval gate, pause control, hash-linked audit log, legacy approvals migration.
-- `core/brain/memory.py` — single project-scoped memory with decisions, artifacts, relevance recall, export, deletion, and credential redaction.
-- `core/brain/router.py` — provider-neutral adapters, capability routing, health cool-down, endpoint validation, response-size limits.
-- `core/brain/plan.py` — model-backed plan validation and deterministic fallback plan.
-- `core/brain/agents.py` — specialised model agents plus deterministic status agent and a thread-safe registry.
-- `core/brain/verification.py` — deterministic acceptance checks before a result is stored.
-- `core/brain/dispatch.py` — parallel execution under leases with dependency ordering, retries, approval gating, and artifact recording.
-- `core/brain/orchestrator.py` — `BrainCore` single entry point (goal intake, run, approvals, status, export/delete).
-- `core/brain/guard.py`, `core/brain/config.py`, `core/brain/server.py` — policy classification, redaction, constant-time auth, validated runtime configuration, token-authenticated API with project scoping.
-- `core/brain/tests/` — 70 tests covering queue atomicity, concurrency, dependency order, retries, recovery, isolation, approval scope and single use, audit tampering, parallel execution, planner validation, router fallback/health, verification, end-to-end goal execution, and the HTTP API.
-- `platform/autonomous-developer/` — fixed four stale tests that still described the pre-hardening lease API, corrected protected-path validation order, and replaced the placeholder orchestrator with a cycle that really claims tasks and stages validated files (blocking for human review when no reviewed adapter exists). 79 tests pass.
+- `implementations/brain/store.py` — projects, dependency-aware task queue, atomic claims, monotonic fencing tokens, bounded retries with backoff, expired-lease recovery, cascading blocks, single-use approval gate, pause control, hash-linked audit log, legacy approvals migration.
+- `implementations/brain/memory.py` — single project-scoped memory with decisions, artifacts, relevance recall, export, deletion, and credential redaction.
+- `implementations/brain/router.py` — provider-neutral adapters, capability routing, health cool-down, endpoint validation, response-size limits.
+- `implementations/brain/plan.py` — model-backed plan validation and deterministic fallback plan.
+- `implementations/brain/agents.py` — specialised model agents plus deterministic status agent and a thread-safe registry.
+- `implementations/brain/verification.py` — deterministic acceptance checks before a result is stored.
+- `implementations/brain/dispatch.py` — parallel execution under leases with dependency ordering, retries, approval gating, and artifact recording.
+- `implementations/brain/orchestrator.py` — `BrainCore` single entry point (goal intake, run, approvals, status, export/delete).
+- `implementations/brain/guard.py`, `implementations/brain/config.py`, `implementations/brain/server.py` — policy classification, redaction, constant-time auth, validated runtime configuration, token-authenticated API with project scoping.
+- `implementations/brain/tests/` — 70 tests covering queue atomicity, concurrency, dependency order, retries, recovery, isolation, approval scope and single use, audit tampering, parallel execution, planner validation, router fallback/health, verification, end-to-end goal execution, and the HTTP API.
+- `implementations/autonomous_developer/` — fixed four stale tests that still described the pre-hardening lease API, corrected protected-path validation order, and replaced the placeholder orchestrator with a cycle that really claims tasks and stages validated files (blocking for human review when no reviewed adapter exists). 79 tests pass.
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest core/brain/tests -q` → 70 passed.
-- `python -m unittest discover -s core/brain/tests -t core/brain/tests -q` → 70 tests OK.
-- `cd platform/autonomous-developer && python -m pytest -q` → 79 passed, 13 subtests passed (previously 4 failed).
-- `python -m uvicorn core.brain.server:app` + curl: `/health` returns provider health; `/goals` plans a goal; `/run` executes it; an unauthenticated `/goals` request returns 401.
+- `python -m pytest implementations/brain/tests -q` → 70 passed.
+- `python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests -q` → 70 tests OK.
+- `cd implementations/autonomous_developer && python -m pytest -q` → 79 passed, 13 subtests passed (previously 4 failed).
+- `python -m uvicorn implementations.brain.server:app` + curl: `/health` returns provider health; `/goals` plans a goal; `/run` executes it; an unauthenticated `/goals` request returns 401.
 - `python -m osiris_autonomous_developer --db <tmp> cycle` → claims and blocks the task with an explicit reason; audit chain valid.
 
 Known limitations recorded in [BRAIN.md](architecture/BRAIN.md) §9: in-process threading only, no multi-host worker pool, deterministic (not semantic) verification, lexical memory retrieval, no streaming/WebSocket transport, no idempotency keys for external side effects.

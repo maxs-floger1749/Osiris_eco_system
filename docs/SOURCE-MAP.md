@@ -7,14 +7,14 @@ Original repositories remain authoritative until a reviewed migration is complet
 | OSIRIS | https://github.com/maxs-floger1749/OSIRIS | `apps/osiris/` | Partial: main UI, selected components/libraries/API routes, assistant core, Intel service and docs |
 | OSIRIS-Ultimate | https://github.com/maxs-floger1749/OSIRIS-Ultimate | `platform/osiris-ultimate/` | Partial: Gradle config, manifest, selected Kotlin files, HUD asset and test |
 | OSIRIS-BRIDGE | https://github.com/maxs-floger1749/OSIRIS-BRIDGE | `platform/osiris-bridge/` | Docs only; private inbox/outbox excluded |
-| OSIRIS-AUTONOMOUS-DEVELOPER | https://github.com/maxs-floger1749/OSIRIS-AUTONOMOUS-DEVELOPER | `platform/autonomous-developer/` | Partial: Python package, tests, policies, roadmap and operations docs |
+| OSIRIS-AUTONOMOUS-DEVELOPER | https://github.com/maxs-floger1749/OSIRIS-AUTONOMOUS-DEVELOPER | `implementations/autonomous_developer/` | Partial: Python package, tests, policies, roadmap and operations docs |
 | Autoearn | https://github.com/maxs-floger1749/Autoearn | `apps/autoearn/` | Partial: app, CRM, AI/core/agent modules and tests |
 | All_source | https://github.com/maxs-floger1749/All_source | `apps/all-source/` | Partial: FastAPI backend, React/Vite frontend, Docker, Alembic and docs |
 | RSLN | https://github.com/maxs-floger1749/RSLN | `platform/rsln/` | Partial: assistant, GUI, command strategy, configuration and utility modules |
 | Osirisa | https://github.com/maxs-floger1749/Osirisa | `platform/osirisa/` | Partial: training scripts, requirements, docs and launcher |
 | OSIRIS-CORE | https://github.com/maxs-floger1749/OSIRIS-CORE | External link only | Blocked by source-project safety boundary; no archives downloaded or unpacked |
 
-`core/brain/` is not imported from any source repository: it is the in-repository Brain module documented in [architecture/BRAIN.md](architecture/BRAIN.md). It therefore has no upstream commit to record, and it is excluded from the source-provenance table above.
+`implementations/brain/` is not imported from any source repository: it is the in-repository Brain module documented in [architecture/BRAIN.md](architecture/BRAIN.md). It therefore has no upstream commit to record, and it is excluded from the source-provenance table above.
 
 TitanOS is explicitly excluded from OSIRIS. Its previously imported files were removed from this destination after the owner's direction; the original `maxs-floger1749/TitanOS` repository remains untouched and is not an OSIRIS dependency.\n\n## Status vocabulary
 

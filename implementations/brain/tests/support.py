@@ -9,10 +9,10 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.brain.agents import AgentRegistry, StatusReportAgent  # noqa: E402
-from core.brain.config import BrainConfig, ProviderSpec  # noqa: E402
-from core.brain.orchestrator import BrainCore  # noqa: E402
-from core.brain.router import ModelRouter  # noqa: E402
+from implementations.brain.agents import AgentRegistry, StatusReportAgent  # noqa: E402
+from implementations.brain.config import BrainConfig, ProviderSpec  # noqa: E402
+from implementations.brain.orchestrator import BrainCore  # noqa: E402
+from implementations.brain.router import ModelRouter  # noqa: E402
 
 ALL_CAPABILITIES = ("reasoning", "planning", "coding", "research",
                     "verification", "summarization")

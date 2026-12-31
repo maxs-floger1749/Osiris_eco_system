@@ -26,9 +26,9 @@ Before making changes, read:
 
 ## Core brain (single coordinator)
 
-- `core/brain/` is the one Brain, memory, task queue, planner, router, dispatcher and approval gate. Do not add a competing implementation; extend these modules.
+- `implementations/brain/` is the one Brain, memory, task queue, planner, router, dispatcher and approval gate. Do not add a competing implementation; extend these modules.
 - Contracts, environment variables and known limitations: `docs/architecture/BRAIN.md`.
-- Tests (no network, no model provider required): `python -m pytest core/brain/tests -q` or `python -m unittest discover -s core/brain/tests -t core/brain/tests -q`.
+- Tests (no network, no model provider required): `python -m pytest implementations/brain/tests -q` or `python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests -q`.
 - The HTTP boundary needs `OSIRIS_BRAIN_TOKEN`; without it, mutating endpoints return 503 by design.
 
 ## Collaboration rules

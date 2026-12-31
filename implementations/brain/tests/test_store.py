@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from core.brain.store import (
+from implementations.brain.store import (
     ApprovalRequired,
     BrainStore,
     LeaseError,

@@ -12,7 +12,7 @@ try:
 except ImportError:  # pragma: no cover - optional dependency
     TestClient = None
 
-from core.brain import server  # noqa: E402
+from implementations.brain import server  # noqa: E402
 
 TOKEN = "test-token"
 HEADERS = {"X-Osiris-Token": TOKEN}

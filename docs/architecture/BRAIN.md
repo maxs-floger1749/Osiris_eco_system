@@ -1,15 +1,15 @@
 # OSIRIS Brain — canonical orchestration contracts
 
 **Status:** implemented and tested vertical slice (2026-12-31)
-**Module:** `core/brain/`
+**Module:** `implementations/brain/`
 **Charter alignment:** [OSIRIS Charter](OSIRIS-CHARTER.md) §4.1 (Brain, planning, memory), §6 (modularity), §7 (security and approvals)
 
 ## 1. What the Brain is
 
-`core/brain` is the single coordinator of the ecosystem. It owns one durable
+`implementations/brain` is the single coordinator of the ecosystem. It owns one durable
 store, one memory, one model router, one planner, one agent registry, one
 verifier, and one dispatcher. `apps/osiris/src/assistant/` and
-`platform/autonomous-developer/` remain separate capabilities; neither defines a
+`implementations/autonomous_developer/` remain separate capabilities; neither defines a
 competing Brain, queue, or memory store. The autonomous developer keeps its own
 task-state service for repository work and is treated as a replaceable execution
 capability of the platform.
@@ -106,12 +106,12 @@ Token-protected: `POST /think`, `POST /projects`,
 ## 8. Running and testing
 
 ```bash
-pip install -r core/brain/requirements.txt pytest httpx
-python -m pytest core/brain/tests -q
-python -m unittest discover -s core/brain/tests -t core/brain/tests -q
+pip install -r implementations/brain/requirements.txt pytest httpx
+python -m pytest implementations/brain/tests -q
+python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests -q
 
 export OSIRIS_BRAIN_TOKEN=change-me
-python -m uvicorn core.brain.server:app --host 127.0.0.1 --port 8090
+python -m uvicorn implementations.brain.server:app --host 127.0.0.1 --port 8090
 ```
 
 ## 9. Known limitations

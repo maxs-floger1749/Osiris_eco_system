@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 import support  # noqa: E402
-from core.brain.plan import Plan, PlannedTask  # noqa: E402
+from implementations.brain.plan import Plan, PlannedTask  # noqa: E402
 
 OUTPUT = "Проверенный результат задачи: собраны шаги, риски и зависимости проекта."
 

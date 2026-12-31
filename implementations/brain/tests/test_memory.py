@@ -5,8 +5,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from core.brain.memory import BrainMemory
-from core.brain.store import BrainStore
+from implementations.brain.memory import BrainMemory
+from implementations.brain.store import BrainStore
 
 FAKE_GOOGLE_KEY = "AIza" + "b" * 35
 
