@@ -254,7 +254,7 @@ Inspected on the `main` branch:
 - [ ] NOT STARTED — Reconcile Compose build contexts, environment templates, service ports, and health checks.
 - [ ] NOT STARTED — Run and record per-module lint, unit tests, type checks, and builds in a safe environment.
 - [ ] NOT STARTED — Establish module ownership, dependency map, source provenance, and baseline CI coverage.
-- [ ] NOT STARTED — Produce a gap report with verified, partial, missing, and blocked capabilities.
+- [x] COMPLETE (2026-12-31) — Produce a gap report with verified, partial, missing, and blocked capabilities. Evidence: `docs/CAPABILITY-GAP-REPORT.md`, built only from commands that were run this session (brain 550 tests, autonomous_developer 79, all-source 5, autoearn 5, rsln 12, web app 41 passing / 6 files failing on 183 missing modules) plus `node tools/missing-imports.mjs`, whose snapshot `apps/osiris/tools/missing-imports.json` is enforced by `src/lib/imports-ratchet.test.ts` so the missing set can only shrink. Android and training are recorded as blocked with the missing toolchain named, not as done.
 
 #### Phase 1 — Secure OSIRIS foundation
 - [x] COMPLETE (2026-12-31) — Define versioned contracts for identity/session, projects, tasks, events, memory, model calls, tools, and approvals. Evidence: [BRAIN.md](architecture/BRAIN.md) §2–§7 documents the project/task/event/memory/approval contracts and the HTTP surface. Identity/session contracts remain minimal (single API token).
@@ -499,6 +499,35 @@ clients, discovery, wearable integration, charts and confidence scoring do not.
 Browser-assisted research, wearable data and hosting decisions remain blocked or
 not started. Full limitations: [BRAIN.md](architecture/BRAIN.md) §9 and
 [SECURITY-MODEL.md](architecture/SECURITY-MODEL.md) §5.
+
+### 2026-12-31 — Revived the RSLN assistant and counted the web app's gaps
+
+Seventeenth round.
+
+- `platform/rsln/assistant_core.py` was a 2-byte stub, so `facade.AssistantFacade`
+  could not be imported and the whole legacy assistant was dead code. It is now a
+  thin client of the single Brain — knowledge, notes, reminders, alarms and
+  calendar entries in `BrainCore.memory`, free-form commands through
+  `BrainCore.think` — rather than a second assistant with its own storage. Speech
+  capture raises `AssistantUnavailable` instead of returning a fabricated
+  transcript.
+- Fixed two syntax errors that made `command_strategies.py` unimportable and cut
+  the chat transcript that had been pasted into the end of that module; its stray
+  `EventObserver` class is restored as `observer.py`, which the legacy package
+  actually imports.
+- `apps/osiris` was missing `public/vendor/maplibre/`, so the map worker 404s and
+  the basemap never loads; regenerated from the installed package. Added
+  `src/lib/stealthFetch.ts`, imported by three production routes and absent: it
+  identifies itself with the OSIRIS User-Agent and does not spoof a browser or
+  retry around a 429, because the repository forbids evading rate limits.
+- Recorded the remaining hole instead of guessing at it: 183 of the web app's own
+  modules are absent, six test files cannot import, and `next build` cannot
+  succeed. `tools/missing-imports.mjs` lists them and
+  `src/lib/imports-ratchet.test.ts` fails on any new import of a missing file.
+
+Verification: rsln 12 tests, `stealthFetch.test.ts` 7 (real local HTTP server),
+middleware 4, import ratchet 2; web suite 41 passed / 6 files failing on missing
+modules; brain suite still 550.
 
 ### 2026-12-31 — Read-only API tokens
 
