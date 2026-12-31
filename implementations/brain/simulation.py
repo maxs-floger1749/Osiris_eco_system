@@ -904,6 +904,10 @@ def scenario_economics(tmp: Path) -> ScenarioResult:
     result.add("work_is_parked_not_lost",
                budget["spent"]["cost"] > 0.0 and run["completed"] == 1
                and brain.store.task_counts("alpha")["queued"] == 1, budget["spent"])
+    parked = next(task for task in brain.store.list_tasks("alpha")
+                  if task["status"] == "queued")
+    result.add("parked_work_keeps_its_attempts_free",
+               parked["attempts"] == 0, parked["attempts"])
     result.add("budget_reports_overrun_after_quota_stop",
                budget["over_budget"] is True and budget["remaining"] < 0.0,
                budget.get("remaining"))

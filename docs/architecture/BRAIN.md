@@ -51,7 +51,7 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `fitness` | Validated training journal, weekly aggregates, personal bests, least-squares trend, acute/chronic load band, CSV export | Give medical advice |
 | `backup` | Verified database backups: SQLite backup API (WAL included), manifest with sha256/size/row counts, integrity check, confirmed restore that keeps a safety copy | Restore without confirmation or accept an unverified file |
 | `catalog` | Capability provenance (kind, version, licence, source URL), injection screening, offline discovery from a local index, weighted assessment of price/quota/reliability, trial evidence digests, status flow `screened → trialled → approved/rejected` | Approve a capability that has not passed a sandbox trial |
-| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, worker pool, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 232 invariants across 27 scenarios | Reach the network or touch a real project database |
+| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, worker pool, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 233 invariants across 27 scenarios | Reach the network or touch a real project database |
 
 ## 3. Task lifecycle
 
@@ -66,6 +66,11 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
   task and every dependent task are `blocked`, so the queue cannot spin.
 - `recover_expired_leases` requeues work abandoned by a crashed worker, which is
   what makes restarts safe.
+- A worker that finds the project budget already spent does not start the agent:
+  it calls `store.release_claim`, which returns the task to `queued`, refunds the
+  attempt the claim consumed and appends `task_released`, so a budget stop never
+  burns a retry. The run reports `skipped_budget` per task and stops with
+  `quota_exceeded`.
 - Cancelling a running task deletes its lease, so the worker's `finish_task`
   fails the fencing check and the agent's result is thrown away: the task stays
   `cancelled`, nothing is written to memory, and the run reports `lease_lost`
@@ -353,7 +358,8 @@ inside the sandbox with the limits above.
   above), so an approved trial is not a safety proof.
 - Spend is estimated from character counts (`len/4` tokens), recorded per model
   call, and enforced per project (`OSIRIS_BRAIN_MAX_COST_PER_PROJECT`) by stopping
-  the run with `stop_reason: quota_exceeded`; there is no token-count quota and no
+  the run with `stop_reason: quota_exceeded`. The cap is checked between batches
+  and again before each claimed task runs, so at most one batch can overshoot; there is no token-count quota and no
   provider-reported billing reconciliation.
 - The offline outbox shares the server SQLite file: a real device would keep its
   own database, and nothing schedules flushes or backs off exponentially.

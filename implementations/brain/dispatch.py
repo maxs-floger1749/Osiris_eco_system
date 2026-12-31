@@ -139,8 +139,11 @@ class Dispatcher:
                 report.reports.append(task_report)
                 executed += 1
         if not report.stop_reason:
-            report.stop_reason = "budget_exhausted" if executed >= int(max_tasks) \
-                else "no_ready_tasks"
+            if any(item.status == "skipped_budget" for item in report.reports):
+                report.stop_reason = "quota_exceeded"
+            else:
+                report.stop_reason = "budget_exhausted" if executed >= int(max_tasks) \
+                    else "no_ready_tasks"
         return report
 
     def _partition_by_approval(
@@ -212,6 +215,9 @@ class Dispatcher:
         stop_heartbeat = self._start_heartbeat(project_id, task_id, owner,
                                                fencing_token)
         try:
+            if self._quota_exhausted(project_id):
+                return self._release_for_budget(project_id, task, owner,
+                                                fencing_token)
             agent = self.registry.get(task["kind"])
             context = self._context(project_id, task, goal)
             result, verification = self._run_with_repair(
@@ -318,6 +324,18 @@ class Dispatcher:
             except (TypeError, ValueError):
                 continue
             self.store.record_usage(project_id, provider, tokens, cost, task_id)
+
+    def _release_for_budget(self, project_id: str, task: dict[str, Any],
+                            owner: str, fencing_token: int) -> TaskReport:
+        """Give a claimed task back untouched once the project budget is gone."""
+        try:
+            self.store.release_claim(project_id, task["task_id"], owner,
+                                     fencing_token, reason="project budget exhausted")
+        except (LeaseError, StoreError, TaskNotFound, ProjectMismatch):
+            return TaskReport(task["task_id"], "lease_lost", task["attempts"],
+                              "project budget exhausted")
+        return TaskReport(task["task_id"], "skipped_budget", task["attempts"],
+                          "project budget exhausted")
 
     def _fail(self, project_id: str, task: dict[str, Any], owner: str,
               fencing_token: int, error: str,

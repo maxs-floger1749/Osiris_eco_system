@@ -919,6 +919,53 @@ class BrainStore:
                     })
         return {"requeued": requeued, "blocked": blocked}
 
+    def release_claim(self, project_id: str, task_id: str, owner: str,
+                      fencing_token: int, reason: str = "") -> dict[str, Any]:
+        """Return a claimed task to the queue and undo the claim's attempt.
+
+        Claiming counts an attempt; releasing before any work means the worker
+        never used it. Without the refund a project that keeps hitting its
+        budget cap would exhaust ``max_attempts`` and block healthy tasks.
+        """
+        project_id = _require_id(project_id, "project_id")
+        task_id = _require_id(task_id, "task_id")
+        owner = _require_id(owner, "owner")
+        if type(fencing_token) is not int or fencing_token < 1:
+            raise ValueError("a positive fencing_token is required")
+        now = time.time()
+        with self._tx() as db:
+            self._assert_project(db, project_id)
+            lease = db.execute(
+                "SELECT 1 FROM brain_task_leases WHERE task_id=? AND lease_owner=? "
+                "AND fencing_token=? AND expires_at>?",
+                (task_id, owner, fencing_token, now),
+            ).fetchone()
+            row = db.execute(
+                "SELECT status, attempts FROM brain_tasks WHERE task_id=? "
+                "AND project_id=?", (task_id, project_id),
+            ).fetchone()
+            if row is None:
+                raise TaskNotFound(task_id)
+            if row["status"] != "in_progress":
+                raise LeaseError("task is not in progress")
+            if lease is None:
+                raise LeaseError("active task lease not found for owner")
+            attempts = max(0, int(row["attempts"]) - 1)
+            db.execute(
+                "UPDATE brain_tasks SET status='queued', attempts=?, available_at=?, "
+                "updated=? WHERE task_id=? AND status='in_progress'",
+                (attempts, now, _iso(now), task_id),
+            )
+            db.execute(
+                "DELETE FROM brain_task_leases WHERE task_id=? AND lease_owner=? "
+                "AND fencing_token=?", (task_id, owner, fencing_token),
+            )
+            self._append_event(db, project_id, "task_released", {
+                "task_id": task_id, "owner": owner, "fencing_token": fencing_token,
+                "attempts": attempts, "reason": (reason or "")[:500],
+            })
+        return self.get_task(project_id, task_id)
+
     def requeue_task(self, project_id: str, task_id: str, actor: str = "operator",
                      reset_attempts: bool = True,
                      note: str = "") -> dict[str, Any]:

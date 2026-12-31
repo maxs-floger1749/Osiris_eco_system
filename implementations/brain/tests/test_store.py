@@ -315,6 +315,34 @@ class StoreTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.cancel_task("p1", "t2")
 
+    def test_release_claim_requeues_without_spending_an_attempt(self):
+        self.store.create_project("p1", "Release")
+        self.store.add_task("p1", "t1", "status_report", "work")
+        claimed = self.store.claim_task("p1", "t1", "worker-1", 60)
+        released = self.store.release_claim(
+            "p1", "t1", "worker-1", claimed["fencing_token"], reason="budget")
+        self.assertEqual(released["status"], "queued")
+        self.assertEqual(released["attempts"], 0)
+        self.assertEqual(self.store.task_counts("p1")["queued"], 1)
+        events = [event["event_type"] for event in self.store.audit_events("p1")]
+        self.assertIn("task_released", events)
+        self.assertNotIn("task_finished", events)
+        again = self.store.claim_task("p1", "t1", "worker-2", 60)
+        self.assertEqual(again["lease_owner"], "worker-2")
+        self.assertGreater(again["fencing_token"], claimed["fencing_token"])
+
+    def test_release_claim_rejects_a_stale_fencing_token(self):
+        self.store.create_project("p1", "Release")
+        self.store.add_task("p1", "t1", "status_report", "work")
+        claimed = self.store.claim_task("p1", "t1", "worker-1", 60)
+        with self.assertRaises(LeaseError):
+            self.store.release_claim("p1", "t1", "worker-1",
+                                     claimed["fencing_token"] + 1)
+        with self.assertRaises(LeaseError):
+            self.store.release_claim("p1", "t1", "worker-2",
+                                     claimed["fencing_token"])
+        self.assertEqual(self.store.get_task("p1", "t1")["status"], "in_progress")
+
 
 if __name__ == "__main__":
     unittest.main()

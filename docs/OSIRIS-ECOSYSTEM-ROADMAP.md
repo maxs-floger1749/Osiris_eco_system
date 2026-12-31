@@ -68,7 +68,7 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 ### E. Simulation Engine
 - [~] IN PROGRESS — Define a pluggable simulation interface and reproducible run format. Partial: `implementations/brain/simulation.py` defines `ScenarioResult`/`Check` plus `run_scenario`/`run_all` and a JSON report with `ok`, per-check evidence and facts; scenarios are deterministic and use temporary SQLite databases. Evidence: `tests/test_simulation.py`. Remaining: a persisted, versioned run manifest and replay of recorded runs.
 - [x] COMPLETE (2026-12-31) — Add software/code sandbox simulation and test workflows. Evidence: the `approval_gate` scenario proves nothing executes before approval, that denial executes nothing, and that an approved command runs once inside `sandbox.CommandSandbox` with captured output; the `verification_rejects` scenario proves stub output never reaches memory; `tests/test_simulation.py` includes a negative control that fails the parallel check when the dispatcher is forced to serial.
-- [~] IN PROGRESS — Add project/scenario simulation. Partial: 27 scenarios (`greenfield`, `diamond_parallel`, `provider_outage`, `approval_gate`, `crash_recovery`, `multi_project`, `quota`, `verification_rejects`, `restart_continuity`, `stress_mixed`, `collaboration`, `model_benchmark`, `economics`, `science_claims`, `secret_scan`, `device_sync`, `fitness_journal`, `capability_trial`, `backup_restore`, `sync_outbox`, `capability_discovery`, `tool_registry`, `resource_gate`, `github_governance`, `worker_pool`, `approval_quorum`, `repair_loop`) assert 232 invariants over the real Brain. Remaining: user-authored scenario definitions and domain (non-Brain) project simulation.
+- [~] IN PROGRESS — Add project/scenario simulation. Partial: 27 scenarios (`greenfield`, `diamond_parallel`, `provider_outage`, `approval_gate`, `crash_recovery`, `multi_project`, `quota`, `verification_rejects`, `restart_continuity`, `stress_mixed`, `collaboration`, `model_benchmark`, `economics`, `science_claims`, `secret_scan`, `device_sync`, `fitness_journal`, `capability_trial`, `backup_restore`, `sync_outbox`, `capability_discovery`, `tool_registry`, `resource_gate`, `github_governance`, `worker_pool`, `approval_quorum`, `repair_loop`) assert 233 invariants over the real Brain. Remaining: user-authored scenario definitions and domain (non-Brain) project simulation.
 - [ ] NOT STARTED — Integrate physics and engineering solvers where appropriate.
 - [ ] NOT STARTED — Add robotics kinematics, dynamics, collision, and navigation simulation.
 - [ ] NOT STARTED — Explore material/thermal/fluid simulation adapters.
@@ -498,6 +498,14 @@ not started. Full limitations: [BRAIN.md](architecture/BRAIN.md) §9 and
 Fourth round, still standard library only, no new dependency, no network in
 tests.
 
+- Budget stop no longer burns a retry — `BrainStore.release_claim` returns a
+  claimed task to `queued`, refunds the attempt that `claim_task` counted and
+  writes `task_released` under the same fencing token. `Dispatcher.execute_claimed`
+  checks the project cap before starting the agent, reports `skipped_budget`, and
+  the run stops with `quota_exceeded`. Tests: `test_store.py` (2: refund + event,
+  stale token rejected), `test_dispatch.py` (2: released task completes after the
+  cap is lifted, run reports `quota_exceeded` with work still queued), scenario
+  `economics` (+1 invariant).
 - Separation of duties in the Approval Gate — `brain_approvals.requested_by`
   (migrated with `ALTER TABLE`) records who asked. The Brain stamps `agent` on
   everything it opens for an agent (plan gates, tool runs, GitHub writes,
@@ -554,7 +562,7 @@ tests.
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest implementations/brain/tests -q` → 371 passed, 1 warning, 11 subtests
+- `python -m pytest implementations/brain/tests -q` → 376 passed, 1 warning, 11 subtests
   (also run with `env -u GITHUB_TOKEN` to prove the suite needs no ambient secrets).
 - `python -m pyflakes implementations/brain` → no findings.
 - `python -m implementations.brain --offline simulate` → `ok: true`, 27 scenarios, 230 checks.

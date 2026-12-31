@@ -327,6 +327,41 @@ class DispatcherTestCase(unittest.TestCase):
                          [e["event_type"] for e in brain.store.audit_events("p1")])
         self.assertTrue(brain.store.verify_audit_chain())
 
+    def test_budget_exhaustion_releases_the_task_without_burning_an_attempt(self):
+        brain = self.brain_with(max_parallel=1)
+        brain.store.create_project("p1", "Budget")
+        brain.store.add_task("p1", "t1", "status_report", "cheap work")
+        brain.dispatcher.max_cost_per_project = 0.01
+        brain.store.record_usage("p1", "test-provider", 100, 0.02)
+        claimed = brain.store.claim_task("p1", "t1", "worker-1", 60)
+        report = brain.dispatcher.execute_claimed("p1", claimed)
+        self.assertEqual(report.status, "skipped_budget", report.to_dict())
+        task = brain.store.get_task("p1", "t1")
+        self.assertEqual(task["status"], "queued")
+        self.assertEqual(task["attempts"], 0)
+        self.assertIsNone(task["result"])
+        self.assertIn("task_released",
+                      [event["event_type"] for event in brain.store.audit_events("p1")])
+
+        brain.dispatcher.max_cost_per_project = 0.0
+        finished = brain.run("p1")
+        self.assertEqual(finished["completed"], 1, finished)
+        self.assertEqual(brain.store.get_task("p1", "t1")["status"], "completed")
+
+    def test_a_run_that_hits_the_cap_reports_quota_exceeded(self):
+        brain = self.brain_with(max_parallel=1)
+        brain.store.create_project("p1", "Cap")
+        brain.store.add_tasks("p1", [
+            {"task_id": f"t{i}", "kind": "status_report", "title": f"job {i}"}
+            for i in range(1, 4)
+        ])
+        brain.dispatcher.max_cost_per_project = 0.01
+        brain.store.record_usage("p1", "test-provider", 100, 0.02)
+        report = brain.run("p1")
+        self.assertEqual(report["stop_reason"], "quota_exceeded", report)
+        self.assertEqual(report["completed"], 0)
+        self.assertEqual(brain.store.task_counts("p1")["queued"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()
