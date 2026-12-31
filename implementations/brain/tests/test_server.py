@@ -457,6 +457,59 @@ class ServerTestCase(unittest.TestCase):
         self.assertIn("thresholds", payload)
         self.assertIn("resources", self.client.get("/health").json())
 
+    def test_github_endpoints_enforce_scope_and_approval(self):
+        from implementations.brain.github import GitHubClient
+
+        calls = []
+
+        def transport(method, url, body, headers, timeout):
+            calls.append((method, url))
+            return 201, b'{"number": 5}'
+
+        self.brain.github = GitHubClient(transport=transport)
+        self.brain.ensure_project("api")
+        self.brain.ensure_project("beta")
+
+        granted = self.client.post("/github/scope", headers=HEADERS, json={
+            "project_id": "api", "repos": ["acme/app"], "write": True})
+        self.assertEqual(granted.status_code, 200, granted.text)
+        self.assertEqual(granted.json()["repos"], ["acme/app"])
+
+        foreign = self.client.post("/github/request", headers=HEADERS, json={
+            "project_id": "beta", "operation": "list_issues", "repo": "acme/app"})
+        self.assertEqual(foreign.status_code, 403, foreign.text)
+
+        unsupported = self.client.post("/github/request", headers=HEADERS, json={
+            "project_id": "api", "operation": "delete_repo", "repo": "acme/app"})
+        self.assertEqual(unsupported.status_code, 422, unsupported.text)
+
+        request = self.client.post("/github/request", headers=HEADERS, json={
+            "project_id": "api", "operation": "comment_issue", "repo": "acme/app",
+            "params": {"number": 5, "body": "проверено"}})
+        self.assertEqual(request.status_code, 200, request.text)
+        approval_id = request.json()["approval_id"]
+        blocked = self.client.post("/github/run", headers=HEADERS, json={
+            "project_id": "api", "operation": "comment_issue", "repo": "acme/app",
+            "approval_id": approval_id})
+        self.assertEqual(blocked.status_code, 403, blocked.text)
+        self.assertEqual(calls, [])
+
+        self.brain.store.decide_approval("api", approval_id, True,
+                                        decided_by="api-operator")
+        executed = self.client.post("/github/run", headers=HEADERS, json={
+            "project_id": "api", "operation": "comment_issue", "repo": "acme/app",
+            "approval_id": approval_id})
+        self.assertEqual(executed.status_code, 200, executed.text)
+        self.assertTrue(executed.json()["ok"])
+        self.assertEqual(calls[0][0], "POST")
+
+        revoked = self.client.delete("/github/scope/api", headers=HEADERS)
+        self.assertEqual(revoked.status_code, 200)
+        self.assertTrue(revoked.json()["revoked"])
+        after = self.client.post("/github/run", headers=HEADERS, json={
+            "project_id": "api", "operation": "list_issues", "repo": "acme/app"})
+        self.assertEqual(after.status_code, 403, after.text)
+
 
 if __name__ == "__main__":
     unittest.main()

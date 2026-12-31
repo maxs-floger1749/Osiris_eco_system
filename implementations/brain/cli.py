@@ -262,6 +262,20 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("pause", help="pause or resume the runtime")
     p.add_argument("state", choices=["on", "off"])
 
+    p = sub.add_parser("github", help="GitHub scopes and approval-gated calls")
+    p.add_argument("--project", default="")
+    p.add_argument("--grant", action="store_true",
+                   help="grant the project access to --repos")
+    p.add_argument("--revoke", action="store_true")
+    p.add_argument("--repos", default="", help="comma-separated owner/name list")
+    p.add_argument("--write", action="store_true",
+                   help="allow write operations for this project")
+    p.add_argument("--request", default=None, metavar="OPERATION")
+    p.add_argument("--run", default=None, metavar="APPROVAL_ID")
+    p.add_argument("--operation", default="", metavar="OPERATION")
+    p.add_argument("--repo", default="")
+    p.add_argument("--params", default="", help="JSON object of operation params")
+
     p = sub.add_parser("resources",
                        help="host resource snapshot for the database volume")
 
@@ -412,6 +426,25 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit({"deleted": args.delete})
             else:
                 _emit({"tools": brain.tools_list()})
+        elif args.command == "github":
+            if not args.project:
+                raise ValueError("--project is required")
+            if args.grant:
+                _emit(brain.grant_github(args.project, _csv(args.repos),
+                                         write=args.write))
+            elif args.revoke:
+                _emit(brain.revoke_github(args.project))
+            elif args.request:
+                _emit(brain.request_github(args.project, args.request, args.repo,
+                                           params=json.loads(args.params or "{}")))
+            elif args.run:
+                _emit(brain.run_github(args.project, args.run,
+                                       operation=args.operation, repo=args.repo,
+                                       params=json.loads(args.params or "{}")))
+            else:
+                scope = brain.github.scopes.get(args.project)
+                _emit({"project_id": args.project,
+                       "scope": scope.to_dict() if scope else None})
         elif args.command == "resources":
             _emit(brain.resources().to_dict())
         elif args.command == "fitness":

@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from .catalog import Capability, CatalogStateError
 from .tools import ToolError, ToolSpec
 from .guard import constant_time_token_match
+from .github import GitHubDenied, GitHubError, GitHubTransportError
 from .resources import ResourceBlocked
 from .orchestrator import BrainCore
 from .store import (
@@ -69,6 +70,12 @@ def _translate(exc: Exception) -> HTTPException:
         return HTTPException(status_code=403, detail=str(exc))
     if isinstance(exc, CatalogStateError):
         return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, GitHubDenied):
+        return HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, GitHubTransportError):
+        return HTTPException(status_code=502, detail=str(exc))
+    if isinstance(exc, GitHubError):
+        return HTTPException(status_code=422, detail=str(exc))
     if isinstance(exc, ResourceBlocked):
         return HTTPException(status_code=503, detail=str(exc))
     if isinstance(exc, ToolError):
@@ -218,6 +225,20 @@ class ToolRunRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=64)
     action: str = Field(default="run", min_length=1, max_length=64)
     values: dict[str, str] = Field(default_factory=dict)
+    approval_id: str = Field(default="", max_length=128)
+
+
+class GitHubScopeRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    repos: list[str] = Field(..., min_length=1, max_length=32)
+    write: bool = False
+
+
+class GitHubCallRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    operation: str = Field(..., min_length=3, max_length=64)
+    repo: str = Field(..., min_length=3, max_length=200)
+    params: dict[str, Any] = Field(default_factory=dict)
     approval_id: str = Field(default="", max_length=128)
 
 
@@ -530,6 +551,46 @@ def verify_claim(req: ClaimVerifyRequest,
     try:
         return brain.verify_claim(req.project_id, req.claim_id, by=req.by,
                                   evidence=req.evidence)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/github/scope")
+def github_scope(req: GitHubScopeRequest,
+                 brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.grant_github(req.project_id, req.repos, write=req.write)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.delete("/github/scope/{project_id}")
+def github_revoke(project_id: str,
+                  brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.revoke_github(project_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/github/request")
+def github_request(req: GitHubCallRequest,
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.request_github(req.project_id, req.operation, req.repo,
+                                    params=req.params,
+                                    approval_id=req.approval_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/github/run")
+def github_run(req: GitHubCallRequest,
+               brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.run_github(req.project_id, req.approval_id,
+                                operation=req.operation, repo=req.repo,
+                                params=req.params)
     except Exception as exc:
         raise _translate(exc) from exc
 

@@ -23,6 +23,7 @@ from .catalog import Capability, Catalog
 from .config import BrainConfig
 from .dispatch import Dispatcher, RunReport
 from .fitness import Session as TrainingSession, TrainingJournal
+from .github import GitHubClient, GitHubError, GitHubScope
 from .guard import build_system_prompt, redact_mapping, requires_approval
 from .memory import BrainMemory
 from .plan import Plan, Planner
@@ -93,6 +94,7 @@ class BrainCore:
         self.catalog.init()
         self.tools = ToolRegistry(self.config.sqlite_path)
         self.tools.init()
+        self.github = GitHubClient(db_path=self.config.sqlite_path)
         self.router = router if router is not None else ModelRouter(self.config.providers)
         self.sandbox: CommandSandbox | None = None
         if self.config.sandbox_enabled:
@@ -592,6 +594,83 @@ class BrainCore:
             "exit_code": result.exit_code, "timed_out": result.timed_out})
         return {"tool": name, "approval_id": approval_id,
                 "argv": argv, "sandbox": result.to_dict()}
+
+    # ------------------------------------------------------------ github access
+    def grant_github(self, project_id: str, repos: Sequence[str],
+                     *, write: bool = False) -> dict[str, Any]:
+        """Give one project a repository scope; write access stays opt-in."""
+        self.store.get_project(project_id)
+        granted = self.github.grant(project_id, GitHubScope(tuple(repos),
+                                                           write=bool(write)))
+        self.store.log_event(project_id, "github_scope_granted", granted)
+        return granted
+
+    def revoke_github(self, project_id: str) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        revoked = self.github.revoke(project_id)
+        self.store.log_event(project_id, "github_scope_revoked",
+                             {"project_id": project_id, "revoked": revoked})
+        return {"project_id": project_id, "revoked": revoked}
+
+    def request_github(self, project_id: str, operation: str, repo: str,
+                       params: dict[str, Any] | None = None,
+                       approval_id: str = "") -> dict[str, Any]:
+        """Authorise a GitHub call; a write always needs an approval first."""
+        self.store.get_project(project_id)
+        spec = self.github.authorize(project_id, operation, repo)
+        cleaned = dict(params or {})
+        _spec, path, payload = self.github.build_request(operation, {**cleaned,
+                                                                     "repo": repo})
+        scope = approval_scope("github_call", "github", f"{operation} {repo}",
+                               {"operation": operation, "repo": repo,
+                                "params": cleaned, "path": path,
+                                "payload": payload, "write": spec.write})
+        if not spec.write:
+            return {"approval_id": "", "status": "not_required",
+                    "action": scope["action"], "details": scope,
+                    "operation": operation, "repo": repo}
+        approval_id = approval_id or f"gh-{operation}-{uuid.uuid4().hex[:8]}"
+        record = self.store.request_approval(project_id, approval_id,
+                                             scope["action"], details=scope)
+        return {**record, "details": scope}
+
+    def run_github(self, project_id: str, approval_id: str,
+                   *, operation: str = "", repo: str = "",
+                   params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Perform an approved write, or an in-scope read that needs no approval."""
+        self.store.get_project(project_id)
+        if not approval_id:
+            if not operation:
+                raise GitHubError("operation is required for a read")
+            result = self.github.call(project_id, operation, repo, params or {})
+            self._audit_github(project_id, result)
+            return result
+        approval = self.store.get_approval(project_id, approval_id)
+        if approval["status"] != "approved":
+            raise ApprovalRequired(f"approval is {approval['status']}, not approved")
+        scope = json.loads(approval["details_json"] or "{}")
+        payload = scope.get("payload") or {}
+        operation = str(payload.get("operation") or "")
+        repo = str(payload.get("repo") or "")
+        params = dict(payload.get("params") or {})
+        if not (scope.get("payload") or {}).get("write"):
+            raise ApprovalRequired("approval does not cover a GitHub write")
+        self.github.authorize(project_id, operation, repo)
+        self.store.consume_approval(project_id, approval_id, scope)
+        result = self.github.call(project_id, operation, repo, params)
+        result["approval_id"] = approval_id
+        self._audit_github(project_id, result)
+        return result
+
+    def _audit_github(self, project_id: str, result: dict[str, Any]) -> None:
+        self.store.log_event(project_id, "github_call", {
+            "operation": result.get("operation"),
+            "repo": result.get("repo"),
+            "method": result.get("method"),
+            "path": result.get("path"),
+            "status": result.get("status"),
+            "ok": result.get("ok"),
+        })
 
     def add_claim(self, project_id: str, text: str, kind: str = "fact", *,
                   source_url: str = "", source_date: str = "", method: str = "",

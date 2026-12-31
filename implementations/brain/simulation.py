@@ -33,6 +33,7 @@ from .plan import Plan, PlannedTask
 from .report import render_markdown
 from .science import Quantity, UnitError
 from .secrets import scan_paths
+from .github import GitHubClient, GitHubDenied
 from .resources import ResourceSnapshot, preflight
 from .tools import ToolDenied, ToolError, ToolSpec
 from .store import ApprovalRequired
@@ -1458,6 +1459,81 @@ def scenario_resource_gate(tmp: Path) -> ScenarioResult:
     return result
 
 
+
+def scenario_github_governance(tmp: Path) -> ScenarioResult:
+    """A project may only reach its own repositories, and writes need approval."""
+    result = ScenarioResult("github_governance")
+    brain = _brain(tmp / "github.db")
+    brain.ensure_project("alpha", "Alpha")
+    brain.ensure_project("beta", "Beta")
+    calls: list[tuple[str, str]] = []
+
+    def transport(method, url, body, headers, timeout):
+        calls.append((method, url))
+        return 201, b'{"number": 4}'
+
+    brain.github = GitHubClient(transport=transport, db_path=brain.config.sqlite_path)
+    brain.grant_github("alpha", ["acme/app"], write=True)
+    brain.grant_github("beta", ["acme/app"])
+
+    foreign = read_only = None
+    try:
+        brain.run_github("alpha", "", operation="list_issues", repo="acme/other")
+    except GitHubDenied as exc:
+        foreign = str(exc)
+    try:
+        brain.run_github("beta", "", operation="comment_issue", repo="acme/app",
+                         params={"number": 1, "body": "x"})
+    except GitHubDenied as exc:
+        read_only = str(exc)
+
+    calls_before_read = list(calls)
+    read = brain.run_github("alpha", "", operation="list_issues", repo="acme/app")
+    approvals_before_write = brain.store.list_approvals("alpha")
+    request = brain.request_github("alpha", "create_pull_request", "acme/app",
+                                   {"title": "T", "head": "feat", "base": "main"})
+    before_approval = None
+    try:
+        brain.run_github("alpha", request["approval_id"])
+    except ApprovalRequired as exc:
+        before_approval = str(exc)
+    brain.store.decide_approval("alpha", request["approval_id"], True,
+                                decided_by="operator", note="reviewed")
+    write = brain.run_github("alpha", request["approval_id"])
+    replay = None
+    try:
+        brain.run_github("alpha", request["approval_id"])
+    except ApprovalRequired as exc:
+        replay = str(exc)
+    brain.revoke_github("alpha")
+    revoked = None
+    try:
+        brain.run_github("alpha", "", operation="list_issues", repo="acme/app")
+    except GitHubDenied as exc:
+        revoked = str(exc)
+
+    events = [event["event_type"] for event in brain.store.audit_events("alpha")]
+    result.facts.update({"calls": calls, "events": events,
+                         "read": {k: read[k] for k in ("operation", "status", "ok")},
+                         "write": {k: write[k] for k in ("operation", "status", "ok")}})
+    result.add("foreign_repository_is_denied",
+               foreign is not None and calls_before_read == [])
+    result.add("read_only_project_cannot_write", read_only is not None)
+    result.add("read_uses_the_scope_without_an_approval",
+               read["ok"] and read["operation"] == "list_issues"
+               and approvals_before_write == [])
+    result.add("write_is_blocked_until_approved", before_approval is not None)
+    result.add("approved_write_reaches_the_transport",
+               write["ok"] and calls[-1][0] == "POST"
+               and calls[-1][1].endswith("/repos/acme/app/pulls"))
+    result.add("consumed_approval_cannot_be_replayed", replay is not None)
+    result.add("revoked_scope_stops_further_calls", revoked is not None)
+    result.add("governance_is_audited", {"github_scope_granted", "github_call",
+                                         "github_scope_revoked"} <= set(events)
+               and brain.store.verify_audit_chain())
+    return result
+
+
 def _counts(db: Path) -> dict[str, int]:
     with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as connection:
         return {"brain_tasks": int(connection.execute(
@@ -1488,6 +1564,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "capability_discovery": scenario_capability_discovery,
     "tool_registry": scenario_tool_registry,
     "resource_gate": scenario_resource_gate,
+    "github_governance": scenario_github_governance,
 }
 
 
