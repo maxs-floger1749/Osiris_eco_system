@@ -468,19 +468,26 @@ Added modules:
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest implementations/brain/tests -q` → 313 passed, 1 warning, 11 subtests.
+- `python -m pytest implementations/brain/tests -q` → 381 passed, 1 warning,
+  11 subtests (Python 3.13 and 3.11).
+- `python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests`
+  → `Ran 381 tests ... OK`.
 - `python -m pyflakes implementations/brain` → no findings.
 - `python -m implementations.brain --offline simulate` → `ok: true`,
-  21 scenarios, 190 checks passed, exit 0.
+  27 scenarios, 233 checks passed, exit 0.
 - `python -m implementations.brain --offline verify-run <report-dir>` → `ok: true`.
 - `python -m implementations.brain --offline scan-secrets .` → `ok: true`,
-  430 files scanned, 0 findings.
+  439 files scanned, 0 findings.
+- Live HTTP run (uvicorn on 127.0.0.1, token auth): project created, goal planned,
+  run executed, two-voter approval quorum reached with attributed votes.
 
 Pull request status: BLOCKED. The branch `feat/brain-orchestration-core` exists
-locally (19 commits on top of `main` @ `d1c2211`) but the integration token
+locally (43 commits on top of `main` @ `d1c2211`) but the integration token
 cannot write to `maxs-floger1749/Osiris_eco_system`: `git push` returns
-`403 Permission ... denied`, and `POST /git/refs` returns
-`403 Resource not accessible by integration`. A human must push the branch or
+`403 Permission to maxs-floger1749/Osiris_eco_system.git denied`,
+`POST /git/refs` returns `403 Resource not accessible by integration`, and
+`POST /repos/maxs-floger1749/Osiris_eco_system/forks` returns the same 403, so
+even a fork-based pull request is impossible. A human must push the branch or
 grant the installation `contents: write`.
 
 Honest status: benchmark, economics, science, secrets scanning, sandbox trials,
