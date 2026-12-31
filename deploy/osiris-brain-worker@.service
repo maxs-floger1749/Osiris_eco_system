@@ -7,7 +7,9 @@ StartLimitIntervalSec=600
 StartLimitBurst=10
 
 [Service]
-Type=simple
+Type=notify
+# The process reports progress from its loop; a wedged loop is restarted.
+WatchdogSec=120
 User=osiris
 Group=osiris
 WorkingDirectory=/var/lib/osiris

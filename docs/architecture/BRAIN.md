@@ -37,6 +37,7 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `agents.AgentRegistry` | Task kind → agent selection; model agents and deterministic helpers | Write to the store |
 | `verification.ResultVerifier` | Deterministic acceptance checks (structure, substance, stubs, policy, secrets, evidence) plus an optional semantic review by `judge.SemanticJudge` | Trust or execute agent output |
 | `judge.SemanticJudge` | Asks a model to score an accepted answer against the task, strict JSON only, degrades to `unavailable` on any doubt, never approves what the deterministic checks refused | Replace the deterministic checks or pass an unparseable verdict |
+| `notify` | `sd_notify` readiness, per-cycle watchdog pings and shutdown for supervised runs; a no-op without `NOTIFY_SOCKET` | Claim liveness without loop progress: the beat comes from the loop |
 | `embedding` | Deterministic local character/word feature hashing (blake2b, no model, no network) used to rank memory by hybrid lexical and character similarity | Claim semantic understanding: it matches inflection and typos, not synonyms |
 | `dispatch.Dispatcher` | Parallel execution under leases, dependency order, retries with backoff, approval gating, lease heartbeat while an agent works, bounded self-repair of rejected results, `execute_claimed` for externally claimed tasks | Skip verification |
 | `worker.WorkerPool` | Several concurrent workers drain one project queue (`run_until_idle`, `run_forever`, `stop`, `status`), recover leases of dead workers, retry contention, isolate per-worker errors | Bypass the dispatcher or verify results itself |
@@ -292,7 +293,20 @@ python -m implementations.brain --offline simulate --report-dir /tmp/sim
 `tests/test_simulation.py` runs them all and adds a negative control: forcing the
 dispatcher to run serially must make the parallel check fail.
 
-### 8.2 Building and deploying
+### 8.2 Supervision
+
+`notify.py` speaks `sd_notify`: `Progress.ready()` sends `READY=1` with a status
+line, `Progress.beat()` sends `WATCHDOG=1`, `Progress.stop()` sends `STOPPING=1`.
+The beats come from the work loop (`on_cycle`), never from a timer, so a loop
+that is alive but wedged stops pinging and `WatchdogSec` restarts it. Without
+`NOTIFY_SOCKET` every call returns `False` and does nothing, which is why the
+same code runs in a terminal and under systemd. The shipped units are
+`Type=notify` with `WatchdogSec=120`, and `deploy-check` rejects `Type=notify`
+without a watchdog window (`test_notify.py`, 6 tests, including a real
+subprocess run that receives `READY=1`, at least two `WATCHDOG=1` pings and
+`STOPPING=1`).
+
+### 8.3 Building and deploying
 
 The Brain ships as one file. `build` stages the package and writes
 `dist/osiris-brain-<version>.pyz` plus `manifest.json`; the archive is built with
@@ -316,7 +330,7 @@ rules (non-root, restart policy, hardening, `--db` inside `ReadWritePaths`,
 loopback bind, bounded scoped worker), and `deploy-check` exits non-zero when a
 unit drifts.
 
-### 8.3 Capability, cost and research tooling
+### 8.4 Capability, cost and research tooling
 
 ```bash
 # Reproducible provider comparison; every task is offline and quality-checked
@@ -384,7 +398,7 @@ A capability trial is refused while the approval is `pending`, the approval is
 consumed exactly once, and a replay is rejected. Trial evidence stores exit
 code, timeout flag and sha256 digests of stdout/stderr, never the raw output.
 
-### 8.4 Recovering parked work
+### 8.5 Recovering parked work
 
 Blocked tasks stay parked until an operator releases them, which keeps
 fail-closed behaviour explicit:

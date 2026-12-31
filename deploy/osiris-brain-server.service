@@ -5,7 +5,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=notify
+# The process reports progress from its loop; a wedged loop is restarted.
+WatchdogSec=120
 User=osiris
 Group=osiris
 WorkingDirectory=/var/lib/osiris

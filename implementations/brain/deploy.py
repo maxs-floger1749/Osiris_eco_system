@@ -88,8 +88,8 @@ def validate_unit_text(text: str, name: str, subcommands: set[str] | None = None
         problems.append(f"{name}: no User= (the unit must not run as root by default)")
     elif user == "root":
         problems.append(f"{name}: User=root is not allowed")
-    if service.get("Type", "simple") != "simple":
-        problems.append(f"{name}: Type= must be simple")
+    if service.get("Type", "simple") not in {"simple", "notify"}:
+        problems.append(f"{name}: Type= must be simple or notify")
 
     restart = service.get("Restart", "")
     if restart not in {"on-failure", "always"}:

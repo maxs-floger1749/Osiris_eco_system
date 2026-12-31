@@ -468,10 +468,10 @@ Added modules:
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest implementations/brain/tests -q` → 495 passed, 1 warning,
+- `python -m pytest implementations/brain/tests -q` → 501 passed, 1 warning,
   11 subtests (Python 3.13).
 - `python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests`
-  → `Ran 495 tests ... OK`.
+  → `Ran 501 tests ... OK`.
 - `python -m pyflakes implementations/brain` → no findings.
 - `python -m implementations.brain --offline simulate` → `ok: true`,
   31 scenarios, 265 checks passed, exit 0.
@@ -499,6 +499,26 @@ clients, discovery, wearable integration, charts and confidence scoring do not.
 Browser-assisted research, wearable data and hosting decisions remain blocked or
 not started. Full limitations: [BRAIN.md](architecture/BRAIN.md) §9 and
 [SECURITY-MODEL.md](architecture/SECURITY-MODEL.md) §5.
+
+### 2026-12-31 — Supervision: readiness, watchdog and clean shutdown
+
+Eleventh round, standard library only.
+
+- A supervised process could not tell its supervisor anything, so "is it alive
+  or wedged?" was answered by guessing. `notify.py` implements `sd_notify`:
+  `READY=1` with a status line, `WATCHDOG=1` from each cycle of the work loop
+  (never from a timer, so a wedged loop goes quiet), and `STOPPING=1` on exit.
+  Without `NOTIFY_SOCKET` every call is a silent no-op, so the same code runs in
+  a terminal, in tests and under systemd.
+- `work` sends readiness with its project list, beats after every cycle and
+  reports the stop reason; `server` reports readiness with its bind address and
+  stops cleanly. Both shipped units are now `Type=notify` with
+  `WatchdogSec=120`, and `deploy-check` fails a unit that asks for `Type=notify`
+  without a watchdog window, so a supervisor cannot be configured to trust a
+  process that never reports.
+- Tests: `test_notify.py` (6), including a real subprocess run under a real
+  unix datagram socket that must receive `READY=1`, at least two `WATCHDOG=1`
+  pings and `STOPPING=1`; a dead supervisor is reported, not raised.
 
 ### 2026-12-31 — Semantic review of results and hybrid memory retrieval
 

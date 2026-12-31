@@ -30,6 +30,7 @@ from .secrets import scan_paths
 from .orchestrator import BrainCore
 from .router import RouterError
 from .report import render_markdown
+from .notify import Progress
 from .runtime import BrainRuntime
 
 
@@ -70,7 +71,12 @@ def _serve(args: argparse.Namespace) -> int:
         os.environ["OSIRIS_BRAIN_DB"] = str(Path(args.db).expanduser())
     from .server import app
 
-    uvicorn.run(app, host=args.host, port=int(args.port), log_level="info")
+    progress = Progress()
+    progress.ready(f"api: {args.host}:{args.port}")
+    try:
+        uvicorn.run(app, host=args.host, port=int(args.port), log_level="info")
+    finally:
+        progress.stop("api stopped")
     return 0
 
 
@@ -489,11 +495,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                                    cycle_audit=not args.quiet_cycles,
                                    allowed_kinds=_kinds(args.allow_kind))
             restore = _install_stop_handlers(runtime)
+            progress = Progress()
+            progress.ready("work: " + ",".join(args.project))
             try:
-                reports = runtime.run_forever(args.project, max_cycles=args.cycles,
-                                              max_seconds=args.seconds)
+                reports = runtime.run_forever(
+                    args.project, max_cycles=args.cycles,
+                    max_seconds=args.seconds,
+                    on_cycle=lambda _report: progress.beat())
             finally:
                 restore()
+                progress.stop(runtime.status().get("stop_reason", ""))
             _emit({"cycles": [report.to_dict() for report in reports],
                    "status": runtime.status()})
         elif args.command == "status":

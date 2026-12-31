@@ -42,6 +42,11 @@ per project is `osiris-brain-worker@<project>.service`.
   clears the brake. `systemctl stop` sends SIGTERM, which the loop treats the
   same way; a task that is mid-flight keeps its lease and is recovered by the
   next start once the lease expires.
+- Both units are `Type=notify` with `WatchdogSec=120`: the process sends
+  `READY=1` once it is up and `WATCHDOG=1` from each cycle of the loop, so a
+  process that is alive but wedged stops reporting and systemd restarts it.
+  `STOPPING=1` marks a clean exit. Without `NOTIFY_SOCKET` (a terminal run) the
+  calls are silent no-ops, so the same code path is used everywhere.
 - Each start is bounded (`--seconds 3300`), so a run ends before the hour even
   if the queue never empties; `Restart=on-failure` restarts it only when it
   failed, and `StartLimitBurst` stops a crash loop from hammering the database.
