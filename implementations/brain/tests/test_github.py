@@ -250,6 +250,22 @@ class BrainGitHubTestCase(unittest.TestCase):
         self.assertNotIn(TOKEN, dumped)
         self.assertTrue(self.brain.store.verify_audit_chain())
 
+    def test_token_provider_replaces_the_environment(self):
+        client = GitHubClient(transport=FakeTransport(),
+                              token_provider=lambda: "provided-token")
+        client.grant("p1", GitHubScope(repos=("acme/app",)))
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": ""}):
+            self.assertEqual(client.token(), "provided-token")
+            result = client.call("p1", "list_issues", "acme/app", {})
+        self.assertTrue(result["ok"])
+
+    def test_empty_token_provider_still_refuses_to_call(self):
+        client = GitHubClient(transport=FakeTransport(),
+                              token_provider=lambda: "")
+        client.grant("p1", GitHubScope(repos=("acme/app",)))
+        with self.assertRaises(GitHubTransportError):
+            client.call("p1", "list_issues", "acme/app", {})
+
 
 if __name__ == "__main__":
     unittest.main()

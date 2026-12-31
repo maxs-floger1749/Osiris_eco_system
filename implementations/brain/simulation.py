@@ -1620,7 +1620,9 @@ def scenario_github_governance(tmp: Path) -> ScenarioResult:
         calls.append((method, url))
         return 201, b'{"number": 4}'
 
-    brain.github = GitHubClient(transport=transport, db_path=brain.config.sqlite_path)
+    brain.github = GitHubClient(transport=transport,
+                                db_path=brain.config.sqlite_path,
+                                token_provider=lambda: "sim-token")
     brain.grant_github("alpha", ["acme/app"], write=True)
     brain.grant_github("beta", ["acme/app"])
 

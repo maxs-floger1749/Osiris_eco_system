@@ -466,7 +466,8 @@ class ServerTestCase(unittest.TestCase):
             calls.append((method, url))
             return 201, b'{"number": 5}'
 
-        self.brain.github = GitHubClient(transport=transport)
+        self.brain.github = GitHubClient(transport=transport,
+                                         token_provider=lambda: "test-token")
         self.brain.ensure_project("api")
         self.brain.ensure_project("beta")
 

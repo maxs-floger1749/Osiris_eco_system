@@ -116,6 +116,7 @@ an expired request. Quorum approvals are consumed exactly like single ones.
 | `OSIRIS_BRAIN_TOKEN` | empty | API token; empty closes the mutating API |
 | `OSIRIS_BRAIN_REQUIRE_AUTH` | `true` | Disable only for isolated local experiments |
 | `OSIRIS_BRAIN_MAX_PARALLEL` | `4` | Concurrent tasks per run |
+| `GITHUB_TOKEN` | empty | Token for the GitHub connector, read per call; empty refuses to call |
 | `OSIRIS_BRAIN_MAX_REPAIRS` | `1` | Times a rejected result is sent back to the agent with the verifier's reasons (0–3) |
 | `OSIRIS_BRAIN_LEASE_SECONDS` | `300` | Task lease duration |
 | `OSIRIS_BRAIN_MAX_ATTEMPTS` | `3` | Retries before a task is blocked |
@@ -294,10 +295,12 @@ inside the sandbox with the limits above.
 ## 9. Known limitations
 
 - Parallelism is in-process threads, plus `WorkerPool`, which several processes
-  can point at one database. The pool is only exercised in a single process with
-  threads; a real multi-host deployment (shared database over a network
-  filesystem or a server database) has not been run, so treat horizontal
-  scale-out as designed-for but unproven.
+  can point at one database. Two worker processes sharing one database are
+  covered by
+  `test_worker.py::test_two_processes_on_one_database_execute_each_task_once`
+  (12 tasks, each finished exactly once, audit chain intact). A deployment
+  across hosts (database on a network filesystem or a server database) has not
+  been run, so treat horizontal scale-out as designed-for but unproven.
 - Without a reachable model provider the Brain only runs the deterministic
   `status_report` path; analysis, research, and coding tasks retry and then block.
 - The verifier is deterministic, not semantic: it cannot judge whether an answer

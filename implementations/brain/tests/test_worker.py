@@ -1,8 +1,11 @@
 """Worker pool: real concurrency, lease recovery, clean shutdown."""
 from __future__ import annotations
 
+import json
+import os
 import pathlib
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import threading
@@ -154,6 +157,43 @@ class PoolTestCase(unittest.TestCase):
         report = pool.run_forever(max_cycles=3, idle_cycles_before_stop=1)
         self.assertEqual(report.completed, 1)
         self.assertEqual(report.stop_reason, "idle")
+
+    def test_two_processes_on_one_database_execute_each_task_once(self):
+        """The pool must be safe across processes, not only across threads."""
+        db = pathlib.Path(self.tmp.name) / "multi.db"
+        brain = support.make_brain(db)
+        brain.ensure_project("mp", "Multi process")
+        brain.store.add_tasks("mp", [
+            {"task_id": f"t{i}", "kind": "status_report", "title": f"step {i}"}
+            for i in range(1, 13)
+        ])
+        repo = pathlib.Path(__file__).resolve().parents[3]
+        env = dict(os.environ)
+        env["OSIRIS_BRAIN_DB"] = str(db)
+        command = [sys.executable, "-m", "implementations.brain", "--offline",
+                   "worker", "--project", "mp", "--workers", "2",
+                   "--max-tasks", "20"]
+        processes = [
+            subprocess.Popen(command, cwd=str(repo), env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True)
+            for _ in range(2)
+        ]
+        outputs = [process.communicate(timeout=180) for process in processes]
+        for process, (out, err) in zip(processes, outputs):
+            self.assertEqual(process.returncode, 0, err or out)
+
+        counts = brain.store.task_counts("mp")
+        self.assertEqual(counts["completed"], 12, counts)
+        self.assertEqual(counts["in_progress"], 0)
+        finished: dict[str, int] = {}
+        for event in brain.store.audit_events("mp"):
+            if event["event_type"] == "task_finished":
+                task_id = json.loads(event["payload_json"])["task_id"]
+                finished[task_id] = finished.get(task_id, 0) + 1
+        self.assertEqual(len(finished), 12, finished)
+        self.assertEqual({k: v for k, v in finished.items() if v > 1}, {})
+        self.assertTrue(brain.store.verify_audit_chain())
 
 
 if __name__ == "__main__":

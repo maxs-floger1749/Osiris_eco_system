@@ -274,7 +274,7 @@ Inspected on the `main` branch:
 #### Phase 3 — Collaborative project operations
 - [~] IN PROGRESS (2026-12-31) — Implement project intake, living specification, milestones, dependency graph, acceptance criteria, and decision log. Partial: project creation, typed living specification (requirements, constraints, rejected options with statuses), task dependency graph with topological validation, decision log with outcomes, and evidence-bearing results. Remaining: first-class milestones and acceptance criteria entities are not modelled; acceptance criteria live as requirement records.
 - [~] IN PROGRESS (2026-12-31) — Add multi-agent task delegation, result reconciliation, conflict avoidance, and evidence-based progress reporting. Partial: the Brain delegates tasks to specialised agents, reconciles results through dependency-ordered execution with upstream results passed downstream, and reports per-task verification evidence. Cross-agent conflict reconciliation between competing results is not implemented.
-- [~] IN PROGRESS (2026-12-31) — Add resumable bounded background jobs with pause, stop, and recovery controls. Partial: `implementations/brain/runtime.py` (BrainRuntime) runs bounded cycles over several projects, honours pause, skips idle projects, isolates per-project failures, stops on request, and exposes `python -m implementations.brain work <project> --cycles N`. A `worker.WorkerPool` drains a project queue with several concurrent workers (`run_until_idle`/`run_forever`/`stop`/`status`), recovers leases left by a dead worker at start-up, renews its lease while a task runs, retries bounded contention and isolates per-worker errors; `store.claim_next` tries several ready candidates so workers racing for one task do not starve each other. The same code serves threads in one process or processes on several hosts sharing the database. Tests: `test_runtime.py` (8), `test_worker.py` (8, including four 0.15 s tasks finishing in under 0.6 s), scenario `worker_pool`. Remaining: no OS service unit/supervisor with restart policy, no proven multi-host deployment (the pool is exercised in one process), and no external scheduler integration.
+- [~] IN PROGRESS (2026-12-31) — Add resumable bounded background jobs with pause, stop, and recovery controls. Partial: `implementations/brain/runtime.py` (BrainRuntime) runs bounded cycles over several projects, honours pause, skips idle projects, isolates per-project failures, stops on request, and exposes `python -m implementations.brain work <project> --cycles N`. A `worker.WorkerPool` drains a project queue with several concurrent workers (`run_until_idle`/`run_forever`/`stop`/`status`), recovers leases left by a dead worker at start-up, renews its lease while a task runs, retries bounded contention and isolates per-worker errors; `store.claim_next` tries several ready candidates so workers racing for one task do not starve each other. The same code serves threads in one process or several processes sharing the database: `test_worker.py::test_two_processes_on_one_database_execute_each_task_once` starts two worker processes on one database and proves 12 tasks each finish exactly once with the audit chain intact. Tests: `test_runtime.py` (8), `test_worker.py` (8, including four 0.15 s tasks finishing in under 0.6 s), scenario `worker_pool`. Remaining: no OS service unit/supervisor with restart policy, no proven multi-host deployment (the pool is exercised in one process), and no external scheduler integration.
 - [ ] NOT STARTED — Connect voice and text to the same project/session state.
 
 #### Phase 4 — Cross-device and voice
@@ -498,6 +498,11 @@ not started. Full limitations: [BRAIN.md](architecture/BRAIN.md) §9 and
 Fourth round, still standard library only, no new dependency, no network in
 tests.
 
+- GitHub token seam — `GitHubClient(token_provider=...)` lets the simulation and
+  the HTTP tests supply their own token instead of inheriting `GITHUB_TOKEN`.
+  Before this the `github_governance` scenario and one server test silently
+  depended on a token in the environment and failed on a clean machine, which is
+  exactly what CI looks like. Empty provider still refuses to call.
 - `github.py` — approval-gated GitHub connector: declarative read/write
   operation table, per-operation parameter validation, per-project repository
   scopes that are read-only unless explicitly granted write, token read from the
@@ -540,13 +545,14 @@ tests.
 
 Evidence (commands actually run on 2026-12-31, Python 3.13):
 
-- `python -m pytest implementations/brain/tests -q` → 363 passed, 1 warning, 11 subtests.
+- `python -m pytest implementations/brain/tests -q` → 367 passed, 1 warning, 11 subtests
+  (also run with `env -u GITHUB_TOKEN` to prove the suite needs no ambient secrets).
 - `python -m pyflakes implementations/brain` → no findings.
 - `python -m implementations.brain --offline simulate` → `ok: true`, 27 scenarios, 230 checks.
 - `python -m implementations.brain --offline worker --project demo --workers 3`
   on a planned goal → `completed: 2`, `stop_reason: no_ready_tasks`.
 
-Still open in this area: no real multi-host run of the pool, no approval
+Still open in this area: no run of the pool across hosts (one database, several machines), no approval
 delegation or role model (a voter is just a name string), no OS-level command
 isolation (namespaces, cgroups, egress filter), and no execution path for
 money/contract/hardware actions, so the gate remains the only artefact there.

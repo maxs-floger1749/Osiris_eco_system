@@ -260,6 +260,7 @@ class GitHubClient:
     timeout_sec: float = 10.0
     scopes: dict[str, GitHubScope] = field(default_factory=dict)
     db_path: Path | str | None = None
+    token_provider: Callable[[], str] | None = None
     _token_env: str = "GITHUB_TOKEN"
 
     def __post_init__(self) -> None:
@@ -321,7 +322,10 @@ class GitHubClient:
         return spec, path, payload
 
     def token(self) -> str:
-        token = os.environ.get(self._token_env, "").strip()
+        if self.token_provider is not None:
+            token = str(self.token_provider() or "").strip()
+        else:
+            token = os.environ.get(self._token_env, "").strip()
         if not token:
             raise GitHubTransportError(
                 f"{self._token_env} is not set; refusing to call GitHub")
