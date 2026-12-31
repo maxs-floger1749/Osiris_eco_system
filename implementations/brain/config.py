@@ -20,6 +20,7 @@ class ProviderSpec:
     capabilities: tuple[str, ...] = ("reasoning",)
     timeout_sec: float = 25.0
     max_response_bytes: int = 1_000_000
+    cost_per_1k_tokens: float = 0.0
 
 
 def _int_env(name: str, default: int, minimum: int, maximum: int) -> int:
@@ -110,6 +111,7 @@ class BrainConfig:
                     base_url="https://generativelanguage.googleapis.com/v1beta",
                     api_key=gemini_key,
                     capabilities=_ALL_CAPABILITIES,
+                    cost_per_1k_tokens=0.30,
                 )
             )
         if openai_key:
@@ -121,6 +123,7 @@ class BrainConfig:
                     base_url=openai_url,
                     api_key=openai_key,
                     capabilities=_ALL_CAPABILITIES,
+                    cost_per_1k_tokens=0.60,
                 )
             )
         specs.append(
@@ -131,6 +134,7 @@ class BrainConfig:
                 base_url=ollama_url,
                 api_key="",
                 capabilities=("reasoning", "summarization", "coding"),
+                cost_per_1k_tokens=0.0,
             )
         )
         offline = _bool_env("OSIRIS_BRAIN_OFFLINE", False)

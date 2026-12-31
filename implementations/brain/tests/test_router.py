@@ -19,6 +19,66 @@ def spec(name, capabilities=("reasoning",)):
                         capabilities=capabilities)
 
 
+class CostAwareRoutingTestCase(unittest.TestCase):
+    def _router(self, transport, preference="free_first"):
+        providers = (
+            ProviderSpec(name="cloud", kind="openai_compatible", model="big-1",
+                         base_url="http://cloud.local/v1", api_key="k",
+                         capabilities=("reasoning",), cost_per_1k_tokens=2.0),
+            ProviderSpec(name="local", kind="openai_compatible", model="small-1",
+                         base_url="http://local.local/v1",
+                         capabilities=("reasoning",), cost_per_1k_tokens=0.0),
+        )
+        return ModelRouter(providers, transport=transport, preference=preference)
+
+    def test_free_provider_is_preferred_when_both_are_healthy(self):
+        calls: list[str] = []
+
+        def transport(url, payload, headers, timeout, max_bytes):
+            calls.append(url)
+            return {"choices": [{"message": {"content": "ответ модели"}}]}
+
+        result = self._router(transport).complete("sys", "prompt", capability="reasoning")
+        self.assertTrue(result.ok)
+        self.assertEqual(result.provider, "local")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result.estimated_cost, 0.0)
+        self.assertGreater(result.estimated_tokens, 0)
+
+    def test_configured_order_can_be_forced(self):
+        def transport(url, payload, headers, timeout, max_bytes):
+            return {"choices": [{"message": {"content": "ответ модели"}}]}
+
+        result = self._router(transport, preference="configured").complete(
+            "sys", "prompt", capability="reasoning")
+        self.assertEqual(result.provider, "cloud")
+        self.assertGreater(result.estimated_cost, 0.0)
+
+    def test_failed_cheap_provider_falls_back_to_the_paid_one(self):
+        def transport(url, payload, headers, timeout, max_bytes):
+            if "//local.local" in url:
+                raise OSError("connection refused")
+            return {"choices": [{"message": {"content": "ответ большой модели"}}]}
+
+        router = self._router(transport)
+        result = router.complete("sys", "prompt", capability="reasoning")
+        self.assertTrue(result.ok)
+        self.assertEqual(result.provider, "cloud")
+        health = router.health_snapshot()
+        self.assertEqual(health["local"]["failures"], 2)
+        self.assertEqual(health["cloud"]["requests"], 1)
+        self.assertGreater(health["cloud"]["estimated_cost"], 0.0)
+
+    def test_unknown_preference_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self._router(lambda *a, **k: {}, preference="cheapest")
+
+    def test_capability_filter_respects_cost_order(self):
+        router = self._router(lambda *a, **k: {})
+        self.assertEqual(router.providers_for("reasoning"), ["local", "cloud"])
+        self.assertEqual(router.providers_for("vision"), [])
+
+
 class RouterTestCase(unittest.TestCase):
     def test_falls_back_to_the_next_healthy_provider(self):
         first = support.ScriptedTransport([RouterError("boom"), RouterError("boom")])

@@ -34,6 +34,8 @@ class RouteResult:
     capability: str | None = None
     latency_ms: float = 0.0
     attempts: int = 0
+    estimated_cost: float = 0.0
+    estimated_tokens: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -44,6 +46,8 @@ class RouteResult:
             "capability": self.capability,
             "latency_ms": self.latency_ms,
             "attempts": self.attempts,
+            "estimated_cost": self.estimated_cost,
+            "estimated_tokens": self.estimated_tokens,
         }
 
 
@@ -162,6 +166,9 @@ class _Health:
     successes: int = 0
     last_error: str = ""
     cool_down_until: float = 0.0
+    requests: int = 0
+    estimated_tokens: int = 0
+    estimated_cost: float = 0.0
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -169,11 +176,16 @@ class _Health:
             "successes": self.successes,
             "last_error": self.last_error,
             "cool_down_until": self.cool_down_until,
+            "requests": self.requests,
+            "estimated_tokens": self.estimated_tokens,
+            "estimated_cost": round(self.estimated_cost, 6),
         }
 
 
 class ModelRouter:
-    """Cascading router: cloud providers first, local endpoint last."""
+    """Capability router: cheapest healthy provider first, then configured order."""
+
+    PREFERENCES = ("free_first", "configured")
 
     def __init__(
         self,
@@ -182,7 +194,11 @@ class ModelRouter:
         transport: Callable[..., dict[str, Any]] | None = None,
         failure_threshold: int = 3,
         cool_down_sec: float = 60.0,
+        preference: str = "free_first",
     ) -> None:
+        if preference not in self.PREFERENCES:
+            raise ValueError(f"preference must be one of {self.PREFERENCES}")
+        self.preference = preference
         self.providers = providers
         self.timeout_sec = timeout_sec
         self._transport = transport or _http_json
@@ -205,14 +221,28 @@ class ModelRouter:
         return list(self._adapters)
 
     def providers_for(self, capability: str | None = None) -> list[str]:
-        names: list[str] = []
-        for spec in self.providers:
-            if spec.name not in self._adapters:
-                continue
-            if capability and capability not in self._adapters[spec.name].capabilities:
-                continue
-            names.append(spec.name)
-        return names
+        return [spec.name for spec in self._ordered(capability)]
+
+    def _ordered(self, capability: str | None = None) -> list[ProviderSpec]:
+        def usable(spec: ProviderSpec) -> bool:
+            adapter = self._adapters.get(spec.name)
+            if adapter is None:
+                return False
+            return not capability or capability in adapter.capabilities
+
+        candidates = [spec for spec in self.providers if usable(spec)]
+        if self.preference == "configured":
+            return candidates
+        indexed = list(enumerate(candidates))
+        indexed.sort(key=lambda item: (item[1].cost_per_1k_tokens, item[0]))
+        return [spec for _index, spec in indexed]
+
+    def estimated_cost(self, provider: str, prompt: str, response: str) -> tuple[int, float]:
+        spec = next((item for item in self.providers if item.name == provider), None)
+        tokens = max(1, (len(prompt or "") + len(response or "")) // 4)
+        if spec is None:
+            return tokens, 0.0
+        return tokens, tokens / 1000.0 * float(spec.cost_per_1k_tokens)
 
     def _available(self, name: str) -> bool:
         health = self._health[name]
@@ -248,11 +278,9 @@ class ModelRouter:
             raise ValueError("prompt must be non-empty text")
         errors: list[str] = []
         attempts = 0
-        for spec in self.providers:
+        for spec in self._ordered(capability):
             adapter = self._adapters.get(spec.name)
             if adapter is None:
-                continue
-            if capability and capability not in adapter.capabilities:
                 continue
             if not self._available(spec.name):
                 errors.append(f"{spec.name}: cooling down after repeated failures")
@@ -262,7 +290,7 @@ class ModelRouter:
                 started = time.perf_counter()
                 try:
                     text = adapter.complete(system_prompt, prompt)
-                except (RouterError, ValueError, KeyError, TypeError) as exc:
+                except Exception as exc:  # any adapter failure moves to the next provider
                     message = f"{spec.name}#{attempt + 1}: {type(exc).__name__}: {exc}"
                     errors.append(message)
                     self._record_failure(spec.name, message)
@@ -270,6 +298,11 @@ class ModelRouter:
                         time.sleep(1.0)
                     continue
                 self._record_success(spec.name)
+                tokens, cost = self.estimated_cost(spec.name, prompt, text)
+                health = self._health[spec.name]
+                health.requests += 1
+                health.estimated_tokens += tokens
+                health.estimated_cost += cost
                 return RouteResult(
                     ok=True,
                     provider=spec.name,
@@ -277,6 +310,8 @@ class ModelRouter:
                     capability=capability,
                     latency_ms=(time.perf_counter() - started) * 1000.0,
                     attempts=attempts,
+                    estimated_cost=round(cost, 6),
+                    estimated_tokens=tokens,
                 )
         return RouteResult(
             ok=False,

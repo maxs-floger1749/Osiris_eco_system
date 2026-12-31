@@ -31,13 +31,16 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | Module | Responsibility | Never does |
 |---|---|---|
 | `store.BrainStore` | Projects, tasks, dependency graph, leases with fencing tokens, retries, recovery, approvals, hash-linked audit log | Execute work, call models |
-| `memory.BrainMemory` | Project-scoped notes, decisions, artifacts, relevance recall, export, delete, credential redaction | Store credentials, cross project reads |
-| `router.ModelRouter` | Provider-neutral adapters (Gemini, OpenAI-compatible/local), capability routing, health cool-down, fallback | Accept caller-supplied URLs |
+| `memory.BrainMemory` | Project-scoped notes, decisions, artifacts, typed living specification (requirements, constraints, rejected options), relevance recall, export, delete, credential redaction | Store credentials, cross project reads |
+| `router.ModelRouter` | Provider-neutral adapters (Gemini, OpenAI-compatible/local), capability + cost routing, health cool-down, fallback, token/cost accounting | Accept caller-supplied URLs |
 | `plan.Planner` | Goal → validated task plan (model JSON or deterministic fallback) | Queue unvalidated model output |
 | `agents.AgentRegistry` | Task kind → agent selection; model agents and deterministic helpers | Write to the store |
 | `verification.ResultVerifier` | Deterministic acceptance checks (structure, substance, stubs, policy, secrets, evidence) | Trust or execute agent output |
 | `dispatch.Dispatcher` | Parallel execution under leases, dependency order, retries with backoff, approval gating | Skip verification |
 | `orchestrator.BrainCore` | Single entry point: projects, goals, runs, approvals, status, export/delete | Bypass the approval gate |
+| `sandbox.CommandSandbox` | Bounded command execution: allowlist, no shell, fresh run directory, scrubbed environment, timeout with process-group kill, output cap | Guarantee OS-level isolation or run non-allowlisted binaries |
+| `runtime.BrainRuntime` | Bounded cycles over several projects, pause handling, idle skip, failure isolation, cooperative stop | Retry by itself or bypass the dispatcher |
+| `cli` (`python -m implementations.brain`) | Operator surface: init, goal, run, work, status, metrics, tasks, approvals, approve, spec, export, pause, `--offline` | Talk to the network directly |
 | `server` (FastAPI) | Token-authenticated HTTP boundary with project scoping | Serve without a configured token |
 
 ## 3. Task lifecycle
@@ -92,6 +95,11 @@ are never executed. Consequential actions (`publish_artifact`, `spend_money`,
 | `OSIRIS_BRAIN_MAX_TASKS_PER_RUN` | `20` | Run budget |
 | `OSIRIS_BRAIN_MAX_PLAN_TASKS` | `8` | Plan size limit |
 | `OSIRIS_BRAIN_APPROVAL_TTL` | `86400` | Approval lifetime |
+| `OSIRIS_BRAIN_SANDBOX_ENABLED` | `true` | Register the sandboxed command agent |
+| `OSIRIS_BRAIN_SANDBOX_ALLOWLIST` | `python,python3` | Executables the sandbox may start |
+| `OSIRIS_BRAIN_SANDBOX_TIMEOUT` | `10` | Wall-clock limit per command, seconds |
+| `OSIRIS_BRAIN_SANDBOX_MAX_OUTPUT` | `20000` | Captured stdout/stderr cap per command, bytes |
+| `OSIRIS_BRAIN_OFFLINE` | `false` | Disable every network provider (deterministic agents only) |
 | `GEMINI_API_KEY`, `OPENAI_API_KEY`, `OLLAMA_BASE_URL` | empty | Model providers (optional) |
 
 ## 7. HTTP API
@@ -101,7 +109,10 @@ Token-protected: `POST /think`, `POST /projects`,
 `GET /projects/{project_id}/status`, `POST /goals`, `POST /run`,
 `GET /tasks`, `GET /memory`, `GET /approvals`, `POST /approvals/decide`,
 `POST /runtime/pause`, `GET /export`, `POST /memory/delete`,
-`POST /decisions/outcome`.
+`POST /decisions/outcome`, `POST /spec`, `GET /spec`, `POST /spec/status`,
+`GET /metrics`. `POST /goals` accepts an optional `idempotency_key`; repeating a
+request with the same key returns the original submission with
+`duplicate: true` instead of queueing new tasks.
 
 ## 8. Running and testing
 
@@ -110,9 +121,21 @@ pip install -r implementations/brain/requirements.txt pytest httpx
 python -m pytest implementations/brain/tests -q
 python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests -q
 
+# Operator CLI, no server and no network provider required
+python -m implementations.brain --db /tmp/brain.db --offline init demo
+python -m implementations.brain --db /tmp/brain.db --offline goal demo "Подготовить план"
+python -m implementations.brain --db /tmp/brain.db --offline run demo
+python -m implementations.brain --db /tmp/brain.db --offline work demo --cycles 3
+python -m implementations.brain --db /tmp/brain.db metrics demo
+
 export OSIRIS_BRAIN_TOKEN=change-me
 python -m uvicorn implementations.brain.server:app --host 127.0.0.1 --port 8090
 ```
+
+Command tasks (`kind: "command"`) always carry `approval_action: "run_command"`
+and an `argv` list; the plan is rejected without the gate, the run stops at
+`awaiting_approval` until an operator decides, and the execution itself happens
+inside the sandbox with the limits above.
 
 ## 9. Known limitations
 
@@ -127,3 +150,14 @@ python -m uvicorn implementations.brain.server:app --host 127.0.0.1 --port 8090
 - The API is synchronous HTTP without streaming or WebSocket updates; cross-device
   sync and voice are not part of this slice.
 - Memory retrieval is lexical, not embedding-based.
+- The sandbox bounds *how* a command runs, not *what* it can reach: child
+  processes still see the real filesystem outside the run directory and can open
+  network sockets. There are no cgroup/rlimit quotas, no namespace isolation, and
+  no egress filter. Treat command tasks as trusted-operator actions, not as
+  protection against hostile code.
+- `BrainRuntime` is a library loop, not a service: no supervisor unit, restart
+  policy, or metrics exporter ships with it.
+- Spend is estimated from character counts (`len/4` tokens) and reported; hard
+  quota enforcement per project is not implemented.
+- Milestones and acceptance criteria are not first-class entities; acceptance
+  criteria are stored as requirement records.

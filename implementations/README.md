@@ -16,10 +16,13 @@ implementations/
 │   ├── verification.py       deterministic result verification
 │   ├── dispatch.py           parallel execution under leases
 │   ├── orchestrator.py       BrainCore: the single entry point
+│   ├── sandbox.py            bounded command execution (allowlist, timeout, caps)
+│   ├── runtime.py            BrainRuntime: bounded supervised cycles
+│   ├── cli.py                operator CLI, python -m implementations.brain
 │   ├── guard.py              policy, redaction, constant-time auth
 │   ├── config.py             fail-closed configuration
 │   ├── server.py             token-authenticated FastAPI boundary
-│   └── tests/                70 tests, no network
+│   └── tests/                109 tests, no network
 └── autonomous_developer/     repository worker (own installable package)
     ├── src/osiris_autonomous_developer/
     │   ├── store.py          durable task state, leases, fencing tokens, audit
@@ -44,13 +47,42 @@ export OSIRIS_BRAIN_TOKEN=change-me
 python -m uvicorn implementations.brain.server:app --host 127.0.0.1 --port 8090
 ```
 
+Operator CLI (works without any model provider):
+
+```bash
+python -m implementations.brain --db /tmp/brain.db --offline init demo
+python -m implementations.brain --db /tmp/brain.db --offline goal demo "Подготовить план"
+python -m implementations.brain --db /tmp/brain.db --offline run demo
+python -m implementations.brain --db /tmp/brain.db --offline work demo --cycles 3
+python -m implementations.brain --db /tmp/brain.db metrics demo
+python -m implementations.brain --db /tmp/brain.db spec demo --kind requirement --title "Работать офлайн"
+```
+
 Python usage:
 
 ```python
-from implementations.brain import BrainCore
+from implementations.brain import BrainCore, BrainConfig
 
-brain = BrainCore(db_path="data/osiris_brain.db")
+brain = BrainCore(config=BrainConfig(sqlite_path=Path("/tmp/brain.db")))
+brain.ensure_project("demo")
+brain.add_requirement("demo", "Работать офлайн")
 print(brain.submit_and_run("demo", "Подготовить план релиза"))
+```
+
+Command tasks run only through the sandbox and only after an operator approves
+the `run_command` action:
+
+```python
+from implementations.brain import Plan, PlannedTask
+
+plan = Plan(goal="Проверка", summary="Одна команда", source="operator", tasks=(
+    PlannedTask("t1", "command", "Проверить python",
+                payload={"argv": ["python", "-c", "print('ok')"]},
+                approval_action="run_command"),
+))
+submission = brain.submit_goal("demo", "Проверка", plan=plan)
+brain.approve("demo", submission["approval_ids"][0], True, "operator")
+brain.run("demo")
 ```
 
 ## Run the autonomous developer
@@ -75,8 +107,11 @@ The historical import path `core.brain` is kept as a thin alias in
 ## Status and limits
 
 Working and tested: planning, queue with dependencies, parallel dispatch,
-retries, recovery, verification, approvals, project memory, HTTP API, staging
-worker. Not implemented: OS/container sandbox for code execution, multi-host
-worker pool, PR publication, streaming transport, semantic verification.
+retries, recovery, verification, approvals, idempotent goals, project memory and
+living specification, sandboxed approval-gated commands, runtime cycles,
+operator CLI, metrics, HTTP API, staging worker. Not implemented: container/OS
+isolation for commands (no rlimits, no egress filter), multi-host worker pool,
+hard spend quotas, milestones/acceptance-criteria entities, supervisor unit,
+PR publication, streaming transport, semantic verification.
 Details: [../docs/architecture/BRAIN.md](../docs/architecture/BRAIN.md) and
 [autonomous_developer/README.md](autonomous_developer/README.md).
