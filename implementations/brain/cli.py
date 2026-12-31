@@ -13,7 +13,10 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .config import BrainConfig
+from .benchmark import run_benchmark
+from .economics import project_budget
 from .orchestrator import BrainCore
+from .router import RouterError
 from .report import render_markdown
 from .runtime import BrainRuntime
 
@@ -101,6 +104,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--markdown", action="store_true",
                    help="render the report as markdown instead of JSON")
 
+    p = sub.add_parser("budget", help="recorded spend and remaining project budget")
+    p.add_argument("project")
+    p.add_argument("--budget", type=float, default=None)
+
+    p = sub.add_parser("verify-run", help="check a stored simulation run manifest")
+    p.add_argument("directory")
+
+    p = sub.add_parser("benchmark", help="measure configured providers on a fixed suite")
+    p.add_argument("--provider", action="append", default=None,
+                   help="benchmark only this provider (repeatable)")
+
     p = sub.add_parser("clarify", help="questions the human still has to answer")
     p.add_argument("project")
 
@@ -155,8 +169,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+        if root is not None:
+            paths = simulation.write_run(
+                root, report, command="python -m implementations.brain simulate")
+            report = {**report, "artifacts": {name: str(path)
+                                              for name, path in paths.items()}}
         _emit(report)
         return 0 if report["ok"] else 1
+    if args.command == "verify-run":
+        from . import simulation
+
+        result = simulation.verify_run(Path(args.directory))
+        _emit(result)
+        return 0 if result["ok"] else 1
     brain = _brain(args)
     try:
         if args.command == "init":
@@ -201,6 +226,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(render_markdown(report), end="")
             else:
                 _emit(report)
+        elif args.command == "budget":
+            _emit(project_budget(brain.store, args.project, budget=args.budget))
+        elif args.command == "benchmark":
+            if brain.router is None:
+                raise ValueError("no model providers configured for benchmarking")
+            _emit(run_benchmark(brain.router, providers=args.provider))
         elif args.command == "clarify":
             _emit(brain.clarify(args.project))
         elif args.command == "decision":
@@ -219,7 +250,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             _emit(brain.pause(args.state == "on", actor="cli"))
         else:  # pragma: no cover - argparse enforces the command list
             parser.error("unknown command")
-    except (ValueError, KeyError, PermissionError) as exc:
+    except (ValueError, KeyError, PermissionError, RouterError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     return 0

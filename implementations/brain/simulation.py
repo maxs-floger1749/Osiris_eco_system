@@ -10,15 +10,20 @@ the deterministic scenarios run with no providers at all.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import platform
 import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from .agents import AgentRegistry, CommandAgent, ModelAgent, StatusReportAgent
+from .benchmark import DEFAULT_TASKS, run_benchmark
+from .economics import affordable_tasks, compare_providers, estimate_plan, project_budget
 from .config import BrainConfig, ProviderSpec
 from .orchestrator import BrainCore
 from .plan import Plan, PlannedTask
@@ -757,6 +762,118 @@ def scenario_collaboration(tmp: Path) -> ScenarioResult:
     return result
 
 
+def _benchmark_transport(quality: dict[str, str], fallback: str):
+    def transport(url: str, payload: dict[str, Any], headers: dict[str, str],
+                  timeout: float, max_bytes: int) -> dict[str, Any]:
+        prompt = payload["messages"][-1]["content"]
+        for task in DEFAULT_TASKS:
+            if task.prompt == prompt and "cheap" in url:
+                return {"choices": [{"message": {"content": quality[task.capability]}}]}
+        return {"choices": [{"message": {"content": fallback}}]}
+    return transport
+
+
+def scenario_model_benchmark(tmp: Path) -> ScenarioResult:
+    """A cheap correct model must outrank an expensive stub model."""
+    result = ScenarioResult("model_benchmark")
+    answers = {
+        "planning": "Шаг 1: снять дамп. Шаг 2: восстановить во временную базу. "
+                    "Шаг 3: сравнить суммы.",
+        "coding": "Деление на ноль: знаменатель равен нулю, нужна проверка x != 0.",
+        "reasoning": "SQLite проще и офлайновый, Postgres мощнее для многих "
+                     "писателей; для офлайн-приложения хватает SQLite.",
+        "research": "Детерминированная симуляция повторяет прогон при тех же "
+                    "входах, поэтому результаты сравнимы.",
+        "verification": "Неверно: бесплатность не гарантирована, лимиты и "
+                        "условия задаёт провайдер, поэтому нужен учёт квот.",
+    }
+    stub = "TODO: implement later. as an ai language model I cannot help."
+    router = ModelRouter((_provider("cheap", 0.05), _provider("premium", 5.0)),
+                         transport=_benchmark_transport(answers, stub))
+    report = run_benchmark(router)
+    providers = {item["name"]: item for item in report["providers"]}
+    routed = router.complete("system", DEFAULT_TASKS[1].prompt, capability="coding")
+
+    result.facts.update({
+        "ranking": report["ranking"],
+        "pass_rates": {name: item["pass_rate"] for name, item in providers.items()},
+        "costs": {name: item["cost"] for name, item in providers.items()},
+        "routed_provider": routed.provider,
+    })
+    result.add("cheap_correct_model_wins", report["ranking"] == ["cheap", "premium"])
+    result.add("best_provider_is_cheap", report["best"] == "cheap")
+    result.add("cheap_passes_every_task",
+               providers["cheap"]["pass_rate"] == 1.0,
+               providers["cheap"]["results"])
+    result.add("premium_stub_fails",
+               providers["premium"]["passed"] == 0, providers["premium"]["results"])
+    result.add("router_sends_work_to_cheap_provider", routed.provider == "cheap",
+               routed.provider)
+    result.add("benchmark_ok_when_suite_passes", report["ok"] is True)
+    result.add("cost_ordering_is_visible",
+               providers["premium"]["cost"] > providers["cheap"]["cost"],
+               result.facts["costs"])
+    result.add("limits_are_stated", "не доказывает" in report["limits"])
+    return result
+
+
+def scenario_economics(tmp: Path) -> ScenarioResult:
+    """Cost estimates, hard budgets and provider comparison must agree."""
+    result = ScenarioResult("economics")
+    brain = _brain(tmp / "econ.db", transport=ScriptedProvider(), cost=2.0,
+                   quota=0.000001)
+    brain.ensure_project("alpha", "Alpha")
+    plan = Plan(goal="Оценить", summary="Две задачи", source="sim", tasks=(
+        PlannedTask("t1", "analysis", "Проанализировать требования"),
+        PlannedTask("t2", "coding", "Написать код", depends_on=("t1",)),
+    ))
+    paid = next(item for item in brain.config.providers if item.name == "paid")
+    estimate = estimate_plan(plan, paid)
+    fit = affordable_tasks(estimate, budget=0.1)
+    brain.submit_goal("alpha", "Оценить", plan=plan)
+    run = brain.run("alpha")
+    budget = project_budget(brain.store, "alpha",
+                            budget=brain.config.max_cost_per_project)
+    providers = compare_providers(
+        DEFAULT_TASKS, (_provider("free", 0.0), _provider("premium", 9.0),
+                        _provider("broken", 1.0)),
+        observed={"free": {"pass_rate": 1.0, "tokens": 300},
+                  "premium": {"pass_rate": 0.4, "tokens": 300},
+                  "broken": {"pass_rate": 0.0, "tokens": 300}})
+
+    result.facts.update({
+        "estimate": estimate,
+        "affordable_at_0_1": fit,
+        "stop_reason": run["stop_reason"],
+        "completed": run["completed"],
+        "budget": budget,
+        "comparison": providers,
+    })
+    result.add("estimate_covers_every_task", len(estimate["tasks"]) == 2)
+    result.add("estimate_costs_money", estimate["total_cost"] > 0.0)
+    result.add("small_budget_is_reported_as_shortfall",
+               fit["fits"] is False and fit["shortfall"] > 0.0, fit)
+    result.add("quota_stops_the_run", run["stop_reason"] == "quota_exceeded",
+               run["stop_reason"])
+    result.add("work_is_parked_not_lost",
+               budget["spent"]["cost"] > 0.0 and run["completed"] == 1
+               and brain.store.task_counts("alpha")["queued"] == 1, budget["spent"])
+    result.add("budget_reports_overrun_after_quota_stop",
+               budget["over_budget"] is True and budget["remaining"] < 0.0,
+               budget.get("remaining"))
+    result.add("comparison_prefers_free_provider",
+               providers[0]["provider"] == "free"
+               and providers[0]["cost_per_successful_task"] == 0.0, providers)
+    result.add("unreliable_provider_costs_more_per_success",
+               providers[1]["provider"] == "premium"
+               and providers[1]["cost_per_successful_task"] > 0.0, providers[1])
+    result.add("failing_provider_has_no_price",
+               providers[-1]["cost_per_successful_task"] is None, providers[-1])
+    result.add("estimate_basis_is_documented",
+               estimate["estimate_basis"] == "len/4 tokens, no billing cross-check")
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -769,6 +886,8 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "restart_continuity": scenario_restart_continuity,
     "stress_mixed": scenario_stress_mixed,
     "collaboration": scenario_collaboration,
+    "model_benchmark": scenario_model_benchmark,
+    "economics": scenario_economics,
 }
 
 
@@ -782,6 +901,81 @@ def run_scenario(name: str, root: Path | None = None) -> ScenarioResult:
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     return SCENARIOS[name](root)
+
+
+MANIFEST_VERSION = 1
+
+
+def _digest(report: dict[str, Any]) -> str:
+    canonical = json.dumps(report, sort_keys=True, ensure_ascii=False,
+                           default=str).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def build_manifest(report: dict[str, Any], *, seed: int | None = None,
+                   command: str = "python -m implementations.brain simulate",
+                   assumptions: Iterable[str] = ()) -> dict[str, Any]:
+    """Versioned description of one simulation run, enough to compare runs."""
+    return {
+        "manifest_version": MANIFEST_VERSION,
+        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "tool": "implementations.brain.simulation",
+        "command": command,
+        "python_version": platform.python_version(),
+        "platform": platform.platform(),
+        "seed": seed,
+        "scenarios": [item["scenario"] for item in report.get("scenarios", [])],
+        "checks_passed": report.get("checks_passed",
+                                    sum(1 for item in report.get("scenarios", [])
+                                        for check in item["checks"] if check["ok"])),
+        "checks_failed": len(report.get("checks_failed", [])),
+        "ok": bool(report.get("ok")),
+        "report_sha256": _digest(report),
+        "assumptions": list(assumptions) or [
+            "сценарии работают на временных SQLite-базах и не обращаются к сети",
+            "модели заменены инжектированными транспортами",
+            "симуляция не доказывает безопасность реальных действий",
+        ],
+    }
+
+
+def write_run(directory: Path, report: dict[str, Any], *,
+              seed: int | None = None,
+              command: str = "python -m implementations.brain simulate") -> dict[str, Path]:
+    """Persist a run as ``report.json`` plus ``manifest.json``."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    manifest = build_manifest(report, seed=seed, command=command)
+    report_path = directory / "report.json"
+    manifest_path = directory / "manifest.json"
+    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False,
+                                      default=str) + "\n", encoding="utf-8")
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False)
+                             + "\n", encoding="utf-8")
+    return {"report": report_path, "manifest": manifest_path}
+
+
+def verify_run(directory: Path) -> dict[str, Any]:
+    """Check a stored run: version, report digest and recorded counters."""
+    directory = Path(directory)
+    manifest_path = directory / "manifest.json"
+    report_path = directory / "report.json"
+    if not manifest_path.is_file() or not report_path.is_file():
+        return {"ok": False, "reasons": ["manifest.json or report.json is missing"]}
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    reasons: list[str] = []
+    if manifest.get("manifest_version") != MANIFEST_VERSION:
+        reasons.append(f"unsupported manifest version {manifest.get('manifest_version')!r}")
+    if manifest.get("report_sha256") != _digest(report):
+        reasons.append("report digest does not match the manifest")
+    passed = sum(1 for item in report.get("scenarios", [])
+                 for check in item["checks"] if check["ok"])
+    if manifest.get("checks_passed") != passed:
+        reasons.append("checks_passed does not match the stored report")
+    if bool(manifest.get("ok")) != bool(report.get("ok")):
+        reasons.append("ok flag differs between manifest and report")
+    return {"ok": not reasons, "reasons": reasons, "manifest": manifest}
 
 
 def run_all(root: Path | None = None) -> dict[str, Any]:

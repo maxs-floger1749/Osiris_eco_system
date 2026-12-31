@@ -284,6 +284,43 @@ class ModelRouter:
         health.last_error = ""
 
     # ----------------------------------------------------------- completion
+    def complete_with(self, provider: str, system_prompt: str, prompt: str,
+                      capability: str | None = None) -> RouteResult:
+        """Call one named provider directly, with the same health accounting.
+
+        Used by benchmarks and operator diagnostics; normal work must go through
+        :meth:`complete` so routing rules still apply.
+        """
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("prompt must be non-empty text")
+        adapter = self._adapters.get(provider)
+        if adapter is None:
+            raise RouterError(f"provider {provider!r} is not configured")
+        if capability is not None and capability not in adapter.capabilities:
+            raise RouterError(f"provider {provider!r} does not declare {capability!r}")
+        spec = next(item for item in self.providers if item.name == provider)
+        started = time.perf_counter()
+        try:
+            text = adapter.complete(system_prompt, prompt)
+        except Exception as exc:
+            message = f"{provider}: {type(exc).__name__}: {exc}"
+            self._record_failure(provider, message)
+            return RouteResult(ok=False, provider=provider, text="", error=message,
+                               capability=capability,
+                               latency_ms=(time.perf_counter() - started) * 1000.0,
+                               attempts=1)
+        self._record_success(provider)
+        tokens, cost = self.estimated_cost(spec.name, prompt, text)
+        health = self._health[provider]
+        health.requests += 1
+        health.estimated_tokens += tokens
+        health.estimated_cost += cost
+        return RouteResult(ok=True, provider=provider, text=text,
+                           capability=capability,
+                           latency_ms=(time.perf_counter() - started) * 1000.0,
+                           attempts=1, estimated_cost=round(cost, 6),
+                           estimated_tokens=tokens)
+
     def complete(self, system_prompt: str, prompt: str,
                  capability: str | None = None) -> RouteResult:
         if not isinstance(prompt, str) or not prompt.strip():
