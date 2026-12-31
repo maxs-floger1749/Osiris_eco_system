@@ -316,7 +316,7 @@ class Dispatcher:
         blind. Every repair is audited.
         """
         result = agent.run(task, context)
-        verification = self.verifier.verify(task, result)
+        verification = self._verify(project_id, task, result)
         repairs = 0
         while not verification.ok and repairs < self.max_repairs:
             repairs += 1
@@ -331,8 +331,17 @@ class Dispatcher:
                 "previous_output": redact_mapping(result),
             }
             result = agent.run(task, context)
-            verification = self.verifier.verify(task, result)
+            verification = self._verify(project_id, task, result)
         return result, verification
+
+    def _verify(self, project_id: str, task: dict[str, Any],
+                result: dict[str, Any]) -> VerificationResult:
+        verification = self.verifier.verify(task, result)
+        if verification.judge is not None:
+            self.store.log_event(project_id, "task_judged",
+                                 {"task_id": task["task_id"],
+                                  **verification.judge})
+        return verification
 
     def _start_heartbeat(self, project_id: str, task_id: str, owner: str,
                          fencing_token: int) -> Callable[[], None]:

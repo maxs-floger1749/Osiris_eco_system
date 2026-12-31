@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .guard import secret_findings
+from .judge import JUDGED_KINDS, SemanticJudge
 
 MIN_OUTPUT_CHARS = {
     "analysis": 40,
@@ -53,19 +54,24 @@ class VerificationResult:
     ok: bool
     checks: tuple[str, ...]
     reasons: tuple[str, ...]
+    judge: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {"ok": self.ok, "checks": list(self.checks),
-                "reasons": list(self.reasons)}
+                "reasons": list(self.reasons), "judge": self.judge}
 
 
 class ResultVerifier:
     """Accept only results that pass every deterministic check."""
 
-    def __init__(self, max_output_chars: int = MAX_OUTPUT_CHARS) -> None:
+    def __init__(self, max_output_chars: int = MAX_OUTPUT_CHARS,
+                 judge: SemanticJudge | None = None,
+                 judged_kinds: tuple[str, ...] | frozenset[str] = JUDGED_KINDS) -> None:
         if not 100 <= int(max_output_chars) <= 200_000:
             raise ValueError("max_output_chars is outside safe bounds")
         self.max_output_chars = int(max_output_chars)
+        self.judge = judge
+        self.judged_kinds = frozenset(judged_kinds)
 
     def verify(self, task: dict[str, Any], result: Any) -> VerificationResult:
         checks: list[str] = []
@@ -134,4 +140,12 @@ class ResultVerifier:
         elif evidence is not None and not isinstance(evidence, list):
             reasons.append("result.evidence must be a list when present")
 
+        if not reasons and self.judge is not None and kind in self.judged_kinds:
+            verdict = self.judge.review(task, output)
+            checks.append("semantic")
+            if verdict.status == "reject":
+                reasons.append("semantic judge rejected the answer: "
+                               + ("; ".join(verdict.reasons) or verdict.detail))
+            return VerificationResult(not reasons, tuple(checks), tuple(reasons),
+                                      verdict.to_dict())
         return VerificationResult(not reasons, tuple(checks), tuple(reasons))

@@ -35,6 +35,7 @@ from .resources import ResourceSnapshot, preflight, snapshot
 from .store import ApprovalRequired, BrainStore, approval_scope
 from .tools import ToolError, ToolRegistry, ToolSpec, verify_argv
 from .sync import OutboxQueue, SyncStore
+from .judge import SemanticJudge
 from .verification import ResultVerifier
 
 
@@ -117,7 +118,11 @@ class BrainCore:
         self.planner = Planner(self.registry, self.router,
                                max_tasks=self.config.max_plan_tasks,
                                max_goal_chars=self.config.max_goal_chars)
-        self.verifier = ResultVerifier()
+        judge = None
+        if self.config.judge_enabled and self.router.adapter_names():
+            judge = SemanticJudge(self.router,
+                                  min_score=self.config.judge_min_score)
+        self.verifier = ResultVerifier(judge=judge)
         self.dispatcher = Dispatcher(
             store=self.store,
             registry=self.registry,

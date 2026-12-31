@@ -35,10 +35,12 @@ class ScriptedTransport:
     def __init__(self, replies: list[Any]) -> None:
         self.replies = list(replies)
         self.calls: list[str] = []
+        self.payloads: list[dict[str, Any]] = []
 
     def __call__(self, url: str, payload: dict[str, Any], headers: dict[str, str],
                  timeout: float, max_bytes: int) -> dict[str, Any]:
         self.calls.append(url)
+        self.payloads.append(payload)
         reply = self.replies.pop(0) if self.replies else "исчерпано"
         if isinstance(reply, Exception):
             raise reply
@@ -59,7 +61,8 @@ def make_brain(db_path: Path, router: ModelRouter | None = None,
                registry: AgentRegistry | None = None,
                max_parallel: int = 2, max_attempts: int = 2,
                auth_token: str = "test-token",
-               db_busy_timeout_ms: int = 30000) -> BrainCore:
+               db_busy_timeout_ms: int = 30000,
+               judge: bool = False) -> BrainCore:
     providers = router.providers if router is not None else ()
     config = BrainConfig(
         sqlite_path=Path(db_path),
@@ -72,6 +75,7 @@ def make_brain(db_path: Path, router: ModelRouter | None = None,
         auth_token=auth_token,
         require_auth=True,
         db_busy_timeout_ms=db_busy_timeout_ms,
+        judge_enabled=judge,
     )
     return BrainCore(config=config, router=router, registry=registry)
 

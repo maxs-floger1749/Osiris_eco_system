@@ -93,6 +93,8 @@ class BrainConfig:
     max_attempts: int = 3
     backoff_seconds: float = 0.5
     max_repairs: int = 1
+    judge_enabled: bool = False
+    judge_min_score: float = 0.6
     max_tasks_per_run: int = 20
     max_plan_tasks: int = 8
     max_goal_chars: int = 4000
@@ -166,6 +168,8 @@ class BrainConfig:
             max_attempts=_int_env("OSIRIS_BRAIN_MAX_ATTEMPTS", 3, 1, 20),
             backoff_seconds=_float_env("OSIRIS_BRAIN_BACKOFF_SECONDS", 0.5, 0.0, 3600.0),
             max_repairs=_int_env("OSIRIS_BRAIN_MAX_REPAIRS", 1, 0, 3),
+            judge_enabled=_bool_env("OSIRIS_BRAIN_JUDGE", False),
+            judge_min_score=_float_env("OSIRIS_BRAIN_JUDGE_MIN_SCORE", 0.6, 0.0, 1.0),
             max_tasks_per_run=_int_env("OSIRIS_BRAIN_MAX_TASKS_PER_RUN", 20, 1, 1000),
             max_plan_tasks=_int_env("OSIRIS_BRAIN_MAX_PLAN_TASKS", 8, 1, 20),
             max_goal_chars=_int_env("OSIRIS_BRAIN_MAX_GOAL_CHARS", 4000, 16, 20000),

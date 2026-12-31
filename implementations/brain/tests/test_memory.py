@@ -135,3 +135,64 @@ class MemoryTestCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class HybridRetrievalTestCase(unittest.TestCase):
+    """Retrieval must survive inflection and typos, and stay deterministic."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.memory = BrainMemory(Path(self.temp.name) / "brain.db")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_an_inflected_query_finds_the_word(self):
+        self.memory.remember("проверка целостности журнала аудита",
+                             project_id="alpha")
+        self.memory.remember("список покупок на неделю", project_id="alpha")
+        ranked = self.memory.recall_relevant("alpha", "проверки журнала")
+        self.assertTrue(ranked)
+        self.assertIn("проверка", ranked[0]["content"])
+
+    def test_a_typo_still_lands_near_its_word(self):
+        self.memory.remember("deployment pipeline for postgres backups",
+                             project_id="alpha")
+        self.memory.remember("grocery list", project_id="alpha")
+        ranked = self.memory.recall_relevant("alpha", "postgress backup")
+        self.assertTrue(ranked)
+        self.assertIn("postgres", ranked[0]["content"])
+
+    def test_unrelated_memory_is_not_returned(self):
+        self.memory.remember("grocery list", project_id="alpha")
+        self.assertEqual(self.memory.recall_relevant("alpha", "kubernetes rollout"), [])
+
+    def test_an_exact_match_outranks_a_near_match(self):
+        self.memory.remember("проверка журнала: подробный отчёт", project_id="alpha")
+        self.memory.remember("проверки журнала", project_id="alpha")
+        ranked = self.memory.recall_relevant("alpha", "проверка журнала")
+        self.assertIn("подробный", ranked[0]["content"])
+
+    def test_ranking_is_stable_across_runs(self):
+        for index in range(5):
+            self.memory.remember(f"note {index} about deployment pipelines",
+                                 project_id="alpha")
+        first = [row["id"] for row in
+                 self.memory.recall_relevant("alpha", "deployment pipeline")]
+        second = [row["id"] for row in
+                  self.memory.recall_relevant("alpha", "deployment pipeline")]
+        self.assertEqual(first, second)
+        self.assertTrue(first)
+
+    def test_retrieval_stays_inside_the_project(self):
+        self.memory.remember("deployment pipeline", project_id="alpha")
+        self.memory.remember("deployment pipeline", project_id="beta")
+        ranked = self.memory.recall_relevant("alpha", "deployment pipeline")
+        self.assertTrue(all(row["project_id"] == "alpha" for row in ranked))
+
+    def test_the_score_floor_is_validated(self):
+        with self.assertRaises(ValueError):
+            self.memory.recall_relevant("alpha", "x", min_score=2)
+
+
+if __name__ == "__main__":
+    unittest.main()

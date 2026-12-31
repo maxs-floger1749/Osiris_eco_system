@@ -41,6 +41,10 @@ def _brain(args: argparse.Namespace) -> BrainCore:
     if args.offline:
         changes["offline"] = True
         changes["providers"] = ()
+    if getattr(args, "judge", False):
+        changes["judge_enabled"] = True
+    if getattr(args, "no_judge", False):
+        changes["judge_enabled"] = False
     return BrainCore(config=replace(config, **changes))
 
 
@@ -119,6 +123,11 @@ def build_parser() -> argparse.ArgumentParser:
         description="OSIRIS unified Brain operator CLI",
     )
     parser.add_argument("--db", default="", help="path to the SQLite brain database")
+    parser.add_argument("--judge", action="store_true",
+                        help="let a model review answers the deterministic "
+                             "checks accepted")
+    parser.add_argument("--no-judge", action="store_true",
+                        help="disable the semantic judge for this command")
     parser.add_argument("--offline", action="store_true",
                         help="disable every network provider (deterministic agents only)")
     sub = parser.add_subparsers(dest="command", required=True)

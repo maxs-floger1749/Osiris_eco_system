@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .embedding import embed, hybrid_score
 from .guard import redact_mapping, redact_secrets
 
 _MEMORY_MAX_CHARS = 10_000
@@ -179,18 +180,26 @@ class BrainMemory:
         return [dict(row) for row in rows]
 
     def recall_relevant(self, project_id: str, query: str, limit: int = 8,
-                        scan_limit: int = 500) -> list[dict[str, Any]]:
-        """Rank recent project memory by lexical overlap with the query."""
+                        scan_limit: int = 500,
+                        min_score: float = 0.05) -> list[dict[str, Any]]:
+        """Rank recent project memory by a hybrid lexical/character score.
+
+        Exact word overlap dominates, character n-grams break ties and catch
+        inflected forms, so ``проверки`` still finds ``проверка``. The result is
+        deterministic: equal scores fall back to the newest row.
+        """
         self.init()
+        if not 0.0 <= float(min_score) <= 1.0:
+            raise ValueError("min_score must be between 0 and 1")
         tokens = {token.lower() for token in _WORD.findall(query or "")}
         rows = self.recall(limit=scan_limit, project_id=project_id)
         if not tokens:
             return rows[:limit]
-        scored: list[tuple[int, int, dict[str, Any]]] = []
+        query_vector = embed(query)
+        scored: list[tuple[float, int, dict[str, Any]]] = []
         for row in rows:
-            content = row["content"].lower()
-            score = sum(1 for token in tokens if token in content)
-            if score:
+            score = hybrid_score(query, row["content"], tokens, query_vector)
+            if score >= float(min_score):
                 scored.append((score, row["id"], row))
         scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
         return [row for _score, _id, row in scored[:limit]]

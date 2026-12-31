@@ -143,14 +143,15 @@ def _provider(name: str, cost: float = 0.0) -> ProviderSpec:
 
 def _config(db: Path, *, parallel: int = 4, attempts: int = 2, quota: float = 0.0,
             providers: Iterable[ProviderSpec] = (),
-            lease_seconds: int = 300) -> BrainConfig:
+            lease_seconds: int = 300,
+            judge_enabled: bool = False) -> BrainConfig:
     providers = tuple(providers)
     return BrainConfig(sqlite_path=Path(db), providers=providers,
                        max_parallel=parallel, max_attempts=attempts,
                        backoff_seconds=0.0, max_tasks_per_run=50,
                        max_plan_tasks=8, auth_token="sim-token", require_auth=True,
                        lease_seconds=lease_seconds, max_cost_per_project=quota,
-                       offline=not providers)
+                       judge_enabled=judge_enabled, offline=not providers)
 
 
 def _brain(db: Path, *, registry: AgentRegistry | None = None,
@@ -1320,6 +1321,78 @@ def scenario_audit_reconcile(tmp: Path) -> ScenarioResult:
     return result
 
 
+class JudgeTransport:
+    """Answers task prompts normally and judge prompts with scripted verdicts."""
+
+    MARKER = "strict reviewer"
+
+    def __init__(self, verdicts: Iterable[str]) -> None:
+        self.verdicts = list(verdicts)
+        self.task_calls = 0
+        self.judge_calls = 0
+        self._lock = threading.Lock()
+
+    def __call__(self, url: str, payload: dict[str, Any], headers: dict[str, str],
+                 timeout: float, max_bytes: int) -> dict[str, Any]:
+        messages = payload.get("messages") or []
+        system = " ".join(str(item.get("content", "")) for item in messages[:1])
+        with self._lock:
+            if self.MARKER in system:
+                self.judge_calls += 1
+                reply = (self.verdicts.pop(0) if self.verdicts
+                         else '{"verdict": "pass", "score": 0.9, "reasons": ["ok"]}')
+            else:
+                self.task_calls += 1
+                reply = ("Подробный ответ модели: шаги, риски, расчёт и проверка "
+                         "источника данных.")
+        return {"choices": [{"message": {"content": reply}}]}
+
+
+def scenario_semantic_judge(tmp: Path) -> ScenarioResult:
+    """A model reviews accepted answers; a rejection repairs, a bad reply degrades."""
+    result = ScenarioResult("semantic_judge")
+    transport = JudgeTransport([
+        '{"verdict": "reject", "score": 0.2, "reasons": ["нет проверяемых данных"]}',
+        '{"verdict": "pass", "score": 0.9, "reasons": ["ответ по делу"]}',
+        "trust me, it is fine",
+    ])
+    brain = _brain(tmp / "judge.db", transport=transport, judge_enabled=True)
+    brain.ensure_project("alpha", "Alpha")
+    plan = Plan(goal="Анализ", summary="Две задачи", source="sim",
+                tasks=(PlannedTask("a1", "analysis", "Проанализировать цель"),
+                       PlannedTask("a2", "analysis", "Проанализировать риски")))
+    brain.submit_goal("alpha", "Анализ", plan=plan)
+    report = brain.run("alpha")
+    tasks = {task["task_id"]: task for task in brain.store.list_tasks("alpha")}
+    events = [event["event_type"] for event in brain.store.audit_events()]
+    judged = [json.loads(event["payload_json"])
+              for event in brain.store.audit_events()
+              if event["event_type"] == "task_judged"]
+
+    result.facts.update({
+        "completed": report["completed"],
+        "statuses": {task_id: task["status"] for task_id, task in tasks.items()},
+        "verdicts": [event["status"] for event in judged],
+        "scores": [event["score"] for event in judged],
+        "task_calls": transport.task_calls,
+        "judge_calls": transport.judge_calls,
+        "reconcile": reconcile(brain.store, "alpha")["ok"],
+    })
+    result.add("both_tasks_completed", report["completed"] == 2)
+    result.add("a_rejected_answer_was_repaired", "task_repair" in events
+               and tasks["a1"]["attempts"] == 1)
+    result.add("a_rejection_then_an_acceptance_is_audited",
+               result.facts["verdicts"].count("reject") == 1
+               and result.facts["verdicts"].count("pass") >= 1)
+    result.add("an_unusable_reply_degrades_to_unavailable",
+               "unavailable" in result.facts["verdicts"]
+               and tasks["a2"]["status"] == "completed")
+    result.add("every_verdict_is_audited_with_a_score",
+               len(judged) == 3 and all("score" in event for event in judged))
+    result.add("the_audit_chain_still_reconciles", result.facts["reconcile"] is True)
+    return result
+
+
 def scenario_unattended_scope(tmp: Path) -> ScenarioResult:
     """An unattended run touches only the task kinds the operator approved."""
     result = ScenarioResult("unattended_scope")
@@ -1900,6 +1973,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "backup_restore": scenario_backup_restore,
     "audit_reconcile": scenario_audit_reconcile,
     "runtime_controls": scenario_runtime_controls,
+    "semantic_judge": scenario_semantic_judge,
     "unattended_scope": scenario_unattended_scope,
     "sync_outbox": scenario_sync_outbox,
     "capability_discovery": scenario_capability_discovery,

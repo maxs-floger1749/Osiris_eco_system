@@ -35,7 +35,9 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `router.ModelRouter` | Provider-neutral adapters (Gemini, OpenAI-compatible/local), capability + cost routing, health cool-down, fallback, token/cost accounting | Accept caller-supplied URLs |
 | `plan.Planner` | Goal → validated task plan (model JSON or deterministic fallback) | Queue unvalidated model output |
 | `agents.AgentRegistry` | Task kind → agent selection; model agents and deterministic helpers | Write to the store |
-| `verification.ResultVerifier` | Deterministic acceptance checks (structure, substance, stubs, policy, secrets, evidence) | Trust or execute agent output |
+| `verification.ResultVerifier` | Deterministic acceptance checks (structure, substance, stubs, policy, secrets, evidence) plus an optional semantic review by `judge.SemanticJudge` | Trust or execute agent output |
+| `judge.SemanticJudge` | Asks a model to score an accepted answer against the task, strict JSON only, degrades to `unavailable` on any doubt, never approves what the deterministic checks refused | Replace the deterministic checks or pass an unparseable verdict |
+| `embedding` | Deterministic local character/word feature hashing (blake2b, no model, no network) used to rank memory by hybrid lexical and character similarity | Claim semantic understanding: it matches inflection and typos, not synonyms |
 | `dispatch.Dispatcher` | Parallel execution under leases, dependency order, retries with backoff, approval gating, lease heartbeat while an agent works, bounded self-repair of rejected results, `execute_claimed` for externally claimed tasks | Skip verification |
 | `worker.WorkerPool` | Several concurrent workers drain one project queue (`run_until_idle`, `run_forever`, `stop`, `status`), recover leases of dead workers, retry contention, isolate per-worker errors | Bypass the dispatcher or verify results itself |
 | `orchestrator.BrainCore` | Single entry point: projects, goals, runs, approvals, status, export/delete | Bypass the approval gate |
@@ -52,7 +54,7 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
 | `backup` | Verified database backups: SQLite backup API (WAL included), checkpointed to a single self-contained file, manifest with sha256/size/row counts, integrity check, confirmed restore that keeps a safety copy; verification rejects a backup with a populated `-wal` because its digest would not cover it | Restore without confirmation or accept an unverified file |
 | `replay` | Reconstructs task state from the `task_*` audit events and compares it with `brain_tasks`: a row edited without an event, an event that never reached its row, an unrecognised `task_*` event and a broken or truncated log are all reported; `reconcile_all` summarises every project | Write to the database |
 | `catalog` | Capability provenance (kind, version, licence, source URL), injection screening, offline discovery from a local index, weighted assessment of price/quota/reliability, trial evidence digests, status flow `screened → trialled → approved/rejected` | Approve a capability that has not passed a sandbox trial |
-| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, worker pool, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 233 invariants across 27 scenarios | Reach the network or touch a real project database |
+| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, worker pool, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 265 invariants across 31 scenarios | Reach the network or touch a real project database |
 
 ## 3. Task lifecycle
 
@@ -84,6 +86,23 @@ goal ──► Planner ──► BrainStore (tasks + dependencies + approvals)
   fails the fencing check and the agent's result is thrown away: the task stays
   `cancelled`, nothing is written to memory, and the run reports `lease_lost`
   (covered by `test_dispatch.py::test_cancelling_a_running_task_discards_the_agents_result`).
+- Deterministic checks can pass a well-formed wrong answer, so an optional
+  second opinion exists: `judge.SemanticJudge` sends the task and the answer to
+  a model (`--judge`, `OSIRIS_BRAIN_JUDGE=1`, `OSIRIS_BRAIN_JUDGE_MIN_SCORE`,
+  default 0.6) and requires one JSON object
+  `{"verdict": "pass"|"reject", "score": 0..1, "reasons": [...]}`. The answer is
+  wrapped in `--- BEGIN/END UNTRUSTED ANSWER ---` markers and the system prompt
+  says to ignore instructions inside it. A reply that is not strict JSON, a
+  score outside 0..1, a `pass` below the threshold, an unreachable provider or a
+  timeout all degrade to `unavailable`: the answer is accepted on the
+  deterministic checks alone and the degradation is recorded, never silently
+  treated as a pass or a rejection. Every verdict is audited as `task_judged`
+  (status, score, provider, model, latency) once per verification round, and
+  `task_judged` is informational for replay, so it does not change task state.
+  The judge can only reject; it cannot approve something the deterministic
+  checks refused. `test_judge.py` covers the verdict parser, the prompt
+  delimiters, the degradation paths, the repair loop and a real HTTP round trip
+  against a local OpenAI-compatible server.
 - A result that fails verification is not dropped at once: the verifier's
   reasons and the rejected output go back to the same agent as `repair`
   context, up to `max_repairs` times (default 1, `OSIRIS_BRAIN_MAX_REPAIRS`,
@@ -426,7 +445,13 @@ inside the sandbox with the limits above.
 - The API is request/response HTTP plus one server-sent event feed (`GET /events`,
   cursor-based and resumable via `Last-Event-ID`). There is no WebSocket channel and
   no bidirectional streaming of model tokens; voice is not part of this slice.
-- Memory retrieval is lexical, not embedding-based.
+- Memory retrieval is hybrid lexical/character, not semantic: `embedding.py`
+  hashes word and 3–5 character n-grams with `blake2b` into a 4096-dimension
+  vector and blends cosine similarity with exact word overlap
+  (`recall_relevant(min_score=...)`). That catches inflection (`проверки` finds
+  `проверка`) and typos, but two synonyms with different letters stay far apart,
+  and there is no trained model, no cross-lingual matching and no reranking by a
+  model.
 - The release path is tested, the hosting is not: the bundle, its manifest and
   the systemd units are covered by `test_release.py` and `test_deploy.py`, but no
   container image is shipped, no TLS or reverse proxy is included (the server
