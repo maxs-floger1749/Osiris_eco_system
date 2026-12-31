@@ -112,6 +112,59 @@ class SandboxTestCase(unittest.TestCase):
         with self.assertRaises(AgentError):
             agent.run({"payload": {"argv": ["python", "-c", "raise SystemExit(2)"]}}, {})
 
+    def test_default_resource_limits_are_applied(self):
+        result = self.sandbox.run(["python3", "-c", "print('ok')"])
+        self.assertTrue(result.ok, result.to_dict())
+        self.assertEqual(result.limits.get("cpu_seconds"), 60)
+        self.assertEqual(result.limits.get("file_size_mb"), 64)
+        self.assertEqual(result.to_dict()["limits"]["address_space_mb"], 2048)
+
+    def test_file_size_limit_stops_a_runaway_write(self):
+        sandbox = CommandSandbox(self.workspace, allowlist=("python3",),
+                                 timeout_sec=20.0,
+                                 limits={"file_size_mb": 1})
+        result = sandbox.run(["python3", "-c",
+                              "open('big.bin','wb').write(b'x' * (4 * 1024 * 1024))"])
+        self.assertFalse(result.ok)
+        self.assertIn("File too large", result.stderr)
+
+    def test_cpu_limit_kills_a_busy_loop_before_the_timeout(self):
+        sandbox = CommandSandbox(self.workspace, allowlist=("python3",),
+                                 timeout_sec=30.0, limits={"cpu_seconds": 1})
+        result = sandbox.run(["python3", "-c", "while True: pass"])
+        self.assertFalse(result.ok)
+        self.assertFalse(result.timed_out, "the CPU limit must fire first")
+        self.assertLess(result.duration_sec, 10)
+
+    def test_address_space_limit_stops_a_memory_hog(self):
+        sandbox = CommandSandbox(self.workspace, allowlist=("python3",),
+                                 timeout_sec=20.0,
+                                 limits={"address_space_mb": 512})
+        result = sandbox.run(["python3", "-c",
+                              "bytearray(900 * 1024 * 1024)"])
+        self.assertFalse(result.ok)
+        self.assertIn("MemoryError", result.stderr)
+
+    def test_open_file_limit_is_visible_to_the_child(self):
+        sandbox = CommandSandbox(self.workspace, allowlist=("python3",),
+                                 limits={"open_files": 16})
+        result = sandbox.run(["python3", "-c",
+                              "import resource; print(resource.getrlimit("
+                              "resource.RLIMIT_NOFILE)[0])"])
+        self.assertTrue(result.ok, result.to_dict())
+        self.assertEqual(result.stdout.strip(), "16")
+
+    def test_unknown_or_absurd_limits_are_rejected(self):
+        with self.assertRaises(ValueError):
+            CommandSandbox(self.workspace, allowlist=("python3",),
+                           limits={"disk_iops": 5})
+        with self.assertRaises(ValueError):
+            CommandSandbox(self.workspace, allowlist=("python3",),
+                           limits={"cpu_seconds": 0})
+        with self.assertRaises(ValueError):
+            CommandSandbox(self.workspace, allowlist=("python3",),
+                           limits={"cpu_seconds": 100_000})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,7 +14,7 @@ import signal
 import subprocess
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -22,7 +22,37 @@ _DEFAULT_ALLOWLIST = ("python", "python3")
 _SAFE_ENV = ("PATH", "LANG", "LC_ALL", "TZ", "TMPDIR")
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_.+-]+$")
 _MAX_ARGS = 64
+try:  # POSIX only; the sandbox degrades to timeouts alone without it
+    import resource as _resource
+except ImportError:  # pragma: no cover - non-POSIX platforms
+    _resource = None  # type: ignore[assignment]
+
 _MAX_ARG_CHARS = 4096
+
+# Conservative defaults: a sandboxed command cannot exhaust the host.
+_DEFAULT_LIMITS: dict[str, int] = {
+    "cpu_seconds": 60,
+    "address_space_mb": 2048,
+    "file_size_mb": 64,
+    "open_files": 256,
+    "processes": 128,
+}
+
+_LIMIT_SCALE: dict[str, int] = {
+    "cpu_seconds": 1,
+    "address_space_mb": 1024 * 1024,
+    "file_size_mb": 1024 * 1024,
+    "open_files": 1,
+    "processes": 1,
+}
+
+_LIMIT_NAMES: dict[str, str] = {
+    "cpu_seconds": "RLIMIT_CPU",
+    "address_space_mb": "RLIMIT_AS",
+    "file_size_mb": "RLIMIT_FSIZE",
+    "open_files": "RLIMIT_NOFILE",
+    "processes": "RLIMIT_NPROC",
+}
 
 
 class SandboxError(ValueError):
@@ -39,6 +69,7 @@ class CommandResult:
     timed_out: bool
     truncated: bool
     cwd: str
+    limits: dict[str, int] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -54,13 +85,15 @@ class CommandResult:
             "timed_out": self.timed_out,
             "truncated": self.truncated,
             "cwd": self.cwd,
+            "limits": dict(self.limits),
             "ok": self.ok,
         }
 
 
 class CommandSandbox:
     def __init__(self, workspace: Path, allowlist: Iterable[str] = _DEFAULT_ALLOWLIST,
-                 timeout_sec: float = 10.0, max_output_bytes: int = 20_000) -> None:
+                 timeout_sec: float = 10.0, max_output_bytes: int = 20_000,
+                 limits: dict[str, int] | None = None) -> None:
         self.workspace = Path(workspace).expanduser().resolve()
         self.allowlist = tuple(
             name.strip() for name in allowlist if str(name).strip()
@@ -76,7 +109,43 @@ class CommandSandbox:
             raise ValueError("max_output_bytes must be between 1 and 1000000")
         self.timeout_sec = float(timeout_sec)
         self.max_output_bytes = int(max_output_bytes)
+        self.limits = self._validate_limits(limits or dict(_DEFAULT_LIMITS))
         self.workspace.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def _validate_limits(limits: dict[str, int]) -> dict[str, int]:
+        unknown = set(limits) - set(_DEFAULT_LIMITS)
+        if unknown:
+            raise ValueError(f"unknown sandbox limits: {sorted(unknown)}")
+        clean: dict[str, int] = {}
+        for name, value in limits.items():
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise ValueError(f"limit {name} must be an integer")
+            if not 0 < value <= _DEFAULT_LIMITS[name] * 16:
+                raise ValueError(f"limit {name} out of range")
+            clean[name] = int(value)
+        return clean
+
+    def apply_limits(self, pid: int) -> dict[str, int]:
+        """Apply resource limits to a running child; returns what was applied.
+
+        ``resource.prlimit`` acts from the parent, so no ``preexec_fn`` is needed
+        and this stays safe when the Brain runs workers in threads.
+        """
+        applied: dict[str, int] = {}
+        if _resource is None or not hasattr(_resource, "prlimit"):
+            return applied
+        for name, value in self.limits.items():
+            kind = getattr(_resource, _LIMIT_NAMES[name], None)
+            if kind is None:
+                continue
+            raw = int(value) * _LIMIT_SCALE[name]
+            try:
+                _resource.prlimit(pid, kind, (raw, raw))
+            except (OSError, ValueError):
+                continue
+            applied[name] = value
+        return applied
 
     # ------------------------------------------------------------- validation
     def validate(self, argv: Sequence[str]) -> tuple[str, ...]:
@@ -156,6 +225,7 @@ class CommandSandbox:
                 )
             except FileNotFoundError as exc:
                 raise SandboxError(f"executable not found: {args[0]}") from exc
+            applied = self.apply_limits(process.pid)
             try:
                 exit_code = process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -174,6 +244,7 @@ class CommandSandbox:
             timed_out=timed_out,
             truncated=stdout_truncated or stderr_truncated,
             cwd=str(run_dir),
+            limits=applied,
         )
 
     @staticmethod
