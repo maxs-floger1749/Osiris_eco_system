@@ -67,7 +67,7 @@ Provide a consistent OSIRIS voice identity across desktop and Android, with natu
 
 ## 5. Platform exclusions and reuse-first engineering
 
-- TitanOS / Titan is not part of OSIRIS. It must not be integrated, referenced as a platform, or introduced as a runtime, dependency, product identity, or architecture component. The original TitanOS source repository remains untouched; any Titan files previously imported into this destination are excluded.
+- TITAN is a separately maintained project domain within the wider OSIRIS Ecosystem direction. Its original source repository (`maxs-floger1749/TitanOS`) remains independently owned and authoritative; do not merge its source tree into this monorepo or make it a mandatory runtime dependency by default. Future OSIRIS↔TITAN integration must use documented, authenticated, least-privilege contracts and reviewed adapters. The intended TITAN scope, data sources and operational limits require an explicit project specification.
 - OSIRIS is the ecosystem/platform; task-execution agents are replaceable capabilities within it, not the platform itself.
 - Prefer proven open-source components and mature projects over unnecessary greenfield rewrites. Evaluate fit, maintenance, security, license compatibility, dependency footprint, performance, and integration cost before adoption.
 - Preserve license notices and attribution. Do not disguise copied code through superficial renaming or attempt to evade license obligations. Keep upstream provenance, version/commit, local modifications, and required notices.
