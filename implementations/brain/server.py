@@ -13,6 +13,7 @@ from fastapi.responses import (JSONResponse, PlainTextResponse,
 from pydantic import BaseModel, Field
 
 from .catalog import Capability, CatalogStateError
+from .ecosystem import ProjectManifest
 from .tools import ToolError, ToolSpec
 from .guard import constant_time_token_match
 from .github import GitHubDenied, GitHubError, GitHubTransportError
@@ -210,6 +211,17 @@ class SyncResolveRequest(BaseModel):
     device_id: str = Field(..., min_length=1, max_length=128)
     op_id: str = Field(..., min_length=1, max_length=128)
     resolution: str = Field(..., pattern="^(server|client)$")
+
+
+class EcosystemCheckRequest(BaseModel):
+    domain: str = Field(..., min_length=1, max_length=32)
+    kind: str = Field(..., min_length=1, max_length=64)
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class EcosystemManifestRequest(BaseModel):
+    manifest: dict[str, Any]
+    replace: bool = False
 
 
 class SyncPublishRequest(BaseModel):
@@ -916,6 +928,42 @@ def outcome(req: OutcomeRequest,
     except Exception as exc:
         raise _translate(exc) from exc
     return {"status": "recorded"}
+
+
+@app.get("/ecosystem/domains")
+def ecosystem_domains(brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"domains": brain.domains(), "report": brain.domain_report()}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/ecosystem/domains/{domain}")
+def ecosystem_domain(domain: str,
+                     brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.domain(domain)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/ecosystem/domains")
+def ecosystem_register(req: EcosystemManifestRequest,
+                       brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        manifest = ProjectManifest.from_dict(req.manifest)
+        return brain.register_domain(manifest, replace=req.replace)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/ecosystem/check")
+def ecosystem_check(req: EcosystemCheckRequest,
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.check_domain_task(req.domain, req.kind, req.payload)
+    except Exception as exc:
+        raise _translate(exc) from exc
 
 
 @app.post("/sync/devices")

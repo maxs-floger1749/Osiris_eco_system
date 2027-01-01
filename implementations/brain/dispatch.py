@@ -91,6 +91,7 @@ class Dispatcher:
         heartbeat: bool = True,
         max_repairs: int = 1,
         lock_retries: int = 5,
+        task_guard: Callable[[dict[str, Any]], str | None] | None = None,
     ) -> None:
         if not 1 <= int(max_parallel) <= 32:
             raise ValueError("max_parallel must be between 1 and 32")
@@ -106,6 +107,7 @@ class Dispatcher:
         self.registry = registry
         self.verifier = verifier
         self.memory = memory
+        self.task_guard = task_guard
         self.max_parallel = int(max_parallel)
         self.lease_seconds = int(lease_seconds)
         self.backoff_seconds = float(backoff_seconds)
@@ -275,6 +277,13 @@ class Dispatcher:
             if self._quota_exhausted(project_id):
                 return self._release_for_budget(project_id, task, owner,
                                                 fencing_token)
+            if self.task_guard is not None:
+                denial = self.task_guard(task)
+                if denial:
+                    # Retrying cannot change a policy, so the task is blocked
+                    # rather than requeued, and its dependents go with it.
+                    return self._block(project_id, task, owner, fencing_token,
+                                       f"domain policy: {denial}")
             agent = self.registry.get(task["kind"])
             context = self._context(project_id, task, goal)
             result, verification = self._run_with_repair(
@@ -432,6 +441,19 @@ class Dispatcher:
                               error, verification.to_dict() if verification else None)
         return TaskReport(task["task_id"], finished["status"], finished["attempts"],
                           error, verification.to_dict() if verification else None)
+
+    def _block(self, project_id: str, task: dict[str, Any], owner: str,
+               fencing_token: int, error: str) -> TaskReport:
+        """Stop a task permanently; used when no retry can change the outcome."""
+        try:
+            finished = self.store.finish_task(
+                project_id, task["task_id"], owner, fencing_token, "blocked",
+                error=error,
+            )
+        except (LeaseError, StoreError, TaskNotFound, ProjectMismatch):
+            return TaskReport(task["task_id"], "lease_lost", task["attempts"], error)
+        return TaskReport(task["task_id"], finished["status"], finished["attempts"],
+                          error)
 
     def _context(self, project_id: str, task: dict[str, Any],
                  goal: str) -> dict[str, Any]:

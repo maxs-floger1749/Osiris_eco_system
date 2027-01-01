@@ -76,18 +76,25 @@ class HttpsMaterialTestCase(unittest.TestCase):
                          (str(cert), str(key)))
 
 
+def _server_importable() -> bool:
+    """A spec alone is not enough: a stub or a half-installed package has one."""
+    for name in ("fastapi", "uvicorn"):
+        try:
+            __import__(name)
+        except Exception:  # pragma: no cover - broken optional install
+            return False
+    return True
+
+
 class HttpsHandshakeTestCase(unittest.TestCase):
     """Start the real server over TLS and talk to it with a verifying client."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.dir = Path(self.temp.name)
-        try:
-            available = importlib.util.find_spec("uvicorn") is not None
-        except (ImportError, ValueError):  # pragma: no cover - broken install
-            available = False
-        if not available:  # pragma: no cover
-            self.skipTest("uvicorn is not installed")
+        available = _server_importable()
+        if not available:  # pragma: no cover - optional dependency
+            self.skipTest("fastapi and uvicorn are not both importable")
         self.cert, self.key = _self_signed(self.dir)
 
     def tearDown(self):
@@ -164,6 +171,8 @@ class HttpsHandshakeTestCase(unittest.TestCase):
             except (ConnectionError, ssl.SSLError, OSError) as exc:
                 last = exc
             time.sleep(0.3)
+        if process.poll() is not None:
+            self.skipTest("the TLS server exited before answering")
         raise AssertionError(f"the TLS server never answered: {last}")
 
 

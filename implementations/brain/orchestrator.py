@@ -32,8 +32,11 @@ from .router import ModelRouter
 from .sandbox import CommandSandbox
 from .science import Claim, ClaimLedger
 from .resources import ResourceSnapshot, preflight, snapshot
+from .vault import OPEN_ACTION, SEAL_ACTION, VaultClient, VaultError
 from .store import ApprovalRequired, BrainStore, approval_scope
 from .tools import ToolError, ToolRegistry, ToolSpec, verify_argv
+from .ecosystem import (DomainDenied, EcosystemRegistry, ManifestError,
+                        ProjectManifest, load_manifest)
 from .entity_sync import EntitySync
 from .sync import OutboxQueue, SyncStore
 from .judge import SemanticJudge
@@ -96,6 +99,8 @@ class BrainCore:
                               crypto_key=self.config.sync_key)
         self.sync.init()
         self.entity_sync = EntitySync(self.store, self.memory, self.sync)
+        self.ecosystem = EcosystemRegistry(self.config.sqlite_path)
+        self.ecosystem.init()
         self.outbox = OutboxQueue(self.config.sqlite_path)
         self.outbox.init()
         self.journal = TrainingJournal(self.config.sqlite_path)
@@ -136,6 +141,7 @@ class BrainCore:
             backoff_seconds=self.config.backoff_seconds,
             max_cost_per_project=self.config.max_cost_per_project,
             max_repairs=self.config.max_repairs,
+            task_guard=self._domain_task_guard,
         )
 
     # ------------------------------------------------------------- projects
@@ -245,7 +251,8 @@ class BrainCore:
     # ---------------------------------------------------------- goal intake
     def submit_goal(self, project_id: str, goal: str, *, use_model: bool = True,
                     context: str = "", plan: Plan | None = None,
-                    idempotency_key: str | None = None) -> dict[str, Any]:
+                    idempotency_key: str | None = None,
+                    domain: str | None = None) -> dict[str, Any]:
         """Plan a goal and enqueue its tasks, creating approvals where required.
 
         Repeating the call with the same ``idempotency_key`` returns the original
@@ -271,6 +278,16 @@ class BrainCore:
                     "duplicate": True,
                 }
         chosen = plan or self.planner.plan(goal, use_model=use_model, context=context)
+        if domain is not None:
+            domain = str(domain).strip().lower()
+            self.ecosystem.get(domain)
+            denials: list[str] = []
+            for planned in chosen.tasks:
+                decision = self.ecosystem.check_task(domain, planned.kind,
+                                                     dict(planned.payload))
+                denials.extend(decision.reasons)
+            if denials:
+                raise DomainDenied(f"{domain}: " + "; ".join(denials))
 
         # A plan reuses short ids (t1, t2, ...), and stored ids are globally
         # unique, so every submission gets its own ids.
@@ -305,7 +322,8 @@ class BrainCore:
                 "title": planned.title,
                 "depends_on": [id_map[dep] for dep in planned.depends_on],
                 "priority": planned.priority,
-                "payload": dict(planned.payload),
+                "payload": ({**dict(planned.payload), "domain": domain}
+                            if domain else dict(planned.payload)),
                 "approval_id": approval_id,
                 "approval_action": planned.approval_action,
                 "max_attempts": self.config.max_attempts,
@@ -338,8 +356,10 @@ class BrainCore:
 
     def submit_and_run(self, project_id: str, goal: str, *,
                        use_model: bool = True, max_parallel: int | None = None,
-                       max_tasks: int | None = None) -> dict[str, Any]:
-        submission = self.submit_goal(project_id, goal, use_model=use_model)
+                       max_tasks: int | None = None,
+                       domain: str | None = None) -> dict[str, Any]:
+        submission = self.submit_goal(project_id, goal, use_model=use_model,
+                                      domain=domain)
         run = self.run(project_id, max_parallel=max_parallel, max_tasks=max_tasks,
                        goal=goal)
         return {"submission": submission, "run": run,
@@ -764,6 +784,103 @@ class BrainCore:
                           for item in self.store.list_approvals(project_id, limit=500)],
             "exported_at": time.time(),
         }
+
+    # ------------------------------------------------------------ RSLN vault
+    def request_vault_action(self, project_id: str, action: str, purpose: str,
+                             *, notes: str = "",
+                             ttl_seconds: int | None = None) -> dict[str, Any]:
+        """Open an approval for one vault operation; the scope binds the purpose."""
+        if action not in (SEAL_ACTION, OPEN_ACTION):
+            raise ValueError(f"unsupported vault action {action!r}")
+        if not isinstance(purpose, str) or not purpose.strip():
+            raise ValueError("a purpose is required")
+        self.store.get_project(project_id)
+        approval_id = f"vault-{action.split('.', 1)[1]}-{uuid.uuid4().hex[:8]}"
+        details = approval_scope(action, "vault", purpose.strip(),
+                                 {"purpose": purpose.strip(), "notes": notes})
+        return self.store.request_approval(
+            project_id, approval_id, action, details,
+            ttl_seconds=(self.config.approval_ttl_seconds
+                         if ttl_seconds is None else ttl_seconds),
+            requested_by=AGENT_REQUESTER)
+
+    def vault_client(self) -> VaultClient:
+        if not self.config.vault_url:
+            raise VaultError("the vault is not configured; set OSIRIS_VAULT_URL")
+        return VaultClient(self.config.vault_url, self.config.vault_token)
+
+    def _vault_scope(self, project_id: str, approval_id: str, action: str,
+                     purpose: str) -> dict[str, Any]:
+        approval = self.store.get_approval(project_id, approval_id)
+        if approval["status"] != "approved":
+            raise ApprovalRequired(f"approval is {approval['status']}, not approved")
+        scope = json.loads(approval["details_json"] or "{}")
+        if scope.get("action") != action:
+            raise ApprovalRequired("approval does not cover this vault action")
+        bound = (scope.get("payload") or {}).get("purpose")
+        if bound != purpose:
+            raise ApprovalRequired("approval does not cover this purpose")
+        return scope
+
+    def vault_seal(self, project_id: str, approval_id: str, purpose: str,
+                   plaintext: bytes, *,
+                   aad: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Seal bytes through RSLN. The approval is consumed before the call."""
+        scope = self._vault_scope(project_id, approval_id, SEAL_ACTION, purpose)
+        client = self.vault_client()
+        self.store.consume_approval(project_id, approval_id, scope)
+        envelope = client.seal(purpose, plaintext, aad=aad)
+        self.memory.record_decision(
+            f"vault seal: {purpose}", reason=f"key {envelope['key_id']}",
+            project_id=project_id)
+        return {"approval_id": approval_id, "envelope": envelope}
+
+    def vault_open(self, project_id: str, approval_id: str, purpose: str,
+                   envelope: dict[str, Any], *,
+                   aad: dict[str, Any] | None = None) -> dict[str, Any]:
+        scope = self._vault_scope(project_id, approval_id, OPEN_ACTION, purpose)
+        client = self.vault_client()
+        self.store.consume_approval(project_id, approval_id, scope)
+        plaintext = client.open(purpose, envelope, aad=aad)
+        return {"approval_id": approval_id, "plaintext": plaintext}
+
+    # ------------------------------------------------------ ecosystem domains
+    def _domain_task_guard(self, task: dict[str, Any]) -> str | None:
+        """Execution-time policy: a task inserted outside the API is still checked."""
+        payload = task.get("payload") or {}
+        domain = payload.get("domain")
+        if not domain:
+            return None
+        decision = self.ecosystem.check_task(str(domain), str(task.get("kind") or ""),
+                                             dict(payload))
+        return None if decision.allowed else "; ".join(decision.reasons)
+
+    def register_domain(self, manifest: ProjectManifest | str | Path, *,
+                        replace: bool = False) -> dict[str, Any]:
+        if isinstance(manifest, ProjectManifest):
+            return self.ecosystem.register(manifest, replace=replace)
+        return self.ecosystem.register(load_manifest(manifest), replace=replace)
+
+    def register_project_domains(self, root: str | Path = "projects", *,
+                                 replace: bool = False) -> dict[str, Any]:
+        return self.ecosystem.register_directory(root, replace=replace)
+
+    def domains(self) -> list[dict[str, Any]]:
+        return self.ecosystem.list_domains()
+
+    def domain(self, name: str) -> dict[str, Any]:
+        return self.ecosystem.get(name).to_dict()
+
+    def remove_domain(self, name: str) -> dict[str, Any]:
+        return self.ecosystem.remove(name)
+
+    def domain_report(self) -> dict[str, Any]:
+        return self.ecosystem.report()
+
+    def check_domain_task(self, domain: str, kind: str,
+                          payload: dict[str, Any] | None = None,
+                          *, paths: Iterable[str] = ()) -> dict[str, Any]:
+        return self.ecosystem.check_task(domain, kind, payload, paths=paths).to_dict()
 
     def sync_publish(self, project_id: str, device_id: str, *,
                      doc_ids: Sequence[str] | None = None,

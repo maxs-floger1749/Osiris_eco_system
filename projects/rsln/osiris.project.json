@@ -1,0 +1,43 @@
+{
+  "contract_version": 1,
+  "name": "RSLN",
+  "domain": "rsln",
+  "repository": "https://github.com/maxs-floger1749/RSLN",
+  "default_branch": "main",
+  "owner": "maxs-floger1749",
+  "license": "",
+  "integration": "adapter",
+  "permission_profile": "branch_write",
+  "allowed_paths": [
+    "assistant/**",
+    "utils/**",
+    "assistant_core.py",
+    "assistant_gui.py",
+    "command_strategies.py",
+    "config/**",
+    "data_models.py",
+    "facade.py",
+    "file_system.py",
+    "plugin_manager.py"
+  ],
+  "build_commands": [],
+  "test_commands": [],
+  "capabilities": ["assistant.command", "vault.seal", "vault.open"],
+  "policy": {
+    "forbidden_payload_fields": ["master_key", "seed_phrase", "private_key", "key_material"],
+    "allowed_paths": [
+      "assistant/**",
+      "utils/**",
+      "assistant_core.py",
+      "assistant_gui.py",
+      "command_strategies.py",
+      "config/**",
+      "data_models.py",
+      "facade.py",
+      "file_system.py",
+      "plugin_manager.py"
+    ],
+    "notes": "The Brain never receives master keys or key material: it requests approved operations and gets results, so a compromised Brain cannot decrypt the vault."
+  },
+  "notes": "Read-only inventory 2027-01-01: Python assistant (assistant/, utils/, facade, plugin_manager). The cryptographic key-manager scope in the roadmap comes from the RSLN concept document, not from the code in the repository. No LICENSE file, no test suite found."
+}

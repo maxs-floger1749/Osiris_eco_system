@@ -158,6 +158,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("goal")
     p.add_argument("--idempotency-key", default=None)
     p.add_argument("--no-model", action="store_true")
+    p.add_argument("--domain", default=None,
+                   help="ecosystem project domain the work belongs to")
 
     p = sub.add_parser("run", help="execute queued work once")
     p.add_argument("project")
@@ -326,6 +328,21 @@ def build_parser() -> argparse.ArgumentParser:
                    help="token of the device performing the write")
     p.add_argument("--encrypt-at-rest", action="store_true",
                    help="encrypt stored documents with OSIRIS_SYNC_KEY")
+
+    p = sub.add_parser("ecosystem",
+                       help="project domains: manifests, registry and task policy")
+    p.add_argument("--list", action="store_true", help="registered domains")
+    p.add_argument("--show", default="", metavar="DOMAIN")
+    p.add_argument("--register", default="", metavar="MANIFEST_OR_DIR",
+                   help="register one osiris.project.json or a directory of them")
+    p.add_argument("--replace", action="store_true",
+                   help="update an already registered domain")
+    p.add_argument("--remove", default="", metavar="DOMAIN")
+    p.add_argument("--check", default="", metavar="DOMAIN",
+                   help="ask whether a task is allowed in this domain")
+    p.add_argument("--kind", default="analysis")
+    p.add_argument("--payload", default="", help="JSON payload for --check")
+    p.add_argument("--report", action="store_true")
 
     p = sub.add_parser("sync-entities",
                        help="publish, pull or import project entities as sync documents")
@@ -561,7 +578,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "goal":
             _emit(brain.submit_goal(args.project, args.goal,
                                     use_model=not args.no_model,
-                                    idempotency_key=args.idempotency_key))
+                                    idempotency_key=args.idempotency_key,
+                                    domain=args.domain))
         elif args.command == "run":
             _emit(brain.run(args.project, max_parallel=args.max_parallel,
                             max_tasks=args.max_tasks))
@@ -780,6 +798,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                     token=device_token).to_dict())
             else:
                 _emit(brain.sync.register_device(args.device, args.project))
+        elif args.command == "ecosystem":
+            if args.register:
+                target = Path(args.register)
+                if target.is_dir():
+                    _emit(brain.register_project_domains(target, replace=args.replace))
+                else:
+                    _emit(brain.register_domain(target, replace=args.replace))
+            elif args.remove:
+                _emit(brain.remove_domain(args.remove))
+            elif args.check:
+                _emit(brain.check_domain_task(
+                    args.check, args.kind, json.loads(args.payload or "{}")))
+            elif args.show:
+                _emit(brain.domain(args.show))
+            elif args.report:
+                _emit(brain.domain_report())
+            else:
+                _emit({"domains": brain.domains()})
         elif args.command == "sync-entities":
             if args.import_task:
                 op_id = args.op or f"import:{args.import_task}:{args.base + 1}"

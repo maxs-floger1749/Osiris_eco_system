@@ -1,0 +1,23 @@
+{
+  "contract_version": 1,
+  "name": "TITAN",
+  "domain": "titan",
+  "repository": "https://github.com/maxs-floger1749/TitanOS",
+  "default_branch": "main",
+  "owner": "maxs-floger1749",
+  "license": "",
+  "integration": "adapter",
+  "permission_profile": "branch_write",
+  "allowed_paths": ["rsl-v6/**"],
+  "build_commands": [],
+  "test_commands": [],
+  "capabilities": ["osint.collect", "osint.report"],
+  "policy": {
+    "source_bound_kinds": ["research", "analysis"],
+    "required_payload_fields": ["sources"],
+    "forbidden_payload_fields": ["credentials", "password", "api_key", "master_key", "private_key"],
+    "allowed_paths": ["rsl-v6/**"],
+    "notes": "OSINT work must carry the source list it used. Collection limits, privacy constraints and prohibited capabilities are still to be confirmed by the owner before any workflow is enabled."
+  },
+  "notes": "Read-only inventory 2027-01-01: JavaScript, single app directory rsl-v6/ (css, js, index.html, package.json, server.js), two branches (main, improvements/baseline-2026), one open PR, no LICENSE file, no test suite found. Integration is adapter-only until a licence and a reviewed interface exist."
+}
