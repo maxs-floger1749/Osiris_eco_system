@@ -209,6 +209,21 @@ class SyncResolveRequest(BaseModel):
     resolution: str = Field(..., pattern="^(server|client)$")
 
 
+class SyncPublishRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    device_id: str = Field(..., min_length=1, max_length=128)
+    doc_ids: list[str] | None = None
+
+
+class SyncImportRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    doc_id: str = Field(..., min_length=1, max_length=128)
+    device_id: str = Field(..., min_length=1, max_length=128)
+    base_revision: int = Field(..., ge=0)
+    op_id: str = Field(..., min_length=1, max_length=128)
+    payload: Any = None
+
+
 class SyncOutboxFlushRequest(BaseModel):
     device_id: str = Field(default="", max_length=128)
 
@@ -931,6 +946,52 @@ def sync_apply(req: SyncApplyRequest,
         return brain.sync.apply(req.project_id, req.doc_id, req.device_id,
                                 base_revision=req.base_revision,
                                 payload=req.payload, op_id=req.op_id).to_dict()
+    except SyncConflict as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"message": str(exc),
+                    "server_revision": exc.server_revision,
+                    "server_payload": exc.server_payload}) from exc
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/sync/publish")
+def sync_publish(req: SyncPublishRequest,
+                 brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.sync_publish(req.project_id, req.device_id, doc_ids=req.doc_ids)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/sync/entities")
+def sync_entities(project_id: str = Query(..., min_length=1),
+                  doc_id: str | None = Query(default=None),
+                  brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        doc_ids = [doc_id] if doc_id else None
+        return brain.sync_entities(project_id, doc_ids=doc_ids)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/sync/entities/status")
+def sync_entity_status(project_id: str = Query(..., min_length=1),
+                       brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.sync_entity_status(project_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/sync/import")
+def sync_import(req: SyncImportRequest,
+                brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.sync_import(req.project_id, req.doc_id, req.device_id,
+                                 base_revision=req.base_revision,
+                                 op_id=req.op_id, payload=req.payload)
     except SyncConflict as exc:
         raise HTTPException(
             status_code=409,

@@ -317,6 +317,21 @@ def build_parser() -> argparse.ArgumentParser:
                    help="return a conflicted or rejected write to the queue")
     p.add_argument("--discard", default="", metavar="OP_ID")
 
+    p = sub.add_parser("sync-entities",
+                       help="publish, pull or import project entities as sync documents")
+    p.add_argument("project")
+    p.add_argument("--device", default="", help="device id performing the write")
+    p.add_argument("--publish", action="store_true",
+                   help="write the live entities as documents")
+    p.add_argument("--status", action="store_true",
+                   help="compare live entities with the published documents")
+    p.add_argument("--document", default="", help="limit the pull to one document")
+    p.add_argument("--import-task", default="", metavar="DOC_ID",
+                   help="create the task described by this document")
+    p.add_argument("--base", type=int, default=0)
+    p.add_argument("--op", default="")
+    p.add_argument("--payload", default="", help="JSON body for --import-task")
+
     p = sub.add_parser("scan-secrets",
                        help="scan files for credentials (values are redacted)")
     p.add_argument("paths", nargs="*", default=[])
@@ -738,6 +753,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                     payload=json.loads(args.payload), op_id=args.op).to_dict())
             else:
                 _emit(brain.sync.register_device(args.device, args.project))
+        elif args.command == "sync-entities":
+            if args.import_task:
+                op_id = args.op or f"import:{args.import_task}:{args.base + 1}"
+                _emit(brain.sync_import(
+                    args.project, args.import_task, args.device,
+                    base_revision=args.base, op_id=op_id,
+                    payload=json.loads(args.payload) if args.payload else None))
+            elif args.publish:
+                if not args.device:
+                    raise SystemExit("--device is required to publish")
+                _emit(brain.sync_publish(args.project, args.device))
+            elif args.status:
+                _emit(brain.sync_entity_status(args.project))
+            else:
+                doc_ids = [args.document] if args.document else None
+                _emit(brain.sync_entities(args.project, doc_ids=doc_ids))
         elif args.command == "backup":
             _emit(create_backup(brain.config.sqlite_path, args.dest,
                                 label=args.label))

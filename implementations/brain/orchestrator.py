@@ -34,6 +34,7 @@ from .science import Claim, ClaimLedger
 from .resources import ResourceSnapshot, preflight, snapshot
 from .store import ApprovalRequired, BrainStore, approval_scope
 from .tools import ToolError, ToolRegistry, ToolSpec, verify_argv
+from .entity_sync import EntitySync
 from .sync import OutboxQueue, SyncStore
 from .judge import SemanticJudge
 from .verification import ResultVerifier
@@ -93,6 +94,7 @@ class BrainCore:
         self.claims.init()
         self.sync = SyncStore(self.config.sqlite_path)
         self.sync.init()
+        self.entity_sync = EntitySync(self.store, self.memory, self.sync)
         self.outbox = OutboxQueue(self.config.sqlite_path)
         self.outbox.init()
         self.journal = TrainingJournal(self.config.sqlite_path)
@@ -761,6 +763,32 @@ class BrainCore:
                           for item in self.store.list_approvals(project_id, limit=500)],
             "exported_at": time.time(),
         }
+
+    def sync_publish(self, project_id: str, device_id: str, *,
+                     doc_ids: Sequence[str] | None = None) -> dict[str, Any]:
+        """Publish the project's live entities as sync documents."""
+        self.store.get_project(project_id)
+        return self.entity_sync.publish(project_id, device_id, doc_ids=doc_ids)
+
+    def sync_entities(self, project_id: str, *,
+                      doc_ids: Sequence[str] | None = None) -> dict[str, Any]:
+        """Documents the server holds for a project, payloads included."""
+        self.store.get_project(project_id)
+        return self.entity_sync.pull(project_id, doc_ids=doc_ids)
+
+    def sync_import(self, project_id: str, doc_id: str, device_id: str, *,
+                    base_revision: int, op_id: str,
+                    payload: Any = None) -> dict[str, Any]:
+        """Materialise a client task document; other entities are refused."""
+        self.store.get_project(project_id)
+        return self.entity_sync.import_document(
+            project_id, doc_id, device_id, base_revision=base_revision,
+            op_id=op_id, payload=payload)
+
+    def sync_entity_status(self, project_id: str) -> dict[str, Any]:
+        """Compare live entities with the published documents."""
+        self.store.get_project(project_id)
+        return self.entity_sync.status(project_id)
 
     def delete_project_data(self, project_id: str, actor: str) -> dict[str, Any]:
         """User-directed deletion of project memory; tasks and audit stay immutable."""
