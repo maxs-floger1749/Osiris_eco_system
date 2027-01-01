@@ -6,6 +6,7 @@ PY_BIN="${PY_BIN:-$PWD/apps/autoearn/.venv/bin/python}"
 
 echo "=== PY_COMPILE ==="
 "$PY_BIN" -m compileall -q core/brain tests/brain tests/contracts
+"$PY_BIN" -c "from core.brain.server_audit import audit_brain_server_env; r=audit_brain_server_env({'OSIRIS_BRAIN_TOKEN': 'dev-check'}); assert r.ok, r.findings"
 
 echo "=== PYTEST BRAIN & CONTRACTS ==="
 PYTHONPATH=. "$PY_BIN" -m pytest -q tests/contracts tests/brain
