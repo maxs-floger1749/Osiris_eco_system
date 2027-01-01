@@ -296,6 +296,20 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(status.status_code, 200)
         self.assertEqual(status.json()["tasks"]["completed"], 2)
 
+    def test_a_run_time_limit_is_validated_and_forwarded(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "api", "name": "Api"})
+        for bad in (0, -5, 90000):
+            refused = self.client.post("/run", headers=HEADERS,
+                                       json={"project_id": "api",
+                                             "max_seconds": bad})
+            self.assertEqual(refused.status_code, 422, (bad, refused.text))
+        accepted = self.client.post("/run", headers=HEADERS,
+                                    json={"project_id": "api",
+                                          "max_seconds": 30})
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertIn("stop_reason", accepted.json())
+
     def test_unknown_project_and_missing_token_are_distinguished(self):
         self.assertEqual(self.client.get(
             "/tasks", headers=HEADERS,

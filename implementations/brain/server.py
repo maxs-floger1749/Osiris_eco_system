@@ -208,6 +208,7 @@ class RunRequest(BaseModel):
     project_id: str = Field(..., min_length=1, max_length=128)
     max_parallel: int | None = Field(default=None, ge=1, le=32)
     max_tasks: int | None = Field(default=None, ge=1, le=1000)
+    max_seconds: float | None = Field(default=None, gt=0, le=86400)
 
 
 class ApprovalDecisionRequest(BaseModel):
@@ -656,7 +657,7 @@ def run_tasks(req: RunRequest,
               brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
     try:
         return brain.run(req.project_id, max_parallel=req.max_parallel,
-                         max_tasks=req.max_tasks)
+                         max_tasks=req.max_tasks, max_seconds=req.max_seconds)
     except Exception as exc:
         raise _translate(exc) from exc
 

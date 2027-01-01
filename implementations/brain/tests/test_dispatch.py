@@ -100,6 +100,22 @@ class BlockingAgent:
                                                 "provider": "test"}]}
 
 
+class SlowAgent:
+    """Takes measurable wall-clock time, so a deadline has something to hit."""
+
+    kinds = frozenset({"analysis"})
+
+    def __init__(self, seconds: float = 0.35) -> None:
+        self.seconds = seconds
+        self.calls = 0
+
+    def run(self, task, context):
+        self.calls += 1
+        time.sleep(self.seconds)
+        return {"output": OUTPUT, "evidence": [{"kind": "model_call",
+                                                "provider": "test"}]}
+
+
 class DispatcherTestCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -113,6 +129,32 @@ class DispatcherTestCase(unittest.TestCase):
         return support.make_brain(self.db, registry=registry,
                                   max_parallel=max_parallel,
                                   max_attempts=max_attempts)
+
+    def test_a_run_stops_at_its_time_limit_and_leaves_the_rest_queued(self):
+        agent = SlowAgent(seconds=0.3)
+        brain = self.brain_with(agent, max_parallel=1)
+        brain.store.create_project("p1", "Deadline")
+        brain.store.add_tasks("p1", [
+            {"task_id": f"t{i}", "kind": "analysis", "title": f"slow {i}"}
+            for i in range(1, 5)
+        ])
+        started = time.monotonic()
+        report = brain.run("p1", max_seconds=0.4)
+        elapsed = time.monotonic() - started
+        self.assertEqual(report["stop_reason"], "time_limit", report)
+        self.assertLess(elapsed, 5.0)
+        self.assertGreaterEqual(report["completed"], 1)
+        self.assertLess(report["completed"], 4)
+        statuses = [task["status"] for task in brain.store.list_tasks("p1")]
+        self.assertIn("queued", statuses)
+        self.assertNotIn("in_progress", statuses)
+
+    def test_an_invalid_time_limit_is_refused(self):
+        brain = self.brain_with(SlowAgent(), max_parallel=1)
+        brain.store.create_project("p1", "Deadline")
+        for value in (0, -1, 90000):
+            with self.assertRaises(ValueError):
+                brain.run("p1", max_seconds=value)
 
     def test_independent_tasks_run_in_parallel(self):
         agent = BarrierAgent(parties=3)

@@ -381,13 +381,15 @@ class BrainCore:
 
     def run(self, project_id: str, *, max_parallel: int | None = None,
             max_tasks: int | None = None, goal: str = "",
-            kinds: Iterable[str] | None = None) -> dict[str, Any]:
+            kinds: Iterable[str] | None = None,
+            max_seconds: float | None = None) -> dict[str, Any]:
         report: RunReport = self.dispatcher.run(
             project_id,
             max_parallel=max_parallel,
             max_tasks=self.config.max_tasks_per_run if max_tasks is None else max_tasks,
             goal=goal,
             kinds=kinds,
+            max_seconds=max_seconds,
         )
         return report.to_dict()
 

@@ -125,13 +125,19 @@ class Dispatcher:
     # -------------------------------------------------------------- run loop
     def run(self, project_id: str, max_parallel: int | None = None,
             max_tasks: int = 50, max_rounds: int = 50,
-            goal: str = "", kinds: Iterable[str] | None = None) -> RunReport:
+            goal: str = "", kinds: Iterable[str] | None = None,
+            max_seconds: float | None = None) -> RunReport:
         """Drain ready work; ``kinds`` limits the run to approved task kinds."""
         parallel = self.max_parallel if max_parallel is None else int(max_parallel)
         if not 1 <= parallel <= 32:
             raise ValueError("max_parallel must be between 1 and 32")
         if not 1 <= int(max_tasks) <= 1000:
             raise ValueError("max_tasks must be between 1 and 1000")
+        deadline: float | None = None
+        if max_seconds is not None:
+            if not 0 < float(max_seconds) <= 86400:
+                raise ValueError("max_seconds must be between 0 and 86400")
+            deadline = time.monotonic() + float(max_seconds)
         report = RunReport(project_id=project_id)
         try:
             wait_out_lock(self.store.get_project, project_id,
@@ -140,7 +146,8 @@ class Dispatcher:
                 self.store.recover_expired_leases, project_id,
                 attempts=self.lock_retries)
             return self._run_rounds(project_id, parallel, max_tasks, max_rounds,
-                                    goal, report, _approved_kinds(kinds))
+                                    goal, report, _approved_kinds(kinds),
+                                    deadline=deadline)
         except sqlite3.OperationalError as exc:
             if not is_lock_error(exc):
                 raise
@@ -150,9 +157,14 @@ class Dispatcher:
 
     def _run_rounds(self, project_id: str, parallel: int, max_tasks: int,
                     max_rounds: int, goal: str, report: RunReport,
-                    kinds: frozenset[str] | None = None) -> RunReport:
+                    kinds: frozenset[str] | None = None,
+                    deadline: float | None = None) -> RunReport:
         executed = 0
         while executed < int(max_tasks) and report.rounds < int(max_rounds):
+            if deadline is not None and time.monotonic() >= deadline:
+                # Stop before leasing anything new: a leased task is work we owe.
+                report.stop_reason = "time_limit"
+                break
             if self.store.is_paused():
                 report.stop_reason = "paused"
                 break

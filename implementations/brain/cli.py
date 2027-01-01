@@ -167,6 +167,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("project")
     p.add_argument("--max-parallel", type=int, default=None)
     p.add_argument("--max-tasks", type=int, default=None)
+    p.add_argument("--seconds", type=float, default=None,
+                   help="wall-clock limit for this run")
 
     p = sub.add_parser("work", help="run cycles continuously")
     p.add_argument("project", nargs="+")
