@@ -27,7 +27,7 @@ MANIFEST_NAME = "osiris.project.json"
 CONTRACT_VERSION = 1
 INTEGRATION_MODES = ("adapter", "dependency", "vendored", "external")
 PERMISSION_PROFILES = ("read_only", "branch_write", "full")
-MUTATING_KINDS = frozenset({"command", "coding"})
+MUTATING_KINDS = frozenset({"command", "coding", "domain_change"})
 
 DOMAIN_PATTERN = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
 REQUIRED_FIELDS = ("name", "domain", "repository", "default_branch", "owner",

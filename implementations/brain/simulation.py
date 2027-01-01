@@ -2043,6 +2043,13 @@ def scenario_domain_executor(tmp: Path) -> ScenarioResult:
     except Exception as exc:  # noqa: BLE001 - the refusal type is asserted below
         replay = type(exc).__name__
 
+    brain.store.add_task(
+        "alpha", "t5", "domain_change", "set the value from the work queue",
+        {"domain": "demo", "source": repo, "message": "value 2 from the queue",
+         "patch": patch(2)}, max_attempts=1)
+    queued_run = brain.run("alpha")
+    queued = brain.store.get_task("alpha", "t5")
+
     events = [e["event_type"] for e in brain.store.audit_events("alpha")]
     # hidden entries are the sandbox logs, which must outlive the checkout
     leftovers = sorted(p.name for p in (tmp / "workspaces").glob("*")
@@ -2066,12 +2073,16 @@ def scenario_domain_executor(tmp: Path) -> ScenarioResult:
     result.add("a_patch_outside_the_manifest_is_refused",
                refused is not None and "paths outside" in refused)
     result.add("evidence_is_in_memory_and_the_audit_chain",
-               len(artifacts) == 3 and "domain_evidence" in events
+               len(artifacts) == 4 and "domain_evidence" in events
                and brain.store.verify_audit_chain())
     result.add("the_checkout_is_cleaned_up", leftovers == [])
     result.add("a_workspace_run_waits_for_an_approval", ungated == "ApprovalRequired")
     result.add("the_approved_run_executes_and_is_single_use",
                gated["evidence"]["tests_ok"] is True and replay == "ApprovalRequired")
+    result.add("a_queued_task_runs_a_domain_change",
+               queued_run["completed"] == 1 and queued["status"] == "completed")
+    result.add("the_queued_result_carries_the_feature_branch",
+               "osiris/demo/t5" in (queued.get("result") or {}).get("output", ""))
     return result
 
 

@@ -520,6 +520,104 @@ class WorkspaceApiTestCase(unittest.TestCase):
         self.assertIn(response.status_code, (401, 403, 422))
 
 
+class DispatchedWorkspaceTestCase(unittest.TestCase):
+    """A queued task reaches another repository, and verification decides."""
+
+    def setUp(self):
+        from implementations.brain.config import BrainConfig
+        from implementations.brain.orchestrator import BrainCore
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self._tmp.name)
+        self.repo = make_repo(self.root)
+        config = BrainConfig(sqlite_path=self.root / "brain.db",
+                             workspace_root=self.root / "spaces", offline=True)
+        self.brain = BrainCore(config)
+        manifest_path = self.root / "demo.json"
+        manifest_path.write_text(json.dumps({
+            "contract_version": CONTRACT_VERSION, "name": "Demo", "domain": "demo",
+            "repository": "https://github.com/example/demo", "default_branch": "main",
+            "owner": "example", "license": "", "integration": "adapter",
+            "permission_profile": "branch_write",
+            "allowed_paths": ["app.py"],
+            "test_commands": ["python -c 'import app; print(app.VALUE)'"],
+        }), encoding="utf-8")
+        self.brain.register_domain(manifest_path)
+        self.brain.store.create_project("demo-proj", "Demo")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def enqueue(self, task_id: str, value: int, **overrides) -> dict:
+        payload = {"domain": "demo", "source": str(self.repo),
+                   "message": f"value {value}",
+                   "patch": ("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n"
+                             f"-VALUE = 1\n+VALUE = {value}\n")}
+        payload.update(overrides)
+        return self.brain.store.add_task("demo-proj", task_id, "domain_change",
+                                         f"set VALUE to {value}", payload,
+                                         max_attempts=1)
+
+    def test_a_queued_domain_change_runs_through_the_dispatcher(self):
+        self.assertIn("domain_change", self.brain.registry.kinds())
+        self.enqueue("d1", 2)
+        run = self.brain.run("demo-proj")
+        self.assertEqual(run["completed"], 1, run)
+        task = self.brain.store.get_task("demo-proj", "d1")
+        self.assertEqual(task["status"], "completed")
+        self.assertIn("osiris/demo/d1", task["result"]["output"])
+        kinds = [e["kind"] for e in task["result"].get("evidence") or []]
+        self.assertIn("domain_evidence", kinds)
+        events = [e["event_type"] for e in self.brain.store.audit_events("demo-proj")]
+        self.assertIn("domain_evidence", events)
+
+    def test_a_change_whose_tests_fail_does_not_complete(self):
+        self.enqueue("d2", 3, test_commands=["python -c 'raise SystemExit(4)'"])
+        self.brain.register_domain(
+            ProjectManifest.from_dict(self._manifest_with(
+                "python -c 'raise SystemExit(4)'")), replace=True)
+        run = self.brain.run("demo-proj")
+        self.assertEqual(run["completed"], 0, run)
+        task = self.brain.store.get_task("demo-proj", "d2")
+        self.assertEqual(task["status"], "blocked")
+        self.assertIn("verification", (task.get("error") or "").lower())
+
+    def test_a_task_without_a_patch_is_refused_before_any_clone(self):
+        self.brain.store.add_task("demo-proj", "d3", "domain_change", "no patch",
+                                  {"domain": "demo", "source": str(self.repo)},
+                                  max_attempts=1)
+        run = self.brain.run("demo-proj")
+        self.assertEqual(run["completed"], 0, run)
+        task = self.brain.store.get_task("demo-proj", "d3")
+        self.assertEqual(task["status"], "blocked")
+        self.assertIn("patch", (task.get("error") or "").lower())
+        self.assertEqual(sorted(p.name for p in (self.root / "spaces").glob("*")
+                                if not p.name.startswith(".")), [])
+
+    def test_a_read_only_domain_refuses_the_mutating_kind(self):
+        self.brain.register_domain(
+            ProjectManifest.from_dict(self._manifest_with(
+                "python -c 'pass'", permission_profile="read_only")), replace=True)
+        self.enqueue("d4", 2)
+        run = self.brain.run("demo-proj")
+        self.assertEqual(run["completed"], 0, run)
+        task = self.brain.store.get_task("demo-proj", "d4")
+        self.assertEqual(task["status"], "blocked")
+        self.assertIn("read_only", task.get("error") or "")
+
+    def _manifest_with(self, command: str, **overrides):
+        data = {
+            "contract_version": CONTRACT_VERSION, "name": "Demo", "domain": "demo",
+            "repository": "https://github.com/example/demo", "default_branch": "main",
+            "owner": "example", "license": "", "integration": "adapter",
+            "permission_profile": "branch_write",
+            "allowed_paths": ["app.py"],
+            "test_commands": [command],
+        }
+        data.update(overrides)
+        return data
+
+
 class WorkspaceCliTestCase(unittest.TestCase):
     """The operator CLI reaches the same machinery in one command."""
 

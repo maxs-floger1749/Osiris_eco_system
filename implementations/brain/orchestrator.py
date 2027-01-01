@@ -123,7 +123,7 @@ class BrainCore:
             )
         self.registry = registry or default_registry(
             self.router, build_system_prompt(self.config.default_persona),
-            sandbox=self.sandbox,
+            sandbox=self.sandbox, domain_executor=self.run_domain_task,
         )
         self.planner = Planner(self.registry, self.router,
                                max_tasks=self.config.max_plan_tasks,
@@ -970,17 +970,18 @@ class BrainCore:
         return {"approval_id": approval_id, "domain": domain, "task_id": task_id,
                 "evidence": evidence}
 
-    def run_domain_task(self, project_id: str, domain: str, task_id: str, *,
+    def domain_evidence(self, project_id: str, domain: str, task_id: str, *,
                         source: str | Path | None = None, patch: str | None = None,
                         message: str | None = None, run_tests: bool = True,
                         keep: bool = False,
                         allow_remote: bool | None = None) -> dict[str, Any]:
-        """Do one bounded piece of domain work and record the evidence.
+        """Do one bounded piece of domain work and return its evidence.
 
         Prepare a checkout, apply a patch the domain policy accepts, commit it on
-        the feature branch, run the declared test commands in the sandbox, and
-        write the evidence to memory and the audit chain. Nothing is pushed: a
-        workspace cannot reach a remote, so delivery stays a human decision.
+        the feature branch, run the declared test commands in the sandbox, then
+        report what happened. Nothing is pushed: a workspace cannot reach a
+        remote, so delivery stays a human decision. This method records nothing,
+        so an agent can call it and let the dispatcher own the result.
         """
         self.store.get_project(project_id)
         workspace = self.domain_workspace(domain, task_id, source=source,
@@ -994,19 +995,31 @@ class BrainCore:
             evidence["project_id"] = project_id
             evidence["patch_applied"] = bool(applied)
             evidence["kept"] = bool(keep)
-            self.memory.record_artifact(project_id, task_id, evidence,
-                                        kind="domain_evidence")
-            self.store.log_event(project_id, "domain_evidence", {
-                "domain": domain, "task_id": task_id,
-                "branch": evidence["branch"], "ok": evidence["ok"],
-                "changed_paths": evidence["changed_paths"],
-                "tests": len(evidence["tests"]),
-                "head_commit": evidence["head_commit"],
-            })
             return evidence
         finally:
             if not keep:
                 workspace.cleanup()
+
+    def run_domain_task(self, project_id: str, domain: str, task_id: str, *,
+                        source: str | Path | None = None, patch: str | None = None,
+                        message: str | None = None, run_tests: bool = True,
+                        keep: bool = False,
+                        allow_remote: bool | None = None) -> dict[str, Any]:
+        """Do the work and record the evidence in memory and the audit chain."""
+        evidence = self.domain_evidence(
+            project_id, domain, task_id, source=source, patch=patch,
+            message=message, run_tests=run_tests, keep=keep,
+            allow_remote=allow_remote)
+        self.memory.record_artifact(project_id, task_id, evidence,
+                                    kind="domain_evidence")
+        self.store.log_event(project_id, "domain_evidence", {
+            "domain": domain, "task_id": task_id,
+            "branch": evidence["branch"], "ok": evidence["ok"],
+            "changed_paths": evidence["changed_paths"],
+            "tests": len(evidence["tests"]),
+            "head_commit": evidence["head_commit"],
+        })
+        return evidence
 
     def check_domain_task(self, domain: str, kind: str,
                           payload: dict[str, Any] | None = None,

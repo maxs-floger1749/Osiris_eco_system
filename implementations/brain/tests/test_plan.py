@@ -38,6 +38,24 @@ class PlannerTestCase(unittest.TestCase):
         self.assertEqual(len(plan.tasks), 2)
         self.assertEqual(plan.tasks[1].depends_on, ("t1",))
 
+    def test_a_patch_carrying_kind_cannot_be_planned(self):
+        class FakeAgent:
+            kinds = frozenset({"domain_change"})
+
+            def run(self, task, context):  # pragma: no cover - never called
+                return {"output": ""}
+
+        registry = AgentRegistry()
+        registry.register(StatusReportAgent())
+        registry.register(FakeAgent())
+        planner = Planner(registry, router=None, max_tasks=3)
+        self.assertNotIn("domain_change", planner.plannable_kinds())
+        with self.assertRaises(PlanningError) as caught:
+            planner.validate({"summary": "s", "tasks": [
+                {"id": "t1", "kind": "domain_change", "title": "Патч"},
+            ]})
+        self.assertIn("cannot be planned", str(caught.exception))
+
     def test_invalid_model_plan_falls_back_with_note(self):
         planner = Planner(self.registry, router=support.make_router(
             support.static_transport("это не json")), max_tasks=3)

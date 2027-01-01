@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
-from typing import Any, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol
 
 from .guard import redact_mapping, redact_secrets
 from .router import ModelRouter
@@ -214,14 +214,82 @@ class CommandAgent:
         }
 
 
+class DomainWorkspaceAgent:
+    """Do one bounded change inside a project domain, then report its evidence.
+
+    The executor is injected by the Brain: it owns the checkout, the policy
+    check, the test run and the evidence record. This agent only decides whether
+    the task is well formed and turns the evidence into a result, so a queued
+    task reaches another repository through the same gate as everything else.
+    """
+
+    kinds = frozenset({"domain_change"})
+
+    def __init__(self, execute: Callable[..., dict[str, Any]]) -> None:
+        self.execute = execute
+
+    def run(self, task: Mapping[str, Any], context: Mapping[str, Any]) -> dict[str, Any]:
+        payload = dict(task.get("payload") or {})
+        domain = str(payload.get("domain") or "").strip()
+        patch = payload.get("patch")
+        message = str(payload.get("message") or "").strip()
+        if not domain:
+            raise AgentError("a domain_change task requires payload.domain")
+        if not isinstance(patch, str) or not patch.strip():
+            raise AgentError("a domain_change task requires a non-empty payload.patch")
+        if not message:
+            raise AgentError("a domain_change task requires payload.message")
+        project_id = str(context.get("project_id") or "")
+        try:
+            evidence = self.execute(
+                project_id, domain, str(task.get("task_id") or ""),
+                source=payload.get("source") or None,
+                patch=patch, message=message,
+                run_tests=bool(payload.get("run_tests", True)),
+                keep=bool(payload.get("keep", False)))
+        except AgentError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the domain refuses; report, do not hide
+            raise AgentError(f"{domain}: {exc}") from exc
+        lines = [
+            f"Домен: {evidence['domain']}",
+            f"Ветка: {evidence['branch']}",
+            f"Коммит: {evidence['base_commit'][:12]} -> {evidence['head_commit'][:12]}",
+            f"Изменённые файлы: {', '.join(evidence['changed_paths']) or '—'}",
+            f"Проверено тестами: {'да' if evidence['verified'] else 'нет'}",
+        ]
+        if not evidence["ok"]:
+            raise AgentError(
+                f"{domain}: the change did not pass verification "
+                f"({len(evidence['tests'])} command(s), tests_ok="
+                f"{evidence['tests_ok']}, outside policy={evidence['paths_outside_policy']})")
+        return {
+            "output": "\n".join(lines),
+            "evidence": [{
+                "kind": "domain_evidence",
+                "domain": evidence["domain"],
+                "branch": evidence["branch"],
+                "base_commit": evidence["base_commit"],
+                "head_commit": evidence["head_commit"],
+                "changed_paths": list(evidence["changed_paths"]),
+                "tests_ok": evidence["tests_ok"],
+                "verified": evidence["verified"],
+            }],
+        }
+
+
 def default_registry(router: ModelRouter | None,
                      system_prompt: str = "",
-                     sandbox: CommandSandbox | None = None) -> AgentRegistry:
+                     sandbox: CommandSandbox | None = None,
+                     domain_executor: Callable[..., dict[str, Any]] | None = None,
+                     ) -> AgentRegistry:
     """Registry used by the Brain: model agents plus deterministic helpers."""
     registry = AgentRegistry()
     registry.register(StatusReportAgent())
     if sandbox is not None:
         registry.register(CommandAgent(sandbox))
+    if domain_executor is not None:
+        registry.register(DomainWorkspaceAgent(domain_executor))
     if router is not None and router.adapter_names():
         for capability, kinds in (
             ("reasoning", ("analysis",)),
