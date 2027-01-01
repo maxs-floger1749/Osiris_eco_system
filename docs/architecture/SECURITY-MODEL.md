@@ -55,6 +55,8 @@ residual risk, not an assumption.
 | T13 | Anyone who learns a device id writes to its project | A device may hold a session token; only its SHA-256 digest is stored, every write must present it, and revocation blocks writes immediately | `tests/test_sync_tokens.py` |
 | T14 | Sync documents read from a database copy, backup or stolen phone | With `OSIRIS_SYNC_KEY` set, documents and operation records are stored as an authenticated container; a ciphertext moved to another project or document fails to authenticate | `tests/test_sync_crypto.py` |
 
+| T15 | An agent writes to a protected `main`, reaches outside its project's declared paths, or carries credentials into an external domain | The project manifest declares branch, path and payload limits; `EcosystemRegistry.check_task` refuses a default-branch target, a path outside `allowed_paths`, a forbidden payload field and a source-bound task without its sources; the goal is refused before queueing and the dispatcher blocks a task that bypassed the API | `tests/test_ecosystem.py` |
+| T16 | A compromised Brain decrypts an RSLN vault | The Brain holds no key material: the contract has no key field, the client refuses an envelope without a key id and a contract version it does not know, sealing and opening require a single-use Approval Gate bound to one purpose, and the `rsln` domain refuses `master_key`, `seed_phrase`, `private_key` and `key_material` in task payloads | `tests/test_vault.py`, `tests/test_ecosystem.py` |
 ## 4. Least privilege
 
 - The Brain never reads provider credentials from disk; they arrive through the

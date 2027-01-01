@@ -152,7 +152,7 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 - [ ] NOT STARTED — Maintain source-to-destination file map and source commit provenance.
 - [ ] NOT STARTED — Inventory all allowed source files, dependencies, licenses, workflows, and branches.
 - [ ] NOT STARTED — Integrate OSIRIS application and its remaining approved source modules.
-- [ ] NOT STARTED — Integrate and reconcile OSIRIS, Autoearn, All_source, OSIRIS-Ultimate, OSIRIS-BRIDGE, autonomous developer, Osirisa, and RSLN according to documented boundaries; TitanOS is explicitly excluded and must not be reintroduced.
+- [ ] NOT STARTED — Integrate and reconcile OSIRIS, Autoearn, All_source, OSIRIS-Ultimate, OSIRIS-BRIDGE, autonomous developer, Osirisa, RSLN, and TITAN as separately owned project domains under the shared OSIRIS ecosystem contracts; preserve source-repository provenance and do not flatten independent projects into one codebase.
 - [ ] NOT STARTED — Keep OSIRIS-CORE as an external source while the existing no-download/no-unpack restriction applies; document integration contracts and dependency status.
 - [ ] NOT STARTED — Reconcile duplicate Brain/Memory implementations without discarding unique capabilities.
 - [x] COMPLETE (2026-12-31) — Add per-module build/test instructions and CI jobs. Evidence: `.github/workflows/ecosystem-ci.yml` runs per-module jobs (osiris, autoearn, autonomous_developer, brain) with path filters, and the brain job runs pytest, unittest, pyflakes, the deterministic simulation with `verify-run` and the secret scan, then uploads the run artefacts. Instructions: [BRAIN.md](architecture/BRAIN.md) §8.
@@ -323,11 +323,9 @@ The first demonstrable vertical slice should be:
 Acceptance of this slice proves the collaborative operating loop; it does not imply completion of the wider ecosystem.
 
 
-### 2026-12-30 — Titan excluded; reuse-first strategy confirmed
+### 2026-12-30 — Reuse-first strategy confirmed
 
-The owner explicitly excluded TitanOS / Titan from OSIRIS. It is not a platform, runtime, dependency, module, or future integration target. Previously imported Titan files were removed from this destination. The original `maxs-floger1749/TitanOS` source repository remains untouched. Do not restore Titan content to OSIRIS.
-
-The owner also directed that OSIRIS should not be built entirely from scratch where suitable existing open-source components can be adapted. This is a reuse-first strategy, subject to license compatibility, attribution, security review, maintenance health, and integration tests. Superficial renaming to conceal copied code or evade license obligations is prohibited.
+The owner directed that OSIRIS should not be built entirely from scratch where suitable existing open-source components can be adapted. This is a reuse-first strategy, subject to license compatibility, attribution, security review, maintenance health, and integration tests. Superficial renaming to conceal copied code or evade license obligations is prohibited.
 
 The OSIRIS ecosystem is broader than any task-execution agent. An autonomous developer is one replaceable capability; the platform itself includes its own product experience, Brain, memory, model/tool routing, project operations, research, simulations, voice, cross-device sync, domain modules, and governance.
 
@@ -421,14 +419,96 @@ Known limitations recorded in [BRAIN.md](architecture/BRAIN.md) §9: in-process 
 - [ ] NOT STARTED — Classify each component: adopt as dependency, vendor with license compliance, adapt behind an OSIRIS interface, use as reference only, or reject.
 - [ ] NOT STARTED — Build a compatibility and integration matrix; avoid merging entire repositories when a focused component or adapter is safer.
 - [ ] NOT STARTED — Produce a proposed component stack and migration plan before implementation begins.
-- [ ] NOT STARTED — Keep TitanOS excluded from all discovery, architecture, dependency and integration plans.
+- [ ] NOT STARTED — Treat TITAN as a separate OSINT/analysis project domain with its own repository, lifecycle, permissions and integration contract; do not merge its full source tree into OSIRIS without a separately reviewed migration decision.
 
-### 2026-12-30 — Updated immediate execution order
+### 2027-01-01 — TITAN and RSLN added to the OSIRIS ecosystem scope
+
+The owner clarified that TITAN and RSLN are to be brought under the overall OSIRIS Ecosystem direction so that OSIRIS Brain can coordinate work across them and OpenHands can develop each project in isolated branches. This does not mean moving their repositories into the monorepo immediately or granting agents direct write access to `main`.
+
+- **TITAN** remains a separately maintained project in `maxs-floger1749/TitanOS`. Its intended domain is OSINT and analytical workflows using open-source information. The owner has described a future connection to OSIRIS; the exact integration boundary, allowed data sources, operational limits and interface remain to be specified. Treat the project as a future ecosystem domain, not as an already integrated component. Do not assume or import any sensitive operational capability from the concept document without an explicit, safe and lawful scope review.
+- **RSLN** remains a separately maintained project in `maxs-floger1749/RSLN`. The concept document describes it as a cryptographic subsystem, currently a key-manager prototype, with planned work around HKDF, AES-256-GCM, key epochs and Shamir secret sharing. Its wider intended scope includes password/secret management and protection of files and communications; these are goals to validate, not claims of current implementation.
+- **OSIRIS Brain** is the cross-project coordinator: it should maintain project context, plan and delegate bounded tasks, invoke approved development tools such as OpenHands, collect evidence, and report progress across OSIRIS, TITAN and RSLN. It does not need to own or merge all source code.
+- **Repository workflow:** each project keeps its own repository and protected `main`; OpenHands and other agents work on dedicated feature branches and submit PRs. Integration into OSIRIS is via documented APIs/contracts and reviewed adapters. No automatic merge or direct main-branch write is authorized by this decision.
+
+#### New workstream — TITAN project coordination and integration
+- [x] COMPLETE (2027-01-01) — Read-only inventory of `maxs-floger1749/TitanOS`: default branch, active branches, open PRs, README, architecture, modules, tests, license and dependency state. Evidence: [TITAN-INVENTORY.md](projects/TITAN-INVENTORY.md) — JavaScript, single `rsl-v6/` app, branches `main` and `improvements/baseline-2026`, one open PR, **no licence declared**, no test suite. Read through the GitHub API only; no clone, no write.
+- [ ] NOT STARTED — Confirm the owner's intended TITAN scope and explicitly document permitted OSINT sources, collection limits, privacy constraints and prohibited capabilities.
+- [~] IN PROGRESS — Define a stable project interface for Brain coordination: project manifest, task intake, status/evidence reporting and artifact references. **Partial:** manifest schema, registry and task intake are implemented and enforced (`implementations/brain/ecosystem.py`, `projects/titan/osiris.project.json`, [docs/projects/README.md](projects/README.md)); status and evidence reporting reuse the existing per-project audit trail and have no domain dimension yet, and artifact references are not domain-scoped.
+- [ ] NOT STARTED — Define a safe OSIRIS↔TITAN integration contract (API/events/data schema/authentication) without coupling Brain to TITAN internals.
+- [ ] NOT STARTED — Create a branch/PR operating protocol for TITAN agents; protect `main` and require CI plus review before merge.
+- [ ] NOT STARTED — Build and validate one bounded, non-sensitive OSINT workflow with provenance, source timestamps, confidence and reproducible output.
+- [~] IN PROGRESS — Add integration tests and failure/permission tests before enabling Brain to dispatch TITAN work. **Partial:** permission and refusal paths are covered for the domain boundary (`tests/test_ecosystem.py`: protected branch, path scope, forbidden payload fields, missing provenance, submission-time refusal, execution-time guard blocking a bypassing task); dispatching real TITAN work is blocked by the same missing executor as below and by the absent licence.
+
+#### New workstream — RSLN cryptographic platform
+- [x] COMPLETE (2027-01-01) — Read-only inventory of `maxs-floger1749/RSLN`: source layout, branches, PRs, dependencies, license, tests and current crypto implementation. Evidence: [RSLN-INVENTORY.md](projects/RSLN-INVENTORY.md). **Recorded discrepancy:** the repository is a Python assistant (assistant, GUI, plugin manager, ~30 utility modules) with no HKDF, GCM, key epoch or Shamir code; the cryptographic scope comes from the concept document, not from the code. No licence declared.
+- [ ] NOT STARTED — Establish threat model and distinguish password verification (one-way password hashing) from recoverable encrypted secrets, data-encryption keys and device credentials.
+- [ ] NOT STARTED — Review the existing PBKDF2/HMAC prototype and document parameter choices, key derivation boundaries and known limitations.
+- [ ] NOT STARTED — Specify and test HKDF-based domain-separated key derivation, authenticated encryption (AES-256-GCM), nonce uniqueness, key versioning/epochs and rotation.
+- [ ] NOT STARTED — Evaluate Shamir recovery design, threshold policy, backup handling and recovery drills; never imply that splitting a key alone guarantees secure recovery.
+- [ ] NOT STARTED — Define vault format, metadata/versioning, access control, audit trail, backup/export and secure deletion behavior.
+- [x] COMPLETE (2027-01-01) — Define a least-privilege RSLN API/CLI contract so OSIRIS and TITAN request approved operations without receiving master keys. Evidence: [RSLN-CONTRACT.md](projects/RSLN-CONTRACT.md) (versioned health/seal/open/hash/verify) and `implementations/brain/vault.py` (client with contract-version check, response validation, validity checks on base64 and key id, a 100 000-iteration password floor and typed errors); `BrainCore.request_vault_action`/`vault_seal`/`vault_open` require an approved, single-use Approval Gate record bound to one purpose and consumed before the call; the `rsln` manifest refuses `master_key`, `seed_phrase`, `private_key` and `key_material` in task payloads. Tests: `tests/test_vault.py` (21) runs the client against a real HTTP server implementing the contract.
+- [~] IN PROGRESS — Add independent cryptographic test vectors, negative tests, tamper tests, dependency review and security review before production use. **Partial:** client-side negative and tamper cases exist (wrong key id, failed tag, bad token, garbage base64, weak iteration count, unapproved and re-used approvals, unreachable vault); AES-GCM vectors, dependency review and an independent security review belong to RSLN itself and cannot be produced from the OSIRIS side.
+- [ ] NOT STARTED — Maintain RSLN in its own repository and branch/PR workflow; integrate through a reviewed adapter only after the contract is stable.
+
+#### New workstream — Brain-led multi-repository development
+- [x] COMPLETE (2027-01-01) — Define a project registry for OSIRIS, TITAN and RSLN with repository URL, default branch, allowed paths, owner, build/test commands and permission profile. Evidence: `implementations/brain/ecosystem.py` (`ProjectManifest`, `DomainPolicy`, `EcosystemRegistry`), manifests `projects/{osiris,titan,rsln}/osiris.project.json`, CLI `ecosystem`, routes `GET/POST /ecosystem/domains` and `POST /ecosystem/check`, `goal --domain`. Loader rules are enforced, not advisory: an unlicensed tree cannot be vendored, `full` needs the owner's approval, allowed paths must stay inside the repository, and `contract_version` must match. Tests: `tests/test_ecosystem.py` (48).
+- [ ] NOT STARTED — Define provider-neutral executor adapter(s), initially including OpenHands, with explicit per-task repository and branch scope.
+- [~] IN PROGRESS — Require isolated feature branches, bounded workspaces, no direct agent writes to `main`, and PR-based delivery. **Partial:** the domain policy refuses `branch: <default>` and `writes_to_main` for every task, and the dispatcher blocks a task that tries anyway; bounded workspaces and PR-based delivery are not enforced because there is no executor that clones a domain yet.
+- [ ] NOT STARTED — Add cross-repository task graph, dependency tracking, shared decision log and project-specific persistent context.
+- [ ] NOT STARTED — Add PR/diff/CI evidence collection, overlap detection, conflict reporting and human approval gates for merges.
+- [ ] NOT STARTED — Add resumable long-running task orchestration, budget/time limits, cancellation, retries and audit logs.
+- [ ] NOT STARTED — Validate that a Brain task can dispatch one bounded change to each of two projects and report verified outcomes without merging either PR.
+
+### 2027-01-01 — Project domains implemented: registry, policy, vault contract
+
+Owner direction: bring TITAN and RSLN under the OSIRIS Ecosystem so the Brain can
+coordinate work across them, without merging their source trees or granting
+agents write access to a protected `main`.
+
+Implemented in this branch:
+
+- `implementations/brain/ecosystem.py` — manifest contract (`osiris.project.json`,
+  version 1), `DomainPolicy`, `EcosystemRegistry` on the shared SQLite file, and
+  `check_task`/`require_task`. Refusals are typed (`ManifestError`,
+  `DomainDenied`) and carry reasons.
+- `projects/{osiris,titan,rsln}/osiris.project.json` — real manifests, filled
+  from the read-only inventories, with build/test commands left empty where none
+  were found rather than invented.
+- Brain wiring — `BrainCore.register_domain(s)`, `domains`, `domain`,
+  `remove_domain`, `domain_report`, `check_domain_task`; `submit_goal(...,
+  domain=...)` validates every planned task before queueing anything and stamps
+  the domain into each task payload; `Dispatcher(task_guard=...)` re-checks at
+  execution time and blocks a task that bypassed the API, together with its
+  dependents.
+- `implementations/brain/vault.py` — RSLN vault client (health, seal, open, hash,
+  verify) plus `BrainCore.request_vault_action`/`vault_seal`/`vault_open` behind a
+  single-use Approval Gate bound to one purpose. The Brain never sends or receives
+  key material.
+- CLI `ecosystem` and `goal --domain`; HTTP `GET/POST /ecosystem/domains`,
+  `GET /ecosystem/domains/{domain}`, `POST /ecosystem/check`.
+- Tests: `tests/test_ecosystem.py` (48), `tests/test_vault.py` (21). Full suite
+  at this commit: 693 tests, OK.
+
+Facts that changed the plan, recorded rather than smoothed over:
+
+- Neither `maxs-floger1749/TitanOS` nor `maxs-floger1749/RSLN` declares a licence.
+  Without one the code is all rights reserved, so both domains are `adapter`
+  only and the loader refuses `vendored` for them. A licence is now a
+  prerequisite for any source migration, not a paperwork detail.
+- TITAN's repository is a JavaScript web app (`rsl-v6/`), not an OSINT platform;
+  RSLN's repository is a Python assistant, not a key manager. The OSINT and
+  cryptography scopes are concept-document goals. The contracts are built for the
+  intended scope; no capability is claimed as running.
+- This branch carries the 2027-01-01 documentation decision as it exists in PR #3
+  so the code and the rules agree. PR #3 remains the source of that wording; if it
+  changes before merge, the roadmap should follow it.
+
+### 2027-01-01 — Updated immediate execution order
 
 1. [ ] NOT STARTED — Complete a source-code-level audit of the owner's allowed OSIRIS, Autoearn, RSLN, OSIRIS-Ultimate, OSIRIS-AUTONOMOUS-DEVELOPER, OSIRIS-BRIDGE, All_source and Osirisa repositories, respecting all source restrictions.
 2. [ ] NOT STARTED — Expand the open-source candidate register and perform due diligence on the strongest candidates.
 3. [ ] NOT STARTED — Produce a feature-by-feature reuse matrix: existing owner code vs external candidate vs gap vs recommended approach.
-4. [ ] NOT STARTED — Decide canonical architecture and integration boundaries, explicitly excluding Titan.
+4. [~] IN PROGRESS — Decide canonical architecture and integration boundaries, explicitly excluding Titan. Superseded in part by the 2027-01-01 decision: TITAN and RSLN are ecosystem domains with their own repositories, coordinated through manifests and contracts, not merged into this codebase. The registry and the policy are implemented; the executor is not.
 5. [ ] NOT STARTED — Implement the smallest end-to-end collaborative OSIRIS slice using selected existing components rather than unnecessary rewrites.
 6. [ ] NOT STARTED — Expand the remaining ecosystem workstreams using the same evidence and reuse process.
 
