@@ -460,6 +460,51 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(listed.json()["summary"]["proposals"], 1)
         self.assertFalse(listed.json()["summary"]["applies_changes"])
 
+    def test_a_specification_is_drafted_edited_applied_and_evaluated_over_http(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "api", "name": "Api"})
+        drafted = self.client.post("/spec/drafts", headers=HEADERS, json={
+            "project_id": "api",
+            "goal": "Собрать узел. Не превышать бюджет 1000 рублей."})
+        self.assertEqual(drafted.status_code, 200, drafted.text)
+        draft = drafted.json()
+        self.assertEqual(len(draft["items"]), 3)
+
+        edited = self.client.patch(f"/spec/drafts/{draft['draft_id']}",
+                                   headers=HEADERS,
+                                   json={"project_id": "api",
+                                         "update": {"r1": {"title": "Собрать узел A"}},
+                                         "add": [{"key": "q1", "kind": "milestone",
+                                                  "title": "Собрать узел B"}]})
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(edited.json()["items"][0]["title"], "Собрать узел A")
+
+        applied = self.client.post(f"/spec/drafts/{draft['draft_id']}/apply",
+                                   headers=HEADERS, json={"project_id": "api"})
+        self.assertEqual(applied.status_code, 200, applied.text)
+        criterion = applied.json()["spec_ids"]["a1"]
+
+        coverage = self.client.get("/spec/coverage", headers=HEADERS,
+                                   params={"project_id": "api"})
+        self.assertEqual(coverage.status_code, 200, coverage.text)
+        self.assertEqual(coverage.json()["pending"], 1)
+
+        refused = self.client.post(f"/spec/criteria/{criterion}/evaluate",
+                                   headers=HEADERS,
+                                   json={"project_id": "api",
+                                         "evidence": {"kind": "wish", "id": 1}})
+        self.assertEqual(refused.status_code, 400, refused.text)
+
+        unknown = self.client.post(f"/spec/criteria/{criterion}/evaluate",
+                                   headers=HEADERS,
+                                   json={"project_id": "api",
+                                         "evidence": {"kind": "task",
+                                                      "id": "ghost"}})
+        self.assertEqual(unknown.status_code, 400, unknown.text)
+        unauthenticated = self.client.get("/spec/coverage",
+                                          params={"project_id": "api"})
+        self.assertEqual(unauthenticated.status_code, 401)
+
     def test_unknown_project_and_missing_token_are_distinguished(self):
         self.assertEqual(self.client.get(
             "/tasks", headers=HEADERS,

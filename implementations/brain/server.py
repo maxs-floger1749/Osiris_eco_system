@@ -490,6 +490,25 @@ class ProposalDecisionRequest(BaseModel):
     reason: str = Field(default="", max_length=2000)
 
 
+class SpecDraftRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    goal: str = Field(..., min_length=1, max_length=4000)
+
+
+class SpecEditRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    add: list[dict[str, Any]] = Field(default_factory=list)
+    update: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    drop: list[str] = Field(default_factory=list)
+
+
+class CriterionRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    met: bool = True
+    note: str = Field(default="", max_length=500)
+
+
 class ClaimVerifyRequest(BaseModel):
     project_id: str = Field(..., min_length=1, max_length=128)
     claim_id: int = Field(..., ge=1)
@@ -888,6 +907,72 @@ def verify_claim(req: ClaimVerifyRequest,
     try:
         return brain.verify_claim(req.project_id, req.claim_id, by=req.by,
                                   evidence=req.evidence)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/spec/drafts")
+def spec_drafts(project_id: str = Query(..., min_length=1),
+                brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"items": brain.spec_drafts(project_id)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/spec/drafts")
+def draft_spec(req: SpecDraftRequest,
+               brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.draft_spec(req.project_id, req.goal)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/spec/drafts/{draft_id}")
+def get_spec_draft(draft_id: str, project_id: str = Query(..., min_length=1),
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.get_spec_draft(project_id, draft_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.patch("/spec/drafts/{draft_id}")
+def edit_spec_draft(draft_id: str, req: SpecEditRequest,
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.edit_spec_draft(req.project_id, draft_id, add=req.add,
+                                     update=req.update, drop=req.drop)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/spec/drafts/{draft_id}/apply")
+def apply_spec(draft_id: str, req: SpecEditRequest,
+               brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.apply_spec(req.project_id, draft_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/spec/coverage")
+def spec_coverage(project_id: str = Query(..., min_length=1),
+                  brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.spec_coverage(project_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/spec/criteria/{criterion_id}/evaluate")
+def evaluate_criterion(criterion_id: int, req: CriterionRequest,
+                       brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.satisfy_criterion(req.project_id, criterion_id,
+                                       evidence=req.evidence, met=req.met,
+                                       note=req.note)
     except Exception as exc:
         raise _translate(exc) from exc
 

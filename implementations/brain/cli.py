@@ -267,6 +267,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--detail", default="")
     p.add_argument("--record-id", type=int, default=None)
     p.add_argument("--set-status", default=None)
+    p.add_argument("--goal", default=None, help="read this goal into a draft")
+    p.add_argument("--draft", default="", help="a draft id to show, edit or apply")
+    p.add_argument("--list", action="store_true", help="list drafts")
+    p.add_argument("--apply", default="", metavar="DRAFT",
+                   help="write the draft into the spec ledger")
+    p.add_argument("--drop", action="append", default=[],
+                   help="draft item key to drop")
+    p.add_argument("--retitle", action="append", default=[],
+                   help="key=text, to rename a draft item")
+    p.add_argument("--add", default="", help="JSON item to add to the draft")
+    p.add_argument("--criterion", type=int, default=0,
+                   help="acceptance criterion id to evaluate")
+    p.add_argument("--evidence", default="", help="JSON {kind, id} evidence")
+    p.add_argument("--failed", action="store_true",
+                   help="record the criterion as failed instead of met")
+    p.add_argument("--note", default="")
+    p.add_argument("--coverage", action="store_true")
+    p.add_argument("--markdown", action="store_true",
+                   help="with --report: render the specification as markdown")
 
     p = sub.add_parser("report", help="progress report with blockers and next steps")
     p.add_argument("project")
@@ -950,7 +969,34 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit(brain.approve(args.project, args.approval_id, not args.deny,
                                     args.by, args.note))
         elif args.command == "spec":
-            if args.record_id is not None and args.set_status:
+            if args.goal is not None:
+                _emit(brain.draft_spec(args.project, args.goal))
+            elif args.apply:
+                _emit(brain.apply_spec(args.project, args.apply))
+            elif args.criterion:
+                evidence = json.loads(args.evidence) if args.evidence else {}
+                _emit(brain.satisfy_criterion(args.project, args.criterion,
+                                              evidence=evidence,
+                                              met=not args.failed, note=args.note))
+            elif args.coverage:
+                _emit(brain.spec_coverage(args.project))
+            elif args.markdown:
+                print(brain.spec_report(args.project))
+            elif args.list:
+                _emit({"items": brain.spec_drafts(args.project)})
+            elif args.draft and (args.drop or args.add or args.retitle):
+                update: dict[str, dict[str, str]] = {}
+                for pair in args.retitle:
+                    key, sep, text = pair.partition("=")
+                    if not sep or not key.strip():
+                        raise ValueError(f"expected key=text, got {pair!r}")
+                    update.setdefault(key.strip(), {})["title"] = text
+                added = [json.loads(args.add)] if args.add else []
+                _emit(brain.edit_spec_draft(args.project, args.draft, add=added,
+                                            update=update, drop=args.drop))
+            elif args.draft:
+                _emit(brain.get_spec_draft(args.project, args.draft))
+            elif args.record_id is not None and args.set_status:
                 _emit(brain.set_spec_status(args.project, args.record_id,
                                            args.set_status))
             elif args.title:

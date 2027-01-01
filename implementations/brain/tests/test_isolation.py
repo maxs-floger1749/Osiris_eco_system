@@ -79,6 +79,8 @@ class ProjectIsolationTestCase(unittest.TestCase):
             "alpha", "self_modification", "Alpha only", "Alpha private reason",
             ["implementations/brain/report.py"], requested_by="agent-alpha")
         self.alpha_proposal = alpha_proposal["proposal_id"]
+        alpha_draft = brain.draft_spec("alpha", "Alpha requirement. Не более 5 кг.")
+        self.alpha_draft = alpha_draft["draft_id"]
         self.alpha_source = alpha_source["source_id"]
         self.alpha_approval = brain.request_gated_action(
             "alpha", "deploy", {"target": "alpha-only"})["approval_id"]
@@ -148,6 +150,16 @@ class ProjectIsolationTestCase(unittest.TestCase):
             f"/proposals/{self.alpha_proposal}/accept", headers=HEADERS,
             json={"project_id": "beta", "by": "owner"})
         self.assertEqual(refused.status_code, 404, refused.text)
+
+    def test_beta_sees_no_alpha_spec_drafts(self):
+        self.assertEqual(self._get("/spec/drafts")["items"], [])
+        response = self.client.get(f"/spec/drafts/{self.alpha_draft}",
+                                   headers=HEADERS, params={"project_id": "beta"})
+        self.assertEqual(response.status_code, 404, response.text)
+        applied = self.client.post(f"/spec/drafts/{self.alpha_draft}/apply",
+                                   headers=HEADERS,
+                                   json={"project_id": "beta"})
+        self.assertEqual(applied.status_code, 404, applied.text)
 
     def test_beta_events_exclude_alpha_events(self):
         response = self.client.get("/events", headers=HEADERS,

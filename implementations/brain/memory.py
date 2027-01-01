@@ -119,6 +119,10 @@ class BrainMemory:
                 "CREATE INDEX IF NOT EXISTS idx_brain_specs_project "
                 "ON brain_project_specs(project_id, kind, id)"
             )
+            self._ensure_columns(db, "brain_project_specs", {
+                "ref": "TEXT NOT NULL DEFAULT ''",
+                "evidence": "TEXT NOT NULL DEFAULT ''",
+            })
             self._ensure_columns(db, "brain_memory", {
                 "project_id": "TEXT NOT NULL DEFAULT 'general'",
                 "task_id": "TEXT",
@@ -336,7 +340,8 @@ class BrainMemory:
         return BrainStore(self.db_path).list_approvals(project_id, status=status,
                                                        limit=limit)
 
-    def add_spec(self, project_id: str, kind: str, title: Any, detail: Any = "") -> int:
+    def add_spec(self, project_id: str, kind: str, title: Any, detail: Any = "",
+                 ref: Any = "", evidence: Any = "") -> int:
         """Record a requirement, a constraint, or a rejected option."""
         self.init()
         if kind not in _SPEC_KINDS:
@@ -349,11 +354,24 @@ class BrainMemory:
         with self._connect() as db:
             cur = db.execute(
                 "INSERT INTO brain_project_specs(project_id, kind, title, detail,"
-                " status, created, updated) VALUES(?,?,?,?,?,?,?)",
+                " status, ref, evidence, created, updated)"
+                " VALUES(?,?,?,?,?,?,?,?,?)",
                 (project_id, kind, clean_title, clean_detail,
-                 _SPEC_DEFAULT_STATUS[kind], now, now),
+                 _SPEC_DEFAULT_STATUS[kind], str(ref or "").strip()[:100],
+                 str(evidence or "").strip()[:2000], now, now),
             )
             return int(cur.lastrowid)
+
+    def get_spec(self, project_id: str, record_id: int) -> dict[str, Any]:
+        self.init()
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT * FROM brain_project_specs WHERE id=? AND project_id=?",
+                (int(record_id), project_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError(record_id)
+        return dict(row)
 
     def add_requirement(self, project_id: str, title: Any, detail: Any = "") -> int:
         return self.add_spec(project_id, "requirement", title, detail)
@@ -398,7 +416,8 @@ class BrainMemory:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def set_spec_status(self, project_id: str, record_id: int, status: str) -> dict[str, Any]:
+    def set_spec_status(self, project_id: str, record_id: int, status: str,
+                        evidence: Any = "") -> dict[str, Any]:
         self.init()
         with self._connect() as db:
             row = db.execute(
@@ -411,12 +430,17 @@ class BrainMemory:
             if status not in allowed:
                 raise ValueError(f"status for {row['kind']} must be one of "
                                  f"{sorted(allowed)}")
+            clean_evidence = str(evidence or "").strip()[:2000]
             db.execute(
-                "UPDATE brain_project_specs SET status=?, updated=? WHERE id=?",
-                (status, self._now(), int(record_id)),
+                "UPDATE brain_project_specs SET status=?, evidence=?, updated=?"
+                " WHERE id=?",
+                (status, clean_evidence or str(row["evidence"] or ""),
+                 self._now(), int(record_id)),
             )
         updated = dict(row)
         updated["status"] = status
+        if clean_evidence:
+            updated["evidence"] = clean_evidence
         return updated
 
     def project_brief(self, project_id: str, query: str = "",

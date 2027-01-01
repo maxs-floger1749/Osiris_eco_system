@@ -35,6 +35,7 @@ from .report import clarification_questions, progress_report
 from .proposals import ProposalDesk
 from .research import ResearchDesk
 from .sim_scenarios import ScenarioRunner
+from .spec import SpecWorkshop
 from .simulation_adapters import SimulationLab
 from .router import ModelRouter
 from .sandbox import CommandSandbox
@@ -142,6 +143,8 @@ class BrainCore:
         self.proposals = ProposalDesk(self.store,
                                       allow_replication=self.config.allow_replication)
         self.proposals.init()
+        self.spec = SpecWorkshop(self.store, self.memory, self.claims)
+        self.spec.init()
         self.sync = SyncStore(self.config.sqlite_path,
                               crypto_key=self.config.sync_key)
         self.sync.init()
@@ -907,6 +910,35 @@ class BrainCore:
     def research_report(self, project_id: str, brief_id: str) -> str:
         self.store.get_project(project_id)
         return self.research.report(project_id, brief_id)
+
+    def draft_spec(self, project_id: str, goal: str) -> dict[str, Any]:
+        """Read a goal into an editable specification draft."""
+        return self.spec.draft(project_id, goal)
+
+    def edit_spec_draft(self, project_id: str, draft_id: str, **changes: Any) -> dict[str, Any]:
+        return self.spec.edit(project_id, draft_id, **changes)
+
+    def apply_spec(self, project_id: str, draft_id: str) -> dict[str, Any]:
+        return self.spec.apply(project_id, draft_id)
+
+    def get_spec_draft(self, project_id: str, draft_id: str) -> dict[str, Any]:
+        return self.spec.get(project_id, draft_id)
+
+    def spec_drafts(self, project_id: str,
+                    status: str | None = None) -> list[dict[str, Any]]:
+        return self.spec.list(project_id, status=status)
+
+    def satisfy_criterion(self, project_id: str, criterion_id: int, *,
+                          evidence: dict[str, Any], met: bool = True,
+                          note: str = "") -> dict[str, Any]:
+        return self.spec.satisfy(project_id, criterion_id, evidence=evidence,
+                                 met=met, note=note)
+
+    def spec_coverage(self, project_id: str) -> dict[str, Any]:
+        return self.spec.coverage(project_id)
+
+    def spec_report(self, project_id: str) -> str:
+        return self.spec.report(project_id)
 
     def propose_change(self, project_id: str, kind: str, title: str,
                        rationale: str, files: Sequence[str], *,
