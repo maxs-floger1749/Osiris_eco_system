@@ -208,9 +208,11 @@ class Dispatcher:
         if not report.stop_reason:
             if any(item.status == "skipped_budget" for item in report.reports):
                 report.stop_reason = "quota_exceeded"
+            elif executed >= int(max_tasks):
+                # The run did its quota of tasks; that is a task limit, not money.
+                report.stop_reason = "task_limit"
             else:
-                report.stop_reason = "budget_exhausted" if executed >= int(max_tasks) \
-                    else "no_ready_tasks"
+                report.stop_reason = "no_ready_tasks"
         return report
 
     def _partition_by_approval(
