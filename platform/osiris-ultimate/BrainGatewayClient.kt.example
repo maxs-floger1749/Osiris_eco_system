@@ -15,3 +15,14 @@ data class GatewayConfig(
     val requestTimeoutSec: Int = 20,
     val requireApprovalBeforeRun: Boolean = true,
 )
+
+data class ApprovalDecisionRequest(
+    val approvalId: String,
+    val approved: Boolean,
+    val actor: String = "android-client",
+)
+
+data class TaskSubmitHeaders(
+    val authorizationBearer: String,
+    val idempotencyKey: String,
+)
