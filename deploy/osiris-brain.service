@@ -1,0 +1,18 @@
+[Unit]
+Description=OSIRIS Brain Bank HTTP Gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/data/data/com.termux/files/home/Osiris_eco_system
+Environment=BRAIN_HOST=127.0.0.1
+Environment=BRAIN_PORT=8090
+Environment=OSIRIS_ALLOW_DEV_LOOPBACK=0
+EnvironmentFile=-/data/data/com.termux/files/home/.config/osiris/brain.env
+ExecStart=/data/data/com.termux/files/home/Osiris_eco_system/deploy/run_brain_server.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

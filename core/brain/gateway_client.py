@@ -1,0 +1,70 @@
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, Optional
+
+
+@dataclass
+class GatewayResponse:
+    ok: bool
+    status: int
+    data: Dict[str, Any]
+    error: str = ""
+
+
+class BrainGatewayClient:
+    """Thin authenticated client for thin clients (Android APK, CLI, desktop)."""
+
+    def __init__(
+        self,
+        base_url: str,
+        token: str = "",
+        timeout_sec: float = 20.0,
+        voice_fallback: str = "text-fallback",
+        opener: Optional[Callable[[urllib.request.Request, float], GatewayResponse]] = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.token = token.strip()
+        self.timeout_sec = float(timeout_sec)
+        self.voice_fallback = voice_fallback
+        self._opener = opener
+
+    def _headers(self) -> Dict[str, str]:
+        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        return headers
+
+    def request(self, method: str, path: str, payload: Optional[Dict[str, Any]] = None) -> GatewayResponse:
+        url = f"{self.base_url}{path if path.startswith('/') else '/' + path}"
+        body = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(url=url, data=body, headers=self._headers(), method=method.upper())
+        if self._opener is not None:
+            return self._opener(req, self.timeout_sec)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+                raw = resp.read().decode("utf-8") or "{}"
+                parsed = json.loads(raw)
+                return GatewayResponse(ok=True, status=resp.status, data=parsed if isinstance(parsed, dict) else {"raw": parsed})
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", errors="replace")
+            return GatewayResponse(ok=False, status=exc.code, data={}, error=raw or str(exc))
+        except Exception as exc:
+            return GatewayResponse(ok=False, status=0, data={}, error=str(exc))
+
+    def health(self) -> GatewayResponse:
+        return self.request("GET", "/health")
+
+    def submit_task(self, envelope: Dict[str, Any]) -> GatewayResponse:
+        return self.request("POST", "/tasks", envelope)
+
+    def decide_approval(self, approval_id: str, approved: bool, actor: str = "android-client") -> GatewayResponse:
+        return self.request("POST", f"/approvals/{approval_id}/decide", {"approved": approved, "actor": actor})
+
+    def send_voice_or_text(self, transcript: str, voice_available: bool = False) -> Dict[str, Any]:
+        if voice_available:
+            return {"mode": "voice", "text": transcript}
+        return {"mode": self.voice_fallback, "text": transcript, "degraded": True}
