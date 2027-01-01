@@ -52,6 +52,8 @@ residual risk, not an assumption.
 | T10 | Prompt-driven destructive action | `guard.requires_approval` classifies destructive/external actions; the planner cannot drop the gate | `tests/test_guard.py`, `tests/test_plan.py` |
 | T11 | Unattended operation acting without a human | No daemon, supervisor unit or auto-start ships; `runtime.BrainRuntime` is a library loop started by an operator | `docs/architecture/BRAIN.md` §9 |
 | T12 | Memory poisoning by a weak model answer | Deterministic verifier rejects stubs, empty and policy-violating output before storage | `tests/test_verification.py`, scenario `verification_rejects` |
+| T13 | Anyone who learns a device id writes to its project | A device may hold a session token; only its SHA-256 digest is stored, every write must present it, and revocation blocks writes immediately | `tests/test_sync_tokens.py` |
+| T14 | Sync documents read from a database copy, backup or stolen phone | With `OSIRIS_SYNC_KEY` set, documents and operation records are stored as an authenticated container; a ciphertext moved to another project or document fails to authenticate | `tests/test_sync_crypto.py` |
 
 ## 4. Least privilege
 
@@ -75,8 +77,13 @@ residual risk, not an assumption.
    code.
 2. **Deterministic screening only.** `screen_text` matches a marker list; novel
    phrasing bypasses it. It reduces, but does not remove, injection risk.
-3. **No encryption at rest or in transit for sync payloads.** The sync contract
-   assumes a trusted local database and a future authenticated transport.
+3. **Encryption is opt-in and partial.** Sync documents and operation records are
+   encrypted at rest only when `OSIRIS_SYNC_KEY` is set, and the container is a
+   documented stdlib construction (SHAKE-256 keystream + HMAC-SHA256), not a
+   reviewed AES-GCM implementation. `brain_memory`, `brain_decisions`, the audit
+   chain and the outbox are still plaintext in the same file, there is no key
+   rotation, and transport is plain HTTP behind the operator's network — TLS
+   termination stays the deployer's responsibility.
 4. **In-process parallelism.** A single host compromise reaches all projects.
 5. **Estimated cost.** Spend is estimated from character counts, so a quota can
    be exceeded by a provider that reports different token counts.
