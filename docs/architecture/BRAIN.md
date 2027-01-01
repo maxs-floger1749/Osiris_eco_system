@@ -58,7 +58,7 @@ decision, and superseding an unknown id are all refused. Read it back with
 | `orchestrator.BrainCore` | Single entry point: projects, goals, runs, approvals, status, export/delete | Bypass the approval gate |
 | `sandbox.CommandSandbox` | Bounded command execution: allowlist, no shell, fresh run directory, scrubbed environment, timeout with process-group kill, output cap, `resource.prlimit` limits (CPU seconds, address space, file size, open files, processes) applied from the parent | Guarantee OS-level isolation (no namespaces, no egress blocking) or run non-allowlisted binaries |
 | `runtime.BrainRuntime` | Bounded cycles over several projects, pause handling, idle skip, failure isolation, cooperative stop; bounded by cycles and wall-clock seconds, stoppable through a stop file or SIGINT/SIGTERM, `status()` for operators, `runtime_started`/`runtime_cycle`/`runtime_stopped` audit events | Retry by itself or bypass the dispatcher |
-| `server` (`fastapi`) | Token-authenticated REST boundary: `/think`, `/projects`, `/goals`, `/run`, `/tasks`, `/tasks/cancel`, `/progress`, `/memory`, `/approvals`, `/spec`, `/metrics`, `/export`, `/tools*`, `/resources`, `/capabilities*`, `/claims*`, `/research/*`, `/simulations*`, `/scenarios*`, `/sync*`, `/projects/{id}/audit`, plus a resumable SSE feed `GET /events` (cursor via `after`/`Last-Event-ID`); domain errors map to 401/403/404/409/422 | Serve without a configured token |
+| `server` (`fastapi`) | Token-authenticated REST boundary: `/think`, `/projects`, `/goals`, `/run`, `/tasks`, `/tasks/cancel`, `/progress`, `/memory`, `/approvals`, `/spec`, `/metrics`, `/export`, `/tools*`, `/resources`, `/capabilities*`, `/claims*`, `/research/*`, `/simulations*`, `/scenarios*`, `/proposals*`, `/sync*`, `/projects/{id}/audit`, plus a resumable SSE feed `GET /events` (cursor via `after`/`Last-Event-ID`); domain errors map to 401/403/404/409/422 | Serve without a configured token |
 | `cli` (`python -m implementations.brain`) | Operator surface: init, goal, run, work, status, metrics, tasks, approvals, approve, spec, export, pause, simulate, benchmark, budget, calculate, convert, claim, decisions, decision, scan-secrets, reconcile, catalog, sync, fitness, `--offline` | Talk to the network directly |
 | `benchmark` | Fixed offline capability suite (planning, review, comparison, summary, claim verification) with deterministic quality checks and per-provider scoring | Claim model quality beyond the checks it runs |
 | `economics` | Per-call cost estimation, project budgets, spend reconciliation and quota-stop modelling | Move money or contact a billing API |
@@ -297,6 +297,7 @@ python -m implementations.brain --offline simulate --report-dir /tmp/sim
 | `research` | A brief whose every sourced finding quotes stored source text; a quote that is not in the source is refused, a verified fact needs two sites with different text, a calculation is recomputed, and hypotheses stay out of the evidence |
 | `simulation_adapters` | Three models (`units`, `budget`, `schedule`) behind one contract; a run is persisted with its adapter version, parameters, assumptions and limitations, a replay against a newer version reports `comparable: false`, and every result carries the reality notice |
 | `sim_scenarios` | An owner-authored JSON scenario: strict validation, `$ref` chaining between steps, per-file assertions, every step persisted as its own run, and a replay that reports drift instead of a false pass |
+| `proposals` | Self-modification and replication proposals held in simulation and review: risk from the files touched, two approvers for a safeguard change, replication off unless the deployment enables it, acceptance requires a passing scenario and an approved gate, and nothing is ever applied |
 | `secret_scan` | A planted token is reported by file and line without its value, `.osiris_data` is never read, and a clean file passes |
 | `device_sync` | Two devices: idempotent retry, stale-base conflict that does not overwrite the server, explicit client resolution, revocation and a complete operation history |
 | `fitness_journal` | Aggregation, personal bests, rejected session kinds, athlete isolation, load band with a medical disclaimer, and CSV export |
@@ -412,6 +413,15 @@ python -m implementations.brain --offline finding --project demo --brief rb-... 
     --statement "The arm reaches 40 cm." --kind sourced \
     --quote "reach 40 cm" --cite src-...
 python -m implementations.brain --offline research --project demo --brief rb-... --report
+
+# A self-modification proposal: simulate it, get it approved, then accept it
+python -m implementations.brain proposal --project demo --propose \
+    --title "Tighten the repair loop" --rationale "It retries too often" \
+    --file implementations/brain/dispatch.py --requested-by agent-1
+python -m implementations.brain proposal --project demo --id prop-... --simulate scn-...
+python -m implementations.brain approve demo gate-prop-... --by reviewer-a   # x2 if critical
+python -m implementations.brain proposal --project demo --id prop-... --accept --by owner
+python -m implementations.brain proposal --project demo --summary
 
 # An owner-authored scenario: steps, assertions, and a replayable record
 python -m implementations.brain scenario --project demo --example > arm.json

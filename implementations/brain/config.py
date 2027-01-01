@@ -141,6 +141,7 @@ class BrainConfig:
     workspace_root: Path | None = None
     workspace_allow_remote: bool = False
     offline: bool = False
+    allow_replication: bool = False
     max_cost_per_project: float = 0.0
     db_busy_timeout_ms: int = 30000
     rate_limit_per_minute: int = 0
@@ -196,6 +197,7 @@ class BrainConfig:
         return cls(
             providers=() if offline else tuple(specs),
             offline=offline,
+            allow_replication=_bool_env("OSIRIS_ALLOW_REPLICATION", False),
             max_cost_per_project=_float_env("OSIRIS_BRAIN_MAX_COST_PER_PROJECT",
                                             0.0, 0.0, 1_000_000.0),
             sync_key=key_from_env(),

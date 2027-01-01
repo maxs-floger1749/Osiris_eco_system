@@ -412,6 +412,54 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(listed.status_code, 200, listed.text)
         self.assertGreaterEqual(len(listed.json()["items"]), 2)
 
+    def test_a_proposal_is_reviewed_over_http(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "api", "name": "Api"})
+        run = self.client.post("/scenarios", headers=HEADERS, json={
+            "project_id": "api",
+            "scenario": {"name": "evidence",
+                         "steps": [{"id": "a", "adapter": "units",
+                                    "parameters": {"expression": "1 m",
+                                                   "value": "1 m"}}],
+                         "expect": [{"step": "a", "output": "value",
+                                     "equals": 1.0}]}})
+        self.assertEqual(run.status_code, 200, run.text)
+        scenario_id = run.json()["scenario_run_id"]
+
+        created = self.client.post("/proposals", headers=HEADERS, json={
+            "project_id": "api", "kind": "self_modification",
+            "title": "Guard rails", "rationale": "Tighten it",
+            "files": ["implementations/brain/guard.py"],
+            "requested_by": "agent-1"})
+        self.assertEqual(created.status_code, 200, created.text)
+        proposal = created.json()
+        self.assertEqual(proposal["risk"], "critical")
+        self.assertEqual(proposal["approval"]["required_approvals"], 2)
+
+        simulated = self.client.post(f"/proposals/{proposal['proposal_id']}/simulate",
+                                     headers=HEADERS,
+                                     json={"project_id": "api", "by": "agent-1",
+                                           "scenario_run_id": scenario_id})
+        self.assertEqual(simulated.status_code, 200, simulated.text)
+        self.assertEqual(simulated.json()["status"], "simulated")
+
+        refused = self.client.post(f"/proposals/{proposal['proposal_id']}/accept",
+                                   headers=HEADERS,
+                                   json={"project_id": "api", "by": "owner"})
+        self.assertEqual(refused.status_code, 400, refused.text)
+
+        rejected = self.client.post(f"/proposals/{proposal['proposal_id']}/reject",
+                                    headers=HEADERS,
+                                    json={"project_id": "api", "by": "owner",
+                                          "reason": "Too risky for now"})
+        self.assertEqual(rejected.status_code, 200, rejected.text)
+        self.assertEqual(rejected.json()["status"], "rejected")
+        listed = self.client.get("/proposals", headers=HEADERS,
+                                 params={"project_id": "api"})
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self.assertEqual(listed.json()["summary"]["proposals"], 1)
+        self.assertFalse(listed.json()["summary"]["applies_changes"])
+
     def test_unknown_project_and_missing_token_are_distinguished(self):
         self.assertEqual(self.client.get(
             "/tasks", headers=HEADERS,

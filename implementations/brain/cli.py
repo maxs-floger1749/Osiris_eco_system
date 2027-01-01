@@ -571,6 +571,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run", action="store_true",
                    help="with --queue, run the project queue afterwards")
 
+    p = sub.add_parser("proposal",
+                       help="propose, simulate, accept or reject a change to OSIRIS")
+    p.add_argument("--project", required=True)
+    p.add_argument("--id", default="")
+    p.add_argument("--list", action="store_true")
+    p.add_argument("--summary", action="store_true")
+    p.add_argument("--propose", action="store_true")
+    p.add_argument("--kind", default="self_modification")
+    p.add_argument("--title", default="")
+    p.add_argument("--rationale", default="")
+    p.add_argument("--file", action="append", default=[])
+    p.add_argument("--change-summary", default="")
+    p.add_argument("--requested-by", default="")
+    p.add_argument("--simulate", default="", help="a passing scenario run id")
+    p.add_argument("--accept", action="store_true")
+    p.add_argument("--reject", action="store_true")
+    p.add_argument("--by", default="")
+    p.add_argument("--reason", default="")
+
     p = sub.add_parser("scenario",
                        help="run, list or replay an owner-authored scenario file")
     p.add_argument("--project", required=True)
@@ -1101,6 +1120,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             _workspace_command(brain, args)
         elif args.command == "deliver":
             _deliver_command(brain, args)
+        elif args.command == "proposal":
+            if args.summary:
+                _emit(brain.proposal_summary(args.project))
+            elif args.list:
+                _emit({"items": brain.list_proposals(args.project)})
+            elif args.propose:
+                _emit(brain.propose_change(
+                    args.project, args.kind, args.title, args.rationale,
+                    args.file, change_summary=args.change_summary,
+                    requested_by=args.requested_by))
+            elif args.id and args.simulate:
+                _emit(brain.simulate_proposal(args.project, args.id, args.simulate))
+            elif args.id and args.accept:
+                _emit(brain.accept_proposal(args.project, args.id, accepted_by=args.by))
+            elif args.id and args.reject:
+                _emit(brain.reject_proposal(args.project, args.id,
+                                            rejected_by=args.by, reason=args.reason))
+            elif args.id:
+                _emit(brain.get_proposal(args.project, args.id))
+            else:
+                raise ValueError("proposal needs --propose, --list, --summary or --id")
         elif args.command == "scenario":
             if args.example:
                 from .sim_scenarios import EXAMPLE_SCENARIO

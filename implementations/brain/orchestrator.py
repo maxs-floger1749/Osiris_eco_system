@@ -32,6 +32,7 @@ from .guard import build_system_prompt, redact_mapping, requires_approval
 from .memory import BrainMemory
 from .plan import Plan, Planner
 from .report import clarification_questions, progress_report
+from .proposals import ProposalDesk
 from .research import ResearchDesk
 from .sim_scenarios import ScenarioRunner
 from .simulation_adapters import SimulationLab
@@ -138,6 +139,9 @@ class BrainCore:
         self.research.init()
         self.simlab = SimulationLab(self.store)
         self.scenarios = ScenarioRunner(self.store, self.simlab)
+        self.proposals = ProposalDesk(self.store,
+                                      allow_replication=self.config.allow_replication)
+        self.proposals.init()
         self.sync = SyncStore(self.config.sqlite_path,
                               crypto_key=self.config.sync_key)
         self.sync.init()
@@ -903,6 +907,38 @@ class BrainCore:
     def research_report(self, project_id: str, brief_id: str) -> str:
         self.store.get_project(project_id)
         return self.research.report(project_id, brief_id)
+
+    def propose_change(self, project_id: str, kind: str, title: str,
+                       rationale: str, files: Sequence[str], *,
+                       change_summary: str = "", requested_by: str) -> dict[str, Any]:
+        """Open a self-modification or replication proposal in review."""
+        return self.proposals.propose(project_id, kind, title, rationale, files,
+                                      change_summary=change_summary,
+                                      requested_by=requested_by)
+
+    def simulate_proposal(self, project_id: str, proposal_id: str,
+                          scenario_run_id: str) -> dict[str, Any]:
+        return self.proposals.attach_simulation(project_id, proposal_id,
+                                               scenario_run_id)
+
+    def accept_proposal(self, project_id: str, proposal_id: str, *,
+                        accepted_by: str) -> dict[str, Any]:
+        return self.proposals.accept(project_id, proposal_id, accepted_by=accepted_by)
+
+    def reject_proposal(self, project_id: str, proposal_id: str, *,
+                        rejected_by: str, reason: str = "") -> dict[str, Any]:
+        return self.proposals.reject(project_id, proposal_id,
+                                     rejected_by=rejected_by, reason=reason)
+
+    def get_proposal(self, project_id: str, proposal_id: str) -> dict[str, Any]:
+        return self.proposals.get(project_id, proposal_id)
+
+    def list_proposals(self, project_id: str,
+                       status: str | None = None) -> list[dict[str, Any]]:
+        return self.proposals.list(project_id, status=status)
+
+    def proposal_summary(self, project_id: str) -> dict[str, Any]:
+        return self.proposals.summary(project_id)
 
     def simulation_adapters(self) -> list[dict[str, Any]]:
         return self.simlab.adapters()

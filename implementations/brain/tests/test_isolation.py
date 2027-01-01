@@ -75,6 +75,10 @@ class ProjectIsolationTestCase(unittest.TestCase):
                        "parameters": {"expression": "1 m + 1 m", "value": "2 m"}}],
             "expect": [{"step": "a", "output": "value", "equals": 2.0}]})
         self.alpha_scenario = alpha_scenario["scenario_run_id"]
+        alpha_proposal = brain.propose_change(
+            "alpha", "self_modification", "Alpha only", "Alpha private reason",
+            ["implementations/brain/report.py"], requested_by="agent-alpha")
+        self.alpha_proposal = alpha_proposal["proposal_id"]
         self.alpha_source = alpha_source["source_id"]
         self.alpha_approval = brain.request_gated_action(
             "alpha", "deploy", {"target": "alpha-only"})["approval_id"]
@@ -134,6 +138,16 @@ class ProjectIsolationTestCase(unittest.TestCase):
             f"/scenarios/{self.alpha_scenario}/replay", headers=HEADERS,
             json={"project_id": "beta", "scenario": {}})
         self.assertEqual(replay.status_code, 404, replay.text)
+
+    def test_beta_sees_no_alpha_proposals(self):
+        self.assertEqual(self._get("/proposals")["items"], [])
+        response = self.client.get(f"/proposals/{self.alpha_proposal}",
+                                   headers=HEADERS, params={"project_id": "beta"})
+        self.assertEqual(response.status_code, 404, response.text)
+        refused = self.client.post(
+            f"/proposals/{self.alpha_proposal}/accept", headers=HEADERS,
+            json={"project_id": "beta", "by": "owner"})
+        self.assertEqual(refused.status_code, 404, refused.text)
 
     def test_beta_events_exclude_alpha_events(self):
         response = self.client.get("/events", headers=HEADERS,

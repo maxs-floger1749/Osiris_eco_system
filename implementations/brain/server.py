@@ -473,6 +473,23 @@ class ScenarioRequest(BaseModel):
     scenario: dict[str, Any] = Field(..., description="the scenario definition")
 
 
+class ProposalRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    kind: str = Field(default="self_modification", max_length=32)
+    title: str = Field(..., min_length=1, max_length=200)
+    rationale: str = Field(..., min_length=1, max_length=4000)
+    files: list[str] = Field(..., min_length=1, max_length=40)
+    change_summary: str = Field(default="", max_length=4000)
+    requested_by: str = Field(..., min_length=1, max_length=128)
+
+
+class ProposalDecisionRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    by: str = Field(..., min_length=1, max_length=128)
+    scenario_run_id: str = Field(default="", max_length=64)
+    reason: str = Field(default="", max_length=2000)
+
+
 class ClaimVerifyRequest(BaseModel):
     project_id: str = Field(..., min_length=1, max_length=128)
     claim_id: int = Field(..., ge=1)
@@ -871,6 +888,67 @@ def verify_claim(req: ClaimVerifyRequest,
     try:
         return brain.verify_claim(req.project_id, req.claim_id, by=req.by,
                                   evidence=req.evidence)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/proposals")
+def list_proposals(project_id: str = Query(..., min_length=1),
+                   status: str | None = Query(default=None),
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"items": brain.list_proposals(project_id, status=status),
+                "summary": brain.proposal_summary(project_id)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/proposals")
+def create_proposal(req: ProposalRequest,
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.propose_change(req.project_id, req.kind, req.title,
+                                    req.rationale, req.files,
+                                    change_summary=req.change_summary,
+                                    requested_by=req.requested_by)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/proposals/{proposal_id}")
+def get_proposal(proposal_id: str, project_id: str = Query(..., min_length=1),
+                 brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.get_proposal(project_id, proposal_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/proposals/{proposal_id}/simulate")
+def simulate_proposal(proposal_id: str, req: ProposalDecisionRequest,
+                      brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.simulate_proposal(req.project_id, proposal_id,
+                                       req.scenario_run_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/proposals/{proposal_id}/accept")
+def accept_proposal(proposal_id: str, req: ProposalDecisionRequest,
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.accept_proposal(req.project_id, proposal_id, accepted_by=req.by)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/proposals/{proposal_id}/reject")
+def reject_proposal(proposal_id: str, req: ProposalDecisionRequest,
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.reject_proposal(req.project_id, proposal_id,
+                                     rejected_by=req.by, reason=req.reason)
     except Exception as exc:
         raise _translate(exc) from exc
 

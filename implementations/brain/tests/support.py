@@ -62,7 +62,8 @@ def make_brain(db_path: Path, router: ModelRouter | None = None,
                max_parallel: int = 2, max_attempts: int = 2,
                auth_token: str = "test-token",
                db_busy_timeout_ms: int = 30000,
-               judge: bool = False) -> BrainCore:
+               judge: bool = False,
+               allow_replication: bool = False) -> BrainCore:
     providers = router.providers if router is not None else ()
     config = BrainConfig(
         sqlite_path=Path(db_path),
@@ -76,6 +77,7 @@ def make_brain(db_path: Path, router: ModelRouter | None = None,
         require_auth=True,
         db_busy_timeout_ms=db_busy_timeout_ms,
         judge_enabled=judge,
+        allow_replication=allow_replication,
     )
     return BrainCore(config=config, router=router, registry=registry)
 
