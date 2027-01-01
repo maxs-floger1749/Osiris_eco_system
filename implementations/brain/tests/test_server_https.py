@@ -82,7 +82,11 @@ class HttpsHandshakeTestCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.dir = Path(self.temp.name)
-        if importlib.util.find_spec("uvicorn") is None:  # pragma: no cover
+        try:
+            available = importlib.util.find_spec("uvicorn") is not None
+        except (ImportError, ValueError):  # pragma: no cover - broken install
+            available = False
+        if not available:  # pragma: no cover
             self.skipTest("uvicorn is not installed")
         self.cert, self.key = _self_signed(self.dir)
 

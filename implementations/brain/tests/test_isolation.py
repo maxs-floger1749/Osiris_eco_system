@@ -17,10 +17,14 @@ import support  # noqa: E402
 
 try:
     from fastapi.testclient import TestClient
-except ImportError:  # pragma: no cover - optional dependency
-    TestClient = None
 
-from implementations.brain import server  # noqa: E402
+    from implementations.brain import server
+except ImportError:  # pragma: no cover - optional dependency
+    # Importing the server module needs fastapi itself, not just TestClient, so
+    # both are optional here: without them this module skips instead of erroring,
+    # which keeps the suite runnable on stdlib-only targets such as Termux.
+    TestClient = None
+    server = None
 
 TOKEN = "test-token"
 HEADERS = {"X-Osiris-Token": TOKEN}
