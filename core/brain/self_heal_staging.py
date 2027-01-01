@@ -43,3 +43,26 @@ def stage_repair_proposal(
     except PermissionError as exc:
         return HealStagingResult(staged=False, reason=f"blocked:{exc}")
     return HealStagingResult(staged=True, reason="staged_pending_approval", proposal=prop)
+
+
+def run_check_and_stage(
+    runner: StagedExecutionManager,
+    healer: Any,
+    check_name: str,
+    command: list[str],
+    rel_path: str,
+    patch_content: str,
+    summary: str = "staged after SelfHealRunner failure",
+    timeout_sec: int = 120,
+) -> HealStagingResult:
+    """Executes SelfHealRunner.run_check and stages a candidate patch only on failure."""
+    result = healer.run_check(check_name, command, timeout_sec=timeout_sec)
+    if _is_diagnostic_ok(result):
+        return HealStagingResult(staged=False, reason="diagnostic_ok")
+    return stage_repair_proposal(
+        runner=runner,
+        diagnostic=result,
+        rel_path=rel_path,
+        patch_content=patch_content,
+        summary=f"{summary} [{check_name}: rc={getattr(result, 'returncode', 'unknown')}]",
+    )

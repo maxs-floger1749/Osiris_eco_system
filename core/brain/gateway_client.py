@@ -64,6 +64,35 @@ class BrainGatewayClient:
     def decide_approval(self, approval_id: str, approved: bool, actor: str = "android-client") -> GatewayResponse:
         return self.request("POST", f"/approvals/{approval_id}/decide", {"approved": approved, "actor": actor})
 
+    def get_task(self, task_id: str) -> GatewayResponse:
+        return self.request("GET", f"/tasks/{task_id}")
+
+    def list_approvals(self, status: str = "pending") -> GatewayResponse:
+        return self.request("GET", f"/approvals?status={status}")
+
+    def request_with_retry(
+        self,
+        method: str,
+        path: str,
+        payload: Optional[Dict[str, Any]] = None,
+        max_attempts: int = 3,
+        backoff_sec: float = 0.05,
+    ) -> GatewayResponse:
+        import time
+
+        attempts = max(1, int(max_attempts))
+        last_resp = GatewayResponse(ok=False, status=0, data={}, error="no_attempts")
+        for idx in range(attempts):
+            resp = self.request(method, path, payload)
+            last_resp = resp
+            if resp.ok:
+                return resp
+            retryable = resp.status in (429, 500, 502, 503, 504) or resp.status == 0
+            if not retryable or idx == attempts - 1:
+                return resp
+            time.sleep(backoff_sec * (idx + 1))
+        return last_resp
+
     def send_voice_or_text(self, transcript: str, voice_available: bool = False) -> Dict[str, Any]:
         if voice_available:
             return {"mode": "voice", "text": transcript}
