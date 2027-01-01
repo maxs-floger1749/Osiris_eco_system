@@ -1,0 +1,7 @@
+{
+  "base_url": "https://brain.example.invalid",
+  "auth_header_env": "OSIRIS_BRAIN_TOKEN",
+  "voice_fallback": "text-fallback",
+  "request_timeout_sec": 20,
+  "require_approval_before_run": true
+}
