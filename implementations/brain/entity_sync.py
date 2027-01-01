@@ -242,8 +242,12 @@ class EntitySync:
             payload=fields["payload"], depends_on=fields["depends_on"],
             priority=fields["priority"], max_attempts=fields["max_attempts"],
             idempotency_key=f"sync:{doc_id}")
+        # Store the server's own view of the task, not the client body: a
+        # document that disagreed with the row would be reported stale by
+        # status() the moment it was written.
         result = self.sync.apply(project_id, doc_id, device_id,
-                                 base_revision=base_revision, payload=payload,
+                                 base_revision=base_revision,
+                                 payload=task_document(task),
                                  op_id=op_id, token=token)
         return {"doc_id": doc_id, "created": created, "task": task,
                 "sync": result.to_dict()}

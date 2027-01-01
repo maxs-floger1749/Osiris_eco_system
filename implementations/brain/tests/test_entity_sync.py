@@ -154,6 +154,8 @@ class EntitySyncTestCase(unittest.TestCase):
         self.assertEqual(first["task"]["task_id"], "phone-1")
         self.assertEqual(first["task"]["priority"], 2)
         self.assertEqual(first["sync"]["revision"], 1)
+        status = self.sync.status("p1")
+        self.assertNotIn("task:phone-1", status["stale"])
         second = self.sync.import_document("p1", "task:phone-1", "phone",
                                            base_revision=1, op_id="op-2",
                                            payload=document)
