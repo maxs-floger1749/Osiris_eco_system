@@ -541,6 +541,24 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run", action="store_true",
                    help="with --queue, run the project queue afterwards")
 
+    p = sub.add_parser("graph",
+                       help="submit, inspect or run a cross-project task graph")
+    p.add_argument("--file", default="", metavar="NODES.json",
+                   help="JSON list of nodes; a dependency may be project:task")
+    p.add_argument("--projects", default="",
+                   help="comma-separated project ids to inspect or run")
+    p.add_argument("--status", action="store_true", help="show the graph")
+    p.add_argument("--run", action="store_true",
+                   help="dispatch the projects until the graph is terminal")
+    p.add_argument("--max-rounds", type=int, default=8)
+
+    p = sub.add_parser("context",
+                       help="read or write a project's durable context")
+    p.add_argument("--project", required=True)
+    p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
+    p.add_argument("--delete", default="", metavar="KEY")
+    p.add_argument("--show", action="store_true")
+
     p = sub.add_parser("deliver",
                        help="push an approved branch and open its pull request")
     p.add_argument("--domain", required=True, metavar="DOMAIN")
@@ -629,6 +647,38 @@ def _workspace_command(brain: Any, args: Any) -> None:
         message=args.message or None, run_tests=not args.no_tests,
         keep=args.keep)
     _emit(evidence)
+
+
+def _graph_command(brain: Any, args: Any) -> None:
+    projects = _csv(args.projects) or None
+    if args.file:
+        nodes = json.loads(Path(args.file).read_text(encoding="utf-8"))
+        if not isinstance(nodes, list):
+            raise ValueError("--file must hold a JSON list of nodes")
+        _emit(brain.submit_task_graph(nodes))
+        return
+    if args.run:
+        if not projects:
+            raise ValueError("--run needs --projects")
+        _emit(brain.run_graph(projects, max_rounds=args.max_rounds))
+        return
+    _emit(brain.task_graph(projects))
+
+
+def _context_command(brain: Any, args: Any) -> None:
+    if args.set:
+        written = []
+        for item in args.set:
+            key, sep, value = item.partition("=")
+            if not sep:
+                raise ValueError("--set needs KEY=VALUE")
+            written.append(brain.set_context(args.project, key, value))
+        _emit({"project_id": args.project, "written": written})
+        return
+    if args.delete:
+        _emit(brain.delete_context(args.project, args.delete))
+        return
+    _emit(brain.get_context(args.project))
 
 
 def _deliver_command(brain: Any, args: Any) -> None:
@@ -964,6 +1014,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             _workspace_command(brain, args)
         elif args.command == "deliver":
             _deliver_command(brain, args)
+        elif args.command == "graph":
+            _graph_command(brain, args)
+        elif args.command == "context":
+            _context_command(brain, args)
         elif args.command == "ecosystem":
             if args.register:
                 target = Path(args.register)

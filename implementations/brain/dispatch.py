@@ -458,11 +458,12 @@ class Dispatcher:
     def _context(self, project_id: str, task: dict[str, Any],
                  goal: str) -> dict[str, Any]:
         upstream: dict[str, Any] = {}
+        upstream_projects: dict[str, str] = {}
         for dep in task.get("depends_on") or ():
-            try:
-                dep_task = self.store.get_task(project_id, dep)
-            except (TaskNotFound, ProjectMismatch):
+            dep_task = self._dependency(project_id, dep)
+            if dep_task is None:
                 continue
+            upstream_projects[dep] = dep_task["project_id"]
             if dep_task.get("result"):
                 upstream[dep] = dep_task["result"]
         return {
@@ -472,5 +473,17 @@ class Dispatcher:
             "memory": self.memory.recall_relevant(project_id, task.get("title", "")),
             "brief": self.memory.project_brief(project_id, task.get("title", "")),
             "upstream_results": upstream,
+            "upstream_projects": upstream_projects,
             "now": time.time(),
         }
+
+    def _dependency(self, project_id: str, dep: str) -> dict[str, Any] | None:
+        """The dependency task, from this project or from the one that owns it."""
+        try:
+            return self.store.get_task(project_id, dep)
+        except (TaskNotFound, ProjectMismatch):
+            pass
+        try:
+            return self.store.get_task_anywhere(dep)
+        except TaskNotFound:
+            return None

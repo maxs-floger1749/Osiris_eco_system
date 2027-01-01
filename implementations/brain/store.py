@@ -14,7 +14,10 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Sequence
+
+MAX_GRAPH_NODES = 50
+MAX_CONTEXT_BYTES = 16_384
 
 TASK_STATUSES = ("queued", "in_progress", "completed", "failed", "blocked", "cancelled")
 TERMINAL_STATUSES = frozenset({"completed", "failed", "blocked", "cancelled"})
@@ -213,6 +216,13 @@ class BrainStore:
                     depends_on TEXT NOT NULL,
                     PRIMARY KEY (task_id, depends_on)
                 );
+                CREATE TABLE IF NOT EXISTS brain_context (
+                    project_id TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    updated TEXT NOT NULL,
+                    PRIMARY KEY (project_id, key)
+                );
                 CREATE TABLE IF NOT EXISTS brain_approval_votes (
                     approval_id TEXT NOT NULL,
                     voter TEXT NOT NULL,
@@ -404,7 +414,7 @@ class BrainStore:
             payload = {}
         if not isinstance(payload, dict):
             raise ValueError("payload must be an object")
-        if any(dep == task_id for dep in depends_on):
+        if any(str(dep).split(":")[-1] == task_id for dep in depends_on):
             raise ValueError("a task cannot depend on itself")
         if len(set(depends_on)) != len(depends_on):
             raise ValueError("duplicate dependencies are not allowed")
@@ -422,15 +432,10 @@ class BrainStore:
                 ).fetchone()
                 if existing is not None:
                     raise DuplicateTask(existing["task_id"])
-            for dep in depends_on:
-                dep = _require_id(dep, "dependency id")
-                row = db.execute(
-                    "SELECT project_id FROM brain_tasks WHERE task_id=?", (dep,)
-                ).fetchone()
-                if row is None:
-                    raise ValueError(f"dependency {dep} does not exist")
-                if row["project_id"] != project_id:
-                    raise ProjectMismatch("dependency belongs to another project")
+            resolved = [
+                self._resolve_dependency(db, project_id, dep, task_id=task_id)
+                for dep in depends_on
+            ]
             db.execute(
                 "INSERT INTO brain_tasks(task_id, project_id, kind, title, payload_json, "
                 "status, priority, attempts, max_attempts, available_at, approval_id, "
@@ -440,14 +445,14 @@ class BrainStore:
                  status, int(priority), int(max_attempts), now, approval_id,
                  approval_action, key, _iso(now), _iso(now)),
             )
-            for dep in depends_on:
+            for dep in resolved:
                 db.execute(
                     "INSERT INTO brain_task_deps(task_id, depends_on) VALUES(?,?)",
                     (task_id, dep),
                 )
             self._assert_acyclic(db, project_id)
             self._append_event(db, project_id, "task_queued", {
-                "task_id": task_id, "kind": kind, "depends_on": list(depends_on),
+                "task_id": task_id, "kind": kind, "depends_on": resolved,
             })
             row = db.execute(
                 "SELECT * FROM brain_tasks WHERE task_id=?", (task_id,)
@@ -466,6 +471,237 @@ class BrainStore:
             return self.add_task(project_id, task_id, kind, title, **kwargs), True
         except DuplicateTask as exc:
             return self.get_task(project_id, exc.task_id), False
+
+    def add_task_graph(self, nodes: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        """Queue a multi-project task graph in one transaction, or not at all.
+
+        A node names its project, and a dependency may name another project as
+        ``project:task``. Either every node and edge lands, or nothing does, so a
+        half-built graph can never strand work behind a dependency that does not
+        exist.
+        """
+        batch = [dict(node) for node in nodes]
+        if not batch:
+            raise ValueError("a graph needs at least one node")
+        if len(batch) > MAX_GRAPH_NODES:
+            raise ValueError(f"a graph is limited to {MAX_GRAPH_NODES} nodes")
+        with self._tx() as db:
+            projects: set[str] = set()
+            seen: set[str] = set()
+            for node in batch:
+                project_id = _require_id(node.get("project"), "project")
+                task_id = _require_id(node.get("task_id"), "task_id")
+                _require_id(node.get("kind"), "kind")
+                if not isinstance(node.get("title"), str) or not node["title"].strip():
+                    raise ValueError("title must be a non-empty string")
+                if (node.get("approval_id") is None) != (
+                        node.get("approval_action") is None):
+                    raise ValueError(
+                        "approval_id and approval_action must be set together")
+                if task_id in seen:
+                    raise ValueError(f"duplicate task id {task_id}")
+                seen.add(task_id)
+                if not self._project_exists(db, project_id):
+                    raise ValueError(f"unknown project {project_id}")
+                if db.execute("SELECT 1 FROM brain_tasks WHERE task_id=?",
+                              (task_id,)).fetchone() is not None:
+                    raise ValueError(f"task {task_id} already exists")
+                projects.add(project_id)
+            edges: list[tuple[str, str]] = []
+            for node in batch:
+                project_id = str(node["project"])
+                task_id = str(node["task_id"])
+                resolved: list[str] = []
+                for dep in node.get("depends_on") or ():
+                    dep_project, sep, dep_task = str(dep).partition(":")
+                    if sep:
+                        dep_project = _require_id(dep_project, "dependency project")
+                        dep_task = _require_id(dep_task, "dependency id")
+                        owner = self._task_project(db, dep_task)
+                        if owner is not None and owner != dep_project:
+                            raise ValueError(
+                                f"dependency {dep} names {dep_project}, "
+                                f"but the task belongs to {owner}")
+                        if owner is None and dep_task not in {
+                                str(item["task_id"]) for item in batch}:
+                            raise ValueError(f"dependency {dep} does not exist")
+                    else:
+                        dep_task = _require_id(dep, "dependency id")
+                        owner = self._task_project(db, dep_task)
+                        if owner is None:
+                            if dep_task not in {
+                                    str(item["task_id"]) for item in batch
+                                    if str(item["project"]) == project_id}:
+                                raise ValueError(f"dependency {dep} does not exist")
+                        elif owner != project_id:
+                            raise ValueError(
+                                f"dependency {dep} belongs to {owner}; "
+                                f"write {owner}:{dep} to depend on it explicitly")
+                    if dep_task == task_id:
+                        raise ValueError("a task cannot depend on itself")
+                    if dep_task not in resolved:
+                        resolved.append(dep_task)
+                        edges.append((task_id, dep_task))
+                node["_resolved"] = resolved
+            self._assert_acyclic_nodes(db, edges)
+            now = time.time()
+            for node in batch:
+                db.execute(
+                    "INSERT INTO brain_tasks(task_id, project_id, kind, title, "
+                    "payload_json, status, priority, attempts, max_attempts, "
+                    "available_at, approval_id, approval_action, idempotency_key, "
+                    "created, updated) VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?,?,?)",
+                    (node["task_id"], node["project"], node["kind"],
+                     node["title"].strip(),
+                     _canonical_json(node.get("payload") or {}),
+                     node.get("status", "queued"), int(node.get("priority", 0)),
+                     int(node.get("max_attempts", 3)), now,
+                     node.get("approval_id"), node.get("approval_action"),
+                     _normalize_key(node.get("idempotency_key")),
+                     _iso(now), _iso(now)))
+                for dep in node["_resolved"]:
+                    db.execute(
+                        "INSERT INTO brain_task_deps(task_id, depends_on) VALUES(?,?)",
+                        (node["task_id"], dep))
+            for node in batch:
+                self._append_event(db, str(node["project"]), "task_queued", {
+                    "task_id": node["task_id"], "kind": node["kind"],
+                    "depends_on": node["_resolved"],
+                    "graph": len(batch),
+                })
+            stored = []
+            for node in batch:
+                row = db.execute("SELECT * FROM brain_tasks WHERE task_id=?",
+                                 (node["task_id"],)).fetchone()
+                stored.append(_task_row(row, self._deps_for(db, node["task_id"])))
+        graph_id = hashlib.sha256(
+            "|".join(sorted(f"{node['project']}:{node['task_id']}" for node in batch))
+            .encode("utf-8")).hexdigest()[:12]
+        return {"graph_id": graph_id, "projects": sorted(projects),
+                "nodes": len(batch), "tasks": stored}
+
+    def _task_project(self, db: sqlite3.Connection, task_id: str) -> str | None:
+        row = db.execute("SELECT project_id FROM brain_tasks WHERE task_id=?",
+                         (task_id,)).fetchone()
+        return row["project_id"] if row is not None else None
+
+    def _assert_acyclic_nodes(self, db: sqlite3.Connection,
+                              edges: Sequence[tuple[str, str]]) -> None:
+        """Reject a cycle that the new edges would create, across projects."""
+        new_edges: dict[str, list[str]] = {}
+        for task_id, dep in edges:
+            new_edges.setdefault(task_id, []).append(dep)
+        state: dict[str, int] = {}
+
+        def visit(node: str) -> None:
+            mark = state.get(node, 0)
+            if mark == 1:
+                raise ValueError("task dependencies contain a cycle")
+            if mark == 2:
+                return
+            state[node] = 1
+            for dep in new_edges.get(node) or self._deps_for(db, node):
+                visit(dep)
+            state[node] = 2
+
+        for node in new_edges:
+            visit(node)
+
+    def graph_snapshot(self, project_ids: Sequence[str] | None = None) -> dict[str, Any]:
+        """Every task and edge across the chosen projects, with readiness."""
+        with self._ro() as db:
+            if project_ids:
+                for project_id in project_ids:
+                    _require_id(project_id, "project_id")
+                    self._assert_project(db, project_id)
+            rows = db.execute(
+                "SELECT t.*, p.project_id AS owner FROM brain_tasks t "
+                "JOIN brain_projects p ON p.project_id=t.project_id "
+                "ORDER BY t.rowid").fetchall()
+            deps: dict[str, list[tuple[str, str]]] = {}
+            for row in db.execute(
+                    "SELECT d.task_id AS task_id, d.depends_on AS depends_on, "
+                    "t.project_id AS project_id FROM brain_task_deps d "
+                    "LEFT JOIN brain_tasks t ON t.task_id=d.depends_on"):
+                deps.setdefault(row["task_id"], []).append(
+                    (row["depends_on"], row["project_id"] or "?"))
+            status_of = {row["task_id"]: row["status"] for row in rows}
+        wanted = set(project_ids) if project_ids else None
+        tasks = []
+        edges = []
+        for row in rows:
+            project_id = row["project_id"]
+            if wanted is not None and project_id not in wanted:
+                continue
+            depends = deps.get(row["task_id"], [])
+            blocked = [f"{dep_project}:{dep}" for dep, dep_project in depends
+                       if status_of.get(dep) != "completed"]
+            tasks.append({
+                "project_id": project_id, "task_id": row["task_id"],
+                "kind": row["kind"], "title": row["title"],
+                "status": row["status"], "attempts": row["attempts"],
+                "depends_on": [f"{dep_project}:{dep}" if dep_project != project_id
+                               else dep for dep, dep_project in depends],
+                "ready": row["status"] == "queued" and not blocked,
+                "blocked_by": blocked,
+            })
+            edges.extend({"from": f"{project_id}:{row['task_id']}",
+                          "to": f"{dep_project}:{dep}" if dep_project != project_id
+                          else f"{project_id}:{dep}"}
+                         for dep, dep_project in depends)
+        counts: dict[str, int] = {}
+        for task in tasks:
+            counts[task["status"]] = counts.get(task["status"], 0) + 1
+        return {
+            "projects": sorted({task["project_id"] for task in tasks}),
+            "tasks": tasks, "edges": edges, "counts": counts,
+            "ready": [f"{t['project_id']}:{t['task_id']}" for t in tasks if t["ready"]],
+            "blocked": [f"{t['project_id']}:{t['task_id']}" for t in tasks
+                        if t["status"] == "queued" and not t["ready"]],
+        }
+
+    def set_context(self, project_id: str, key: str, value: str) -> dict[str, Any]:
+        """Store one durable project fact that later tasks can read."""
+        project_id = _require_id(project_id, "project_id")
+        key = _require_id(key, "key")
+        if not isinstance(value, str):
+            raise ValueError("value must be a string")
+        if len(value.encode("utf-8")) > MAX_CONTEXT_BYTES:
+            raise ValueError(f"a context value is limited to {MAX_CONTEXT_BYTES} bytes")
+        now = _iso(time.time())
+        with self._tx() as db:
+            self._assert_project(db, project_id)
+            db.execute(
+                "INSERT INTO brain_context(project_id, key, value, updated) "
+                "VALUES(?,?,?,?) ON CONFLICT(project_id, key) DO UPDATE SET "
+                "value=excluded.value, updated=excluded.updated",
+                (project_id, key, value, now))
+            self._append_event(db, project_id, "context_set", {"key": key})
+        return {"project_id": project_id, "key": key, "value": value, "updated": now}
+
+    def get_context(self, project_id: str) -> dict[str, Any]:
+        project_id = _require_id(project_id, "project_id")
+        with self._ro() as db:
+            self._assert_project(db, project_id)
+            items = {
+                row["key"]: {"value": row["value"], "updated": row["updated"]}
+                for row in db.execute(
+                    "SELECT key, value, updated FROM brain_context "
+                    "WHERE project_id=? ORDER BY key", (project_id,))
+            }
+        return {"project_id": project_id, "items": items, "count": len(items)}
+
+    def delete_context(self, project_id: str, key: str) -> bool:
+        project_id = _require_id(project_id, "project_id")
+        key = _require_id(key, "key")
+        with self._tx() as db:
+            self._assert_project(db, project_id)
+            cur = db.execute(
+                "DELETE FROM brain_context WHERE project_id=? AND key=?",
+                (project_id, key))
+            if cur.rowcount:
+                self._append_event(db, project_id, "context_deleted", {"key": key})
+            return cur.rowcount == 1
 
     def record_usage(self, project_id: str, provider: str, tokens: int, cost: float,
                      task_id: str | None = None) -> None:
@@ -651,6 +887,23 @@ class BrainStore:
             if row["project_id"] != project_id:
                 raise ProjectMismatch("task belongs to another project")
             deps = self._deps_for(db, row["task_id"])
+        return _task_row(row, deps)
+
+    def get_task_anywhere(self, task_id: str) -> dict[str, Any]:
+        """One task by id, whichever project owns it.
+
+        Cross-project dependencies need this: the queue stores edges by task id,
+        so a downstream task in one project has to be able to read the upstream
+        result from another. It is read-only and returns the owning project, so a
+        caller cannot confuse two projects' work.
+        """
+        task_id = _require_id(task_id, "task_id")
+        with self._ro() as db:
+            row = db.execute("SELECT * FROM brain_tasks WHERE task_id=?",
+                             (task_id,)).fetchone()
+            if row is None:
+                raise TaskNotFound(task_id)
+            deps = self._deps_for(db, task_id)
         return _task_row(row, deps)
 
     def list_tasks(self, project_id: str, status: str | None = None) -> list[dict[str, Any]]:
@@ -1158,6 +1411,47 @@ class BrainStore:
             ).fetchone()
             deps = self._deps_for(db, row["task_id"])
         return _task_row(row, deps)
+
+    def _resolve_dependency(self, db: sqlite3.Connection, project_id: str,
+                            dep: str, *, task_id: str = "") -> str:
+        """Turn one declared dependency into the id stored in the edge table.
+
+        A bare id must live in the same project. A ``project:task`` id is the
+        explicit way to depend on another project's work, and the caller has to
+        name that project, so crossing projects is never accidental.
+        """
+        dep = _require_id(dep, "dependency id")
+        dep_project, sep, dep_task = dep.partition(":")
+        if sep:
+            dep_project = _require_id(dep_project, "dependency project")
+            dep_task = _require_id(dep_task, "dependency id")
+            if not self._project_exists(db, dep_project):
+                raise ValueError(f"dependency project {dep_project} does not exist")
+            row = db.execute(
+                "SELECT project_id FROM brain_tasks WHERE task_id=?", (dep_task,)
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"dependency {dep} does not exist")
+            if row["project_id"] != dep_project:
+                raise ValueError(
+                    f"dependency {dep} names {dep_project}, "
+                    f"but the task belongs to {row['project_id']}")
+            return dep_task
+        row = db.execute(
+            "SELECT project_id FROM brain_tasks WHERE task_id=?", (dep,)
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"dependency {dep} does not exist")
+        if row["project_id"] != project_id:
+            raise ProjectMismatch(
+                f"dependency {dep} belongs to {row['project_id']}; "
+                f"write {row['project_id']}:{dep} to depend on it explicitly")
+        return dep
+
+    def _project_exists(self, db: sqlite3.Connection, project_id: str) -> bool:
+        return db.execute(
+            "SELECT 1 FROM brain_projects WHERE project_id=?", (project_id,)
+        ).fetchone() is not None
 
     def _deps_for(self, db: sqlite3.Connection, task_id: str) -> list[str]:
         return [

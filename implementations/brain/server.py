@@ -20,6 +20,7 @@ from .vault import VaultDenied, VaultError, VaultUnavailable
 from .tools import ToolError, ToolSpec
 from .guard import constant_time_token_match
 from .github import GitHubDenied, GitHubError, GitHubTransportError
+from .graph import GraphError
 from . import monitoring
 from .ratelimit import RateLimiter
 from .replay import reconcile
@@ -103,7 +104,7 @@ def _translate(exc: Exception) -> HTTPException:
         return HTTPException(status_code=403, detail=str(exc))
     if isinstance(exc, GitHubTransportError):
         return HTTPException(status_code=502, detail=str(exc))
-    if isinstance(exc, GitHubError):
+    if isinstance(exc, (GitHubError, GraphError)):
         return HTTPException(status_code=422, detail=str(exc))
     if isinstance(exc, ResourceBlocked):
         return HTTPException(status_code=503, detail=str(exc))
@@ -371,6 +372,24 @@ class WorkspaceRequest(BaseModel):
 class WorkspaceRunRequest(BaseModel):
     project_id: str = Field(..., min_length=1, max_length=128)
     approval_id: str = Field(..., min_length=1, max_length=128)
+
+
+class GraphRequest(BaseModel):
+    nodes: list[dict[str, Any]] = Field(..., min_length=1, max_length=50)
+    run: bool = False
+    projects: list[str] = Field(default_factory=list, max_length=32)
+    max_rounds: int = Field(default=8, ge=1, le=32)
+
+
+class GraphRunRequest(BaseModel):
+    projects: list[str] = Field(..., min_length=1, max_length=32)
+    max_rounds: int = Field(default=8, ge=1, le=32)
+
+
+class ContextRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    key: str = Field(..., min_length=1, max_length=64)
+    value: str = Field(..., max_length=16_384)
 
 
 class DeliveryRequest(BaseModel):
@@ -876,6 +895,66 @@ def workspace_run(req: WorkspaceRunRequest,
                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
     try:
         return brain.run_domain_workspace(req.project_id, req.approval_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/graph")
+def graph_submit(req: GraphRequest,
+                 brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        submitted = brain.submit_task_graph(req.nodes)
+        if not req.run:
+            return submitted
+        projects = req.projects or submitted["projects"]
+        return {**submitted, "run": brain.run_graph(projects,
+                                                    max_rounds=req.max_rounds)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/graph")
+def graph_view(projects: str = "",
+               brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        chosen = [item for item in projects.split(",") if item.strip()]
+        return brain.task_graph(chosen or None)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/graph/run")
+def graph_run(req: GraphRunRequest,
+              brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.run_graph(req.projects, max_rounds=req.max_rounds)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/context/{project_id}")
+def context_show(project_id: str,
+                 brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.get_context(project_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/context")
+def context_set(req: ContextRequest,
+                brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.set_context(req.project_id, req.key, req.value)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.delete("/context/{project_id}/{key}")
+def context_delete(project_id: str, key: str,
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.delete_context(project_id, key)
     except Exception as exc:
         raise _translate(exc) from exc
 

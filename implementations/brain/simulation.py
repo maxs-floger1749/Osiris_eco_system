@@ -2149,6 +2149,156 @@ def scenario_domain_executor(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_cross_project_delivery(tmp: Path) -> ScenarioResult:
+    """Two projects, one dependency between them, two verified deliveries.
+
+    This is the acceptance test the ecosystem needs: a single Brain queues work in
+    two projects, one of which may not start until the other finishes, each change
+    runs in its own bounded workspace, and each delivery pushes one branch and
+    opens one pull request. Nothing is merged.
+    """
+    from .github import GitHubClient
+
+    result = ScenarioResult("cross_project_delivery")
+    if not shutil.which("git"):
+        result.facts["skipped"] = "git is not installed"
+        return result
+    env = dict(os.environ, GIT_AUTHOR_NAME="Sim", GIT_AUTHOR_EMAIL="sim@sim.invalid",
+               GIT_COMMITTER_NAME="Sim", GIT_COMMITTER_EMAIL="sim@sim.invalid")
+
+    def make_project(name: str) -> tuple[Path, Path, Path]:
+        repo = tmp / "repos" / name
+        repo.mkdir(parents=True)
+        (repo / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+        (repo / "check.py").write_text(
+            "import app\nassert app.VALUE == 2, app.VALUE\nprint('ok')\n",
+            encoding="utf-8")
+        for argv in (("init", "--quiet", "-b", "main"), ("add", "--all"),
+                     ("commit", "--quiet", "-m", "initial")):
+            subprocess.run(["git", *argv], cwd=repo, env=env, check=True,
+                           capture_output=True)
+        bare = tmp / "repos" / f"{name}-origin.git"
+        subprocess.run(["git", "clone", "--quiet", "--bare", str(repo), str(bare)],
+                       cwd=tmp, env=env, check=True, capture_output=True)
+        manifest = tmp / f"{name}.json"
+        manifest.write_text(json.dumps({
+            "contract_version": 1, "name": name.title(), "domain": name,
+            "repository": f"https://example.invalid/sim/{name}",
+            "default_branch": "main", "owner": "sim", "license": "",
+            "integration": "adapter", "permission_profile": "branch_write",
+            "allowed_paths": ["app.py"], "test_commands": ["python check.py"],
+        }), encoding="utf-8")
+        return repo, bare, manifest
+
+    alpha_repo, alpha_bare, alpha_manifest = make_project("alpha")
+    beta_repo, beta_bare, beta_manifest = make_project("beta")
+    brain = _brain(tmp / "cross.db")
+    brain.register_domain(alpha_manifest)
+    brain.register_domain(beta_manifest)
+    brain.ensure_project("p-alpha", "Alpha project")
+    brain.ensure_project("p-beta", "Beta project")
+
+    pull_requests: list[dict] = []
+
+    def transport(method, url, body, headers, timeout):
+        pull_requests.append({"method": method, "url": url,
+                              "body": json.loads(body) if body else None})
+        number = len(pull_requests)
+        return 201, json.dumps({
+            "html_url": f"https://example.invalid/sim/pull/{number}",
+            "number": number}).encode()
+
+    brain.github = GitHubClient(transport=transport,
+                                token_provider=lambda: "ghp_cross")
+    brain.grant_github("p-alpha", ["sim/alpha"], write=True)
+    brain.grant_github("p-beta", ["sim/beta"], write=True)
+
+    def patch(value: int) -> str:
+        return ("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n"
+                f"-VALUE = 1\n+VALUE = {value}\n")
+
+    graph = brain.submit_task_graph([
+        {"project": "p-beta", "task_id": "beta-change", "kind": "domain_change",
+         "title": "raise the beta value",
+         "payload": {"domain": "beta", "source": str(beta_repo),
+                     "message": "value 2 in beta", "patch": patch(2)}},
+        {"project": "p-alpha", "task_id": "alpha-change", "kind": "domain_change",
+         "title": "raise the alpha value", "depends_on": ["p-beta:beta-change"],
+         "payload": {"domain": "alpha", "source": str(alpha_repo),
+                     "message": "value 2 in alpha", "patch": patch(2)}},
+    ])
+    run = brain.run_graph(["p-alpha", "p-beta"])
+
+    beta_task = brain.store.get_task("p-beta", "beta-change")
+    alpha_task = brain.store.get_task("p-alpha", "alpha-change")
+    alpha_events = {event["event_type"]: event["sequence"]
+                    for event in brain.store.audit_events("p-alpha")}
+    beta_events = {event["event_type"]: event["sequence"]
+                   for event in brain.store.audit_events("p-beta")}
+    ordered = beta_events.get("task_finished", 0) < alpha_events.get("task_leased", 0)
+
+    deliveries = {}
+    for project, domain, bare in (("p-beta", "beta", beta_bare),
+                                  ("p-alpha", "alpha", alpha_bare)):
+        request = brain.request_delivery(
+            project, domain, f"{domain}-delivery", purpose="ship the change",
+            title=f"Set the {domain} value to 2", body="Why: the check wants 2.",
+            source=str(beta_repo if domain == "beta" else alpha_repo),
+            patch=patch(2), message=f"value 2 in {domain}",
+            push_remote=str(bare))
+        brain.store.decide_approval(project, request["approval_id"], True,
+                                    decided_by="operator", note="reviewed")
+        deliveries[domain] = brain.run_delivery(project, request["approval_id"])
+
+    remote_heads = {}
+    for domain, bare in (("alpha", alpha_bare), ("beta", beta_bare)):
+        remote_heads[domain] = subprocess.run(
+            ["git", "--git-dir", str(bare), "rev-parse",
+             f"refs/heads/osiris/{domain}/{domain}-delivery"],
+            env=env, capture_output=True, text=True).stdout.strip()
+
+    chains = [brain.store.verify_audit_chain()]
+    snapshot = brain.task_graph(["p-alpha", "p-beta"])
+    leftovers = sorted(p.name for p in (tmp / "workspaces").glob("*")
+                       if not p.name.startswith(".")) \
+        if (tmp / "workspaces").is_dir() else []
+
+    result.facts.update({
+        "graph_id": graph["graph_id"], "nodes": graph["nodes"],
+        "run": {"rounds": run["rounds"], "complete": run["complete"],
+                "counts": run["counts"]},
+        "order_respected": ordered,
+        "tasks": {"beta": beta_task["status"], "alpha": alpha_task["status"]},
+        "deliveries": {domain: {"branch": item["push"]["branch"],
+                                "remote_head": remote_heads[domain],
+                                "local_head": item["push"]["head_commit"],
+                                "pull_request": item["pull_request"]["url"]}
+                       for domain, item in deliveries.items()},
+        "pull_requests": len(pull_requests),
+        "methods": sorted({call["method"] for call in pull_requests}),
+        "snapshot": snapshot["counts"], "leftovers": leftovers,
+        "chains": chains,
+    })
+    result.add("one_graph_spans_both_projects", graph["nodes"] == 2
+               and graph["projects"] == ["p-alpha", "p-beta"])
+    result.add("the_dependent_task_waits_for_the_other_project", ordered)
+    result.add("both_projects_finish_their_change", run["complete"] is True
+               and beta_task["status"] == "completed"
+               and alpha_task["status"] == "completed")
+    result.add("each_delivery_pushes_its_own_branch_to_its_own_remote",
+               all(result.facts["deliveries"][domain]["remote_head"]
+                   == result.facts["deliveries"][domain]["local_head"]
+                   and result.facts["deliveries"][domain]["remote_head"] != ""
+                   for domain in ("alpha", "beta")))
+    result.add("two_pull_requests_and_no_merge",
+               len(pull_requests) == 2
+               and result.facts["methods"] == ["POST"]
+               and all(call["url"].endswith("/pulls") for call in pull_requests))
+    result.add("both_audit_chains_verify_and_workspaces_are_cleaned",
+               all(chains) and leftovers == [])
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -2182,6 +2332,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "worker_pool": scenario_worker_pool,
     "approval_quorum": scenario_approval_quorum,
     "domain_executor": scenario_domain_executor,
+    "cross_project_delivery": scenario_cross_project_delivery,
 }
 
 

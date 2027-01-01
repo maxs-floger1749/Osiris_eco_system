@@ -17,7 +17,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from .agents import AgentRegistry, default_registry
 from .catalog import Capability, Catalog
@@ -26,6 +26,7 @@ from .dispatch import Dispatcher, RunReport
 from .fitness import Session as TrainingSession, TrainingJournal
 from .github import (GitHubClient, GitHubError, GitHubScope,
                       GitHubTransportError)
+from .graph import TaskGraph
 from .guard import build_system_prompt, redact_mapping, requires_approval
 from .memory import BrainMemory
 from .plan import Plan, Planner
@@ -141,6 +142,7 @@ class BrainCore:
             self.router, build_system_prompt(self.config.default_persona),
             sandbox=self.sandbox, domain_executor=self.run_domain_task,
         )
+        self.graph = TaskGraph(self.store, self.memory)
         self.planner = Planner(self.registry, self.router,
                                max_tasks=self.config.max_plan_tasks,
                                max_goal_chars=self.config.max_goal_chars)
@@ -519,6 +521,79 @@ class BrainCore:
             decision, project_id=project_id, reason=reason,
             alternatives=alternatives, rationale=rationale,
             supersedes=supersedes)
+
+    def submit_task_graph(self, nodes: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        """Queue one graph across projects; cross-project deps use `project:task`."""
+        submitted = self.graph.submit(nodes)
+        for project_id in submitted["projects"]:
+            self.store.log_event(project_id, "task_graph_submitted", {
+                "graph_id": submitted["graph_id"],
+                "projects": submitted["projects"],
+                "nodes": submitted["nodes"],
+            })
+        return submitted
+
+    def task_graph(self, projects: Sequence[str] | None = None) -> dict[str, Any]:
+        """Every task and dependency edge across the chosen projects."""
+        return self.graph.snapshot(projects)
+
+    def run_graph(self, projects: Sequence[str], *,
+                  max_rounds: int = 8) -> dict[str, Any]:
+        """Drive several projects until their queued work is terminal.
+
+        Cross-project dependencies mean one pass is not enough: a project whose
+        task waits on another project must be revisited after that project runs.
+        The loop stops as soon as no project makes progress, so a stuck graph
+        cannot spin forever.
+        """
+        project_ids = list(projects)
+        if not project_ids:
+            raise ValueError("at least one project is required")
+        if not 1 <= int(max_rounds) <= 32:
+            raise ValueError("max_rounds must be between 1 and 32")
+        for project_id in project_ids:
+            self.store.get_project(project_id)
+        rounds = 0
+        reports: list[dict[str, Any]] = []
+        while rounds < int(max_rounds):
+            rounds += 1
+            progress = False
+            for project_id in project_ids:
+                report = self.run(project_id)
+                reports.append({"round": rounds, "project_id": project_id,
+                                "completed": report.get("completed", 0),
+                                "failed": report.get("failed", 0),
+                                "blocked": report.get("blocked", 0)})
+                if report.get("completed") or report.get("failed") or report.get("blocked"):
+                    progress = True
+            snapshot = self.graph.snapshot(project_ids)
+            if snapshot["counts"].get("queued", 0) == 0:
+                break
+            if not progress:
+                break
+        snapshot = self.graph.snapshot(project_ids)
+        return {"rounds": rounds, "projects": project_ids, "runs": reports,
+                "graph": snapshot,
+                "complete": snapshot["counts"].get("queued", 0) == 0,
+                "counts": snapshot["counts"]}
+
+    def shared_decisions(self, projects: Sequence[str],
+                         limit: int = 50) -> dict[str, Any]:
+        """One decision log spanning several projects."""
+        return self.graph.shared_decisions(projects, limit=limit)
+
+    def set_context(self, project_id: str, key: str, value: str) -> dict[str, Any]:
+        """Remember one durable project fact for later tasks."""
+        self.store.get_project(project_id)
+        return self.store.set_context(project_id, key, value)
+
+    def get_context(self, project_id: str) -> dict[str, Any]:
+        return self.store.get_context(project_id)
+
+    def delete_context(self, project_id: str, key: str) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        return {"project_id": project_id, "key": key,
+                "deleted": self.store.delete_context(project_id, key)}
 
     def decisions(self, project_id: str, limit: int = 50,
                   include_superseded: bool = True) -> dict[str, Any]:
