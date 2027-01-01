@@ -9,6 +9,7 @@ until a human approval record exists.
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -24,7 +25,7 @@ from .catalog import Capability, Catalog
 from .config import BrainConfig
 from .dispatch import Dispatcher, RunReport
 from .fitness import Session as TrainingSession, TrainingJournal
-from .github import (GitHubClient, GitHubError, GitHubScope,
+from .github import (GitHubClient, GitHubDenied, GitHubError, GitHubScope,
                       GitHubTransportError)
 from .graph import TaskGraph
 from .guard import build_system_prompt, redact_mapping, requires_approval
@@ -99,6 +100,22 @@ class BrainResult:
             "error": self.error,
             "project_id": self.project_id,
         }
+
+
+def _stored_object(value: Any) -> dict[str, Any] | None:
+    """Memory keeps artifacts as text; some rows are Python reprs, not JSON."""
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str):
+        return None
+    for parse in (json.loads, ast.literal_eval):
+        try:
+            parsed = parse(value)
+        except (TypeError, ValueError, SyntaxError):
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
 
 
 class BrainCore:
@@ -1191,6 +1208,9 @@ class BrainCore:
                 "base": payload["base"],
             },
         }
+        result["ci"] = self.collect_ci_evidence(
+            project_id, repo, result["push"]["head_commit"])
+        result["merge"] = "human"
         self.memory.record_artifact(project_id, task_id, result,
                                     kind="delivery_evidence")
         self.store.log_event(project_id, "domain_delivered", {
@@ -1199,8 +1219,100 @@ class BrainCore:
             "head_commit": result["push"]["head_commit"],
             "remote": result["push"]["remote"],
             "pull_request": result["pull_request"]["url"],
+            "ci_ok": result["ci"]["ok"], "ci_collected": result["ci"]["collected"],
         })
         return result
+
+    def collect_ci_evidence(self, project_id: str, repo: str,
+                            ref: str) -> dict[str, Any]:
+        """Read the CI result of one commit, without guessing it.
+
+        `ok` stays ``None`` while any check is still running or when the commit has
+        no checks at all: "we do not know yet" is a different answer from "it
+        passed", and a reviewer has to be able to tell them apart.
+        """
+        self.store.get_project(project_id)
+        evidence: dict[str, Any] = {
+            "repo": repo, "ref": ref, "collected": False, "checks": [],
+            "combined_state": "", "ok": None, "reason": "",
+        }
+        try:
+            runs = self.github.call(project_id, "list_check_runs", repo,
+                                    {"ref": ref})
+            status = self.github.call(project_id, "get_commit_status", repo,
+                                      {"ref": ref})
+        except GitHubDenied:
+            raise
+        except (GitHubError, GitHubTransportError) as exc:
+            evidence["reason"] = str(exc)
+            return evidence
+        evidence["collected"] = True
+        if runs["ok"]:
+            for run in ((runs.get("data") or {}).get("check_runs") or [])[:50]:
+                evidence["checks"].append({
+                    "name": str(run.get("name") or ""),
+                    "status": str(run.get("status") or ""),
+                    "conclusion": str(run.get("conclusion") or ""),
+                })
+        else:
+            evidence["reason"] = f"check runs answered {runs['status']}"
+        if status["ok"]:
+            evidence["combined_state"] = str((status.get("data") or {})
+                                             .get("state") or "")
+        passed = {"success", "neutral", "skipped"}
+        failed = [check for check in evidence["checks"]
+                  if check["status"] == "completed"
+                  and check["conclusion"] not in passed]
+        pending = [check for check in evidence["checks"]
+                   if check["status"] != "completed"]
+        if failed:
+            evidence["ok"] = False
+        elif evidence["checks"] and not pending:
+            evidence["ok"] = True
+        return evidence
+
+    def delivery_overlaps(self, projects: Sequence[str] | None = None,
+                          limit: int = 50) -> dict[str, Any]:
+        """Files touched by more than one delivery, so a reviewer sees conflicts.
+
+        The Brain never merges, so the useful warning is not "I merged a
+        conflict" but "these two branches edit the same file".
+        """
+        chosen = list(projects) if projects else [
+            row["project_id"] for row in self.store.list_projects()]
+        deliveries: list[dict[str, Any]] = []
+        for project_id in chosen:
+            for row in self.memory.recall(kind="delivery_evidence",
+                                          project_id=project_id, limit=limit):
+                content = _stored_object(row["content"])
+                if content is None:
+                    continue
+                if not isinstance(content, dict):
+                    continue
+                evidence = content.get("evidence") or {}
+                deliveries.append({
+                    "project_id": project_id,
+                    "domain": content.get("domain") or evidence.get("domain") or "",
+                    "repository": evidence.get("repository") or "",
+                    "branch": (content.get("push") or {}).get("branch") or "",
+                    "paths": list(evidence.get("changed_paths") or []),
+                })
+        by_path: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for delivery in deliveries:
+            for path in delivery["paths"]:
+                by_path.setdefault((delivery["repository"], path), []).append(delivery)
+        overlaps = []
+        for (repository, path), owners in sorted(by_path.items()):
+            if len(owners) < 2:
+                continue
+            overlaps.append({
+                "repository": repository, "path": path,
+                "branches": sorted({owner["branch"] for owner in owners}),
+                "projects": sorted({owner["project_id"] for owner in owners}),
+                "same_project": len({owner["project_id"] for owner in owners}) == 1,
+            })
+        return {"deliveries": len(deliveries), "overlaps": overlaps,
+                "count": len(overlaps)}
 
     def _push_token(self) -> str:
         """The credential a push may use, or an empty string."""

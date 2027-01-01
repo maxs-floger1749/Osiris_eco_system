@@ -899,6 +899,25 @@ def workspace_run(req: WorkspaceRunRequest,
         raise _translate(exc) from exc
 
 
+@app.get("/delivery/ci")
+def delivery_ci(project: str, repo: str, ref: str,
+                brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.collect_ci_evidence(project, repo, ref)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/delivery/overlaps")
+def delivery_overlaps(projects: str = "",
+                      brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        chosen = [item for item in projects.split(",") if item.strip()]
+        return brain.delivery_overlaps(chosen or None)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
 @app.post("/graph")
 def graph_submit(req: GraphRequest,
                  brain: BrainCore = Depends(require_token)) -> dict[str, Any]:

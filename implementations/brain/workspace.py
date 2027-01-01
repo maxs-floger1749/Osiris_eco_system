@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass
@@ -221,8 +222,11 @@ class DomainWorkspace:
         raw = patch.encode("utf-8")
         if len(raw) > _MAX_PATCH_BYTES:
             raise WorkspaceError(f"patch is larger than {_MAX_PATCH_BYTES} bytes")
-        patch_file = self.checkout.parent / f"patch-{os.getpid()}-{int(time.time()*1000)}.diff"
-        patch_file.write_bytes(raw)
+        handle, name = tempfile.mkstemp(prefix="patch-", suffix=".diff",
+                                       dir=str(self.checkout.parent))
+        patch_file = Path(name)
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(raw)
         try:
             self._git("apply", "--check", "--whitespace=nowarn", str(patch_file))
             self._git("apply", "--whitespace=nowarn", str(patch_file))

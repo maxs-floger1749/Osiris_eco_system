@@ -808,10 +808,14 @@ class DeliveryTestCase(unittest.TestCase):
 
         request = self.request()
         self.approve(request)
-        self.brain.run_delivery("demo-proj", request["approval_id"])
+        delivered = self.brain.run_delivery("demo-proj", request["approval_id"])
         with self.assertRaises(ApprovalRequired):
             self.brain.run_delivery("demo-proj", request["approval_id"])
-        self.assertEqual(len(self.transport.calls), 1)
+        opened = [call for call in self.transport.calls
+                  if call["method"] == "POST"]
+        self.assertEqual(len(opened), 1)
+        self.assertTrue(delivered["ci"]["collected"])
+        self.assertEqual(delivered["merge"], "human")
 
     def test_a_change_whose_tests_fail_is_never_pushed(self):
         request = self.request(patch=("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n"
@@ -948,11 +952,15 @@ class DeliveryApiTestCase(unittest.TestCase):
         self.assertEqual(body["pull_request"]["url"], "https://example.invalid/pull/1")
         self.assertEqual(self.calls[0]["body"]["head"], "osiris/demo/t1")
 
+        self.assertEqual(body["merge"], "human")
+        self.assertIn("ci", body)
+
         replayed = self.client.post("/delivery/run", headers=self.HEADERS,
                                     json={"project_id": "demo-proj",
                                           "approval_id": approval_id})
         self.assertEqual(replayed.status_code, 403, replayed.text)
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len([call for call in self.calls
+                              if call["method"] == "POST"]), 1)
 
     def test_a_delivery_without_write_scope_is_a_403(self):
         from implementations.brain.github import GitHubScope

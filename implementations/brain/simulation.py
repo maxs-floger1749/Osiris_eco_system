@@ -2059,6 +2059,12 @@ def scenario_domain_executor(tmp: Path) -> ScenarioResult:
     pr_calls: list[dict] = []
 
     def transport(method, url, body, headers, timeout):
+        if "/check-runs" in url:
+            return 200, json.dumps({"check_runs": [
+                {"name": "ci", "status": "completed", "conclusion": "success"},
+            ]}).encode()
+        if "/status" in url:
+            return 200, json.dumps({"state": "success"}).encode()
         pr_calls.append({"method": method, "url": url,
                          "body": json.loads(body) if body else None})
         return 201, json.dumps({"html_url": "https://example.invalid/demo/pull/1"}).encode()
@@ -2102,6 +2108,8 @@ def scenario_domain_executor(tmp: Path) -> ScenarioResult:
                          "artifacts": len(artifacts), "gated": gated["evidence"],
                          "ungated": ungated, "replay": replay,
                          "delivery": {"ungated": delivery_ungated,
+                                      "ci_ok": delivered["ci"]["ok"],
+                                      "merge": delivered["merge"],
                                       "calls_before_approval": calls_before_approval,
                                       "branch": delivered["push"]["branch"],
                                       "head": delivered["push"]["head_commit"],
@@ -2143,6 +2151,8 @@ def scenario_domain_executor(tmp: Path) -> ScenarioResult:
                and delivery["calls"] == 1)
     result.add("a_delivery_is_single_use",
                delivery["replay"] == "ApprovalRequired" and delivery["calls"] == 1)
+    result.add("the_delivery_records_ci_evidence_and_leaves_merging_to_a_human",
+               delivery["ci_ok"] is True and delivery["merge"] == "human")
     result.add("the_delivery_evidence_is_in_memory_and_the_audit_chain",
                delivery["artifacts"] == 1 and "domain_delivered" in events
                and brain.store.verify_audit_chain())
@@ -2201,6 +2211,13 @@ def scenario_cross_project_delivery(tmp: Path) -> ScenarioResult:
     pull_requests: list[dict] = []
 
     def transport(method, url, body, headers, timeout):
+        if "/check-runs" in url:
+            return 200, json.dumps({"check_runs": [
+                {"name": "ci", "status": "completed", "conclusion": "success"},
+                {"name": "tests", "status": "completed", "conclusion": "success"},
+            ]}).encode()
+        if "/status" in url:
+            return 200, json.dumps({"state": "success"}).encode()
         pull_requests.append({"method": method, "url": url,
                               "body": json.loads(body) if body else None})
         number = len(pull_requests)
@@ -2276,6 +2293,11 @@ def scenario_cross_project_delivery(tmp: Path) -> ScenarioResult:
                        for domain, item in deliveries.items()},
         "pull_requests": len(pull_requests),
         "methods": sorted({call["method"] for call in pull_requests}),
+        "ci": {domain: {"collected": item["ci"]["collected"],
+                        "ok": item["ci"]["ok"],
+                        "checks": [check["name"] for check in item["ci"]["checks"]],
+                        "merge": item["merge"]}
+               for domain, item in deliveries.items()},
         "snapshot": snapshot["counts"], "leftovers": leftovers,
         "chains": chains,
     })
@@ -2294,6 +2316,11 @@ def scenario_cross_project_delivery(tmp: Path) -> ScenarioResult:
                len(pull_requests) == 2
                and result.facts["methods"] == ["POST"]
                and all(call["url"].endswith("/pulls") for call in pull_requests))
+    result.add("ci_evidence_is_read_for_both_deliveries_and_merges_stay_human",
+               all(result.facts["ci"][domain]["collected"] is True
+                   and result.facts["ci"][domain]["ok"] is True
+                   and result.facts["ci"][domain]["merge"] == "human"
+                   for domain in ("alpha", "beta")))
     result.add("both_audit_chains_verify_and_workspaces_are_cleaned",
                all(chains) and leftovers == [])
     return result

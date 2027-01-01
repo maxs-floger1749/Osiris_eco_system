@@ -541,6 +541,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run", action="store_true",
                    help="with --queue, run the project queue afterwards")
 
+    p = sub.add_parser("ci", help="read the CI result of a delivered commit")
+    p.add_argument("--project", required=True)
+    p.add_argument("--repo", required=True)
+    p.add_argument("--ref", required=True)
+
+    p = sub.add_parser("overlaps",
+                       help="files touched by more than one delivery")
+    p.add_argument("--projects", default="")
+
     p = sub.add_parser("graph",
                        help="submit, inspect or run a cross-project task graph")
     p.add_argument("--file", default="", metavar="NODES.json",
@@ -1014,6 +1023,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             _workspace_command(brain, args)
         elif args.command == "deliver":
             _deliver_command(brain, args)
+        elif args.command == "ci":
+            _emit(brain.collect_ci_evidence(args.project, args.repo, args.ref))
+        elif args.command == "overlaps":
+            _emit(brain.delivery_overlaps(_csv(args.projects) or None))
         elif args.command == "graph":
             _graph_command(brain, args)
         elif args.command == "context":

@@ -66,6 +66,12 @@ OPERATIONS: dict[str, GitHubOperation] = {
                         False, "Read one pull request"),
         GitHubOperation("list_commits", "GET", "/repos/{repo}/commits", False,
                         "Read recent commits"),
+        GitHubOperation("list_check_runs", "GET",
+                        "/repos/{repo}/commits/{ref}/check-runs", False,
+                        "Read the CI check runs of one commit"),
+        GitHubOperation("get_commit_status", "GET",
+                        "/repos/{repo}/commits/{ref}/status", False,
+                        "Read the combined CI status of one commit"),
         GitHubOperation("comment_issue", "POST",
                         "/repos/{repo}/issues/{number}/comments", True,
                         "Comment on an issue or pull request"),
@@ -76,7 +82,8 @@ OPERATIONS: dict[str, GitHubOperation] = {
     )
 }
 
-_READ_PARAMETERS = frozenset({"repo", "number", "state", "per_page", "since"})
+_READ_PARAMETERS = frozenset({"repo", "number", "state", "per_page", "since",
+                              "ref", "filter"})
 _WRITE_PARAMETERS: dict[str, frozenset[str]] = {
     "comment_issue": frozenset({"repo", "number", "body"}),
     "create_pull_request": frozenset({"repo", "title", "head", "base", "body",
@@ -93,6 +100,8 @@ _REQUIRED: dict[str, frozenset[str]] = {
     "list_issues": frozenset({"repo"}),
     "list_pull_requests": frozenset({"repo"}),
     "list_commits": frozenset({"repo"}),
+    "list_check_runs": frozenset({"repo", "ref"}),
+    "get_commit_status": frozenset({"repo", "ref"}),
 }
 MAX_PARAMETER_CHARS = 20_000
 
@@ -318,10 +327,11 @@ class GitHubClient:
         if spec is None:
             raise GitHubError(f"unsupported operation {operation!r}")
         cleaned = _check_parameters(spec, dict(params))
-        placeholders = {key: cleaned[key] for key in ("repo", "number")
+        placeholders = {key: cleaned[key] for key in ("repo", "number", "ref")
                         if key in cleaned}
         path = spec.path.format(**placeholders)
-        payload = {k: v for k, v in cleaned.items() if k not in ("repo", "number")}
+        payload = {k: v for k, v in cleaned.items()
+                   if k not in ("repo", "number", "ref")}
         if not spec.write:
             query = "&".join(f"{k}={v}" for k, v in sorted(payload.items())
                              if isinstance(v, (str, int)))
