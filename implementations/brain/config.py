@@ -5,6 +5,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .sync_crypto import key_from_env
+
 _ALL_CAPABILITIES = (
     "reasoning", "planning", "coding", "research", "verification", "summarization",
 )
@@ -121,6 +123,7 @@ class BrainConfig:
     max_goal_chars: int = 4000
     approval_ttl_seconds: int = 86400
     auth_token: str = ""
+    sync_key: bytes | None = None
     readonly_tokens: tuple[str, ...] = ()
     require_auth: bool = True
     sandbox_enabled: bool = True
@@ -186,6 +189,7 @@ class BrainConfig:
             offline=offline,
             max_cost_per_project=_float_env("OSIRIS_BRAIN_MAX_COST_PER_PROJECT",
                                             0.0, 0.0, 1_000_000.0),
+            sync_key=key_from_env(),
             max_parallel=_int_env("OSIRIS_BRAIN_MAX_PARALLEL", 4, 1, 32),
             db_busy_timeout_ms=_int_env("OSIRIS_BRAIN_DB_TIMEOUT_MS", 30000, 0, 600000),
             rate_limit_per_minute=_int_env("OSIRIS_BRAIN_RATE_LIMIT_PER_MINUTE",

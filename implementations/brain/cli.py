@@ -324,6 +324,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="print the device registration and token state")
     p.add_argument("--device-token", default="",
                    help="token of the device performing the write")
+    p.add_argument("--encrypt-at-rest", action="store_true",
+                   help="encrypt stored documents with OSIRIS_SYNC_KEY")
 
     p = sub.add_parser("sync-entities",
                        help="publish, pull or import project entities as sync documents")
@@ -744,6 +746,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     _emit(brain.revoke_device_token(args.project, args.device))
                 else:
                     _emit(brain.sync.device_status(args.device))
+            elif args.encrypt_at_rest:
+                _emit(brain.sync.encrypt_at_rest())
             elif args.outbox:
                 _emit({"pending": brain.outbox.pending(args.device or None)})
             elif args.flush:

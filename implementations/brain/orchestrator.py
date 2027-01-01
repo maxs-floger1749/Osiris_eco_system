@@ -92,7 +92,8 @@ class BrainCore:
         self.memory.init()
         self.claims = ClaimLedger(self.config.sqlite_path)
         self.claims.init()
-        self.sync = SyncStore(self.config.sqlite_path)
+        self.sync = SyncStore(self.config.sqlite_path,
+                              crypto_key=self.config.sync_key)
         self.sync.init()
         self.entity_sync = EntitySync(self.store, self.memory, self.sync)
         self.outbox = OutboxQueue(self.config.sqlite_path)

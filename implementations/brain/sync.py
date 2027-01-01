@@ -19,6 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
+from .sync_crypto import (InvalidTag, decrypt, document_aad, encrypt,
+                          is_encrypted, project_key)
+
 MAX_PAYLOAD_BYTES = 256_000
 RESOLUTIONS = ("server", "client")
 OUTBOX_STATES = ("pending", "applied", "conflict", "rejected", "superseded")
@@ -60,8 +63,10 @@ def _encode(payload: Any) -> str:
 class SyncStore:
     """Documents, revisions, devices and the operation log."""
 
-    def __init__(self, db_path: Path | str) -> None:
+    def __init__(self, db_path: Path | str, *,
+                 crypto_key: bytes | None = None) -> None:
         self.db_path = Path(db_path)
+        self.crypto_key = crypto_key
         self._initialized = False
 
     @contextmanager
@@ -76,6 +81,60 @@ class SyncStore:
             raise
         finally:
             connection.close()
+
+    # -------------------------------------------------------------- storage
+    def _store_payload(self, project_id: str, doc_id: str, encoded: str) -> str:
+        """Encrypt a JSON document when a sync key is configured."""
+        if self.crypto_key is None:
+            return encoded
+        return encrypt(project_key(self.crypto_key, project_id),
+                       encoded.encode("utf-8"),
+                       aad=document_aad(project_id, doc_id))
+
+    def _load_payload(self, project_id: str, doc_id: str, stored: str) -> Any:
+        if not is_encrypted(stored):
+            return json.loads(stored)
+        if self.crypto_key is None:
+            raise InvalidTag(
+                "document is encrypted but no sync key is configured; "
+                "set OSIRIS_SYNC_KEY")
+        plain = decrypt(project_key(self.crypto_key, project_id), stored,
+                        aad=document_aad(project_id, doc_id))
+        return json.loads(plain.decode("utf-8"))
+
+    def encrypt_at_rest(self) -> dict[str, int]:
+        """Encrypt documents and operation records written before encryption was on."""
+        if self.crypto_key is None:
+            raise ValueError("no sync key configured; set OSIRIS_SYNC_KEY")
+        encrypted = 0
+        already = 0
+        self.init()
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT project_id, doc_id, payload_json FROM sync_documents"
+            ).fetchall()
+            for row in rows:
+                if is_encrypted(row["payload_json"]):
+                    already += 1
+                    continue
+                db.execute(
+                    "UPDATE sync_documents SET payload_json=? WHERE project_id=? AND doc_id=?",
+                    (self._store_payload(row["project_id"], row["doc_id"],
+                                         row["payload_json"]),
+                     row["project_id"], row["doc_id"]))
+                encrypted += 1
+            ops = db.execute(
+                "SELECT op_id, project_id, doc_id, payload_json FROM sync_ops"
+            ).fetchall()
+            for row in ops:
+                if is_encrypted(row["payload_json"]):
+                    continue
+                db.execute("UPDATE sync_ops SET payload_json=? WHERE op_id=?",
+                           (self._store_payload(row["project_id"], row["doc_id"],
+                                                row["payload_json"]),
+                            row["op_id"]))
+                encrypted += 1
+        return {"encrypted": encrypted, "already_encrypted": already}
 
     def init(self) -> None:
         if self._initialized:
@@ -257,7 +316,7 @@ class SyncStore:
                     "payload": None, "updated_at": None, "updated_by": ""}
         return {"project_id": row["project_id"], "doc_id": row["doc_id"],
                 "revision": row["revision"],
-                "payload": json.loads(row["payload_json"]),
+                "payload": self._load_payload(project_id, doc_id, row["payload_json"]),
                 "updated_at": row["updated_at"], "updated_by": row["updated_by"]}
 
     def list_documents(self, project_id: str) -> list[dict[str, Any]]:
@@ -276,7 +335,7 @@ class SyncStore:
             raise ValueError("doc_id and op_id are required")
         if base_revision < 0:
             raise ValueError("base_revision must be >= 0")
-        encoded = _encode(payload)
+        encoded = self._store_payload(project_id, doc_id, _encode(payload))
         self.init()
         conflict: SyncConflict | None = None
         with self._connect() as db:
@@ -291,7 +350,9 @@ class SyncStore:
                 " WHERE project_id=? AND doc_id=?", (project_id, doc_id)).fetchone()
             revision = current["revision"] if current else 0
             if base_revision != revision:
-                server_payload = json.loads(current["payload_json"]) if current else None
+                server_payload = (self._load_payload(project_id, doc_id,
+                                                     current["payload_json"])
+                                  if current else None)
                 db.execute(
                     "INSERT INTO sync_ops(op_id, project_id, doc_id, device_id,"
                     " base_revision, result_revision, status, payload_json, created)"
