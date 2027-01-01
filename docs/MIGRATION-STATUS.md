@@ -14,13 +14,13 @@ The destination repository contains a partial selection of files from several so
 | Autoearn | `apps/autoearn/` | Partial selected-file import |
 | All_source | `apps/all-source/` | Partial selected-file import |
 | OSIRIS-Ultimate | `platform/osiris-ultimate/` | Partial selected-file import; binary Gradle wrapper not imported |
-| RSLN | `platform/rsln/` | Partial selected-file import |
+| RSLN | `platform/rsln/` | Partial selected-file import; canonical source remains `maxs-floger1749/RSLN`; continue development in the source repository and reconcile through reviewed contracts/PRs |
 | OSIRIS-AUTONOMOUS-DEVELOPER | `platform/autonomous-developer/` | Partial selected-file import |
 | OSIRIS-BRIDGE | `platform/osiris-bridge/` | Documentation/protocol files imported; private inbox/outbox excluded |
 | Osirisa | `platform/osirisa/` | Selected files imported; empty training data excluded |
 | OSIRIS-CORE | External reference only | Not imported; archive download/unpack prohibited by existing source restriction |
 
-TitanOS is explicitly excluded from OSIRIS. Its previously imported destination files were removed; the original source repository was not modified.\n\n## Explicit exclusions and safety boundaries
+TITAN is now in the wider OSIRIS Ecosystem roadmap as a separately maintained project domain. Its original source repository `maxs-floger1749/TitanOS` remains authoritative and must not be modified as part of monorepo migration. No full TITAN source import or runtime integration has been verified.\n\n| TITAN | `maxs-floger1749/TitanOS` | Separate source repository; not yet imported or integrated; future coordination through documented contracts and reviewed PRs |\n\n## Explicit exclusions and safety boundaries
 
 - `.osiris_data/` and all descendants: never read, enumerate, copy, stage, upload, or modify.
 - OSIRIS-CORE archives: do not download or unpack. Keep as an external reference and document integration contracts only.
