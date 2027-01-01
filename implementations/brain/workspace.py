@@ -25,6 +25,9 @@ from .sandbox import CommandSandbox
 
 BRANCH_PREFIX = "osiris/"
 ALLOWED_REMOTE_SCHEMES = ("https://",)
+# A gated run stores its patch in the approval record, so it is capped lower
+# than a local CLI patch: an approval is not the place for a megabyte diff.
+MAX_APPROVED_PATCH_BYTES = 256 * 1024
 _MAX_PATCH_BYTES = 4 * 1024 * 1024
 _MAX_CHANGED_FILES = 500
 _SAFE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")

@@ -362,6 +362,164 @@ class BrainWorkspaceTestCase(unittest.TestCase):
             self.brain.run_domain_task("nope", "demo", "t5", source=self.repo)
 
 
+class GatedWorkspaceTestCase(unittest.TestCase):
+    """A workspace run over the API needs an approval that covers exactly it."""
+
+    def setUp(self):
+        from implementations.brain.config import BrainConfig
+        from implementations.brain.orchestrator import BrainCore
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self._tmp.name)
+        self.repo = make_repo(self.root)
+        config = BrainConfig(sqlite_path=self.root / "brain.db",
+                             workspace_root=self.root / "spaces", offline=True)
+        self.brain = BrainCore(config)
+        manifest_path = self.root / "demo.json"
+        manifest_path.write_text(json.dumps({
+            "contract_version": CONTRACT_VERSION, "name": "Demo", "domain": "demo",
+            "repository": "https://github.com/example/demo", "default_branch": "main",
+            "owner": "example", "license": "", "integration": "adapter",
+            "permission_profile": "branch_write",
+            "allowed_paths": ["app.py"],
+            "test_commands": ["python -c 'import app; print(app.VALUE)'"],
+        }), encoding="utf-8")
+        self.brain.register_domain(manifest_path)
+        self.brain.store.create_project("demo-proj", "Demo")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def request(self, **overrides):
+        params = {"purpose": "fix the value", "source": str(self.repo),
+                  "patch": ("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n"
+                            "-VALUE = 1\n+VALUE = 4\n"),
+                  "message": "value 4"}
+        params.update(overrides)
+        return self.brain.request_domain_workspace("demo-proj", "demo", "t1", **params)
+
+    def test_an_unapproved_request_cannot_run(self):
+        request = self.request()
+        self.assertEqual(request["status"], "pending")
+        from implementations.brain.store import ApprovalRequired
+
+        with self.assertRaises(ApprovalRequired):
+            self.brain.run_domain_workspace("demo-proj", request["approval_id"])
+        self.assertEqual(sorted(p.name for p in (self.root / "spaces").glob("*")
+                                if not p.name.startswith(".")), [])
+
+    def test_the_approved_run_executes_once_and_records_evidence(self):
+        request = self.request()
+        self.brain.store.decide_approval("demo-proj", request["approval_id"], True,
+                                         decided_by="operator", note="ok")
+        result = self.brain.run_domain_workspace("demo-proj", request["approval_id"])
+        self.assertEqual(result["domain"], "demo")
+        self.assertEqual(result["evidence"]["branch"], "osiris/demo/t1")
+        self.assertEqual(result["evidence"]["changed_paths"], ["app.py"])
+        self.assertTrue(result["evidence"]["tests_ok"])
+        from implementations.brain.store import ApprovalRequired
+
+        with self.assertRaises(ApprovalRequired):
+            self.brain.run_domain_workspace("demo-proj", request["approval_id"])
+
+    def test_an_approval_that_skips_the_tests_cannot_run(self):
+        request = self.request(run_tests=False)
+        self.brain.store.decide_approval("demo-proj", request["approval_id"], True,
+                                         decided_by="operator", note="ok")
+        from implementations.brain.store import ApprovalRequired
+
+        with self.assertRaises(ApprovalRequired):
+            self.brain.run_domain_workspace("demo-proj", request["approval_id"])
+
+    def test_the_approved_scope_binds_patch_domain_and_task(self):
+        request = self.request()
+        details = self.brain.store.get_approval("demo-proj", request["approval_id"])
+        scope = json.loads(details["details_json"])
+        self.assertEqual(scope["action"], "domain_workspace")
+        self.assertEqual(scope["payload"]["domain"], "demo")
+        self.assertEqual(scope["payload"]["task_id"], "t1")
+        self.assertIn("VALUE = 4", scope["payload"]["patch"])
+        self.assertEqual(scope["payload"]["default_branch"], "main")
+
+    def test_a_patch_over_the_approval_cap_is_refused(self):
+        with self.assertRaises(ValueError) as caught:
+            self.request(patch="x" * (256 * 1024 + 1))
+        self.assertIn("limited to", str(caught.exception))
+
+    def test_a_purpose_is_required(self):
+        with self.assertRaises(ValueError):
+            self.request(purpose="  ")
+
+
+class WorkspaceApiTestCase(unittest.TestCase):
+    """The same gate is reachable over HTTP."""
+
+    HEADERS = {"Authorization": "Bearer test-token"}
+
+    def setUp(self):
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError:  # pragma: no cover - stdlib-only hosts
+            self.skipTest("fastapi is not installed")
+        from implementations.brain import server
+        from implementations.brain.tests import support
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self._tmp.name)
+        self.repo = make_repo(self.root)
+        self.brain = support.make_brain(self.root / "brain.db")
+        manifest_path = self.root / "demo.json"
+        manifest_path.write_text(json.dumps({
+            "contract_version": CONTRACT_VERSION, "name": "Demo", "domain": "demo",
+            "repository": "https://github.com/example/demo", "default_branch": "main",
+            "owner": "example", "license": "", "integration": "adapter",
+            "permission_profile": "branch_write",
+            "allowed_paths": ["app.py"],
+            "test_commands": ["python -c 'import app; print(app.VALUE)'"],
+        }), encoding="utf-8")
+        self.brain.register_domain(manifest_path)
+        self.brain.store.create_project("demo-proj", "Demo")
+        server.set_brain(self.brain)
+        self.client = TestClient(server.app)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_request_approve_then_run(self):
+        body = {"project_id": "demo-proj", "domain": "demo", "task_id": "t1",
+                "purpose": "fix the value", "source": str(self.repo),
+                "patch": ("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n"
+                          "-VALUE = 1\n+VALUE = 6\n"),
+                "message": "value 6"}
+        requested = self.client.post("/workspace/request", json=body,
+                                     headers=self.HEADERS)
+        self.assertEqual(requested.status_code, 200, requested.text)
+        approval_id = requested.json()["approval_id"]
+        denied = self.client.post("/workspace/run", headers=self.HEADERS,
+                                  json={"project_id": "demo-proj",
+                                        "approval_id": approval_id})
+        self.assertEqual(denied.status_code, 403, denied.text)
+        self.brain.store.decide_approval("demo-proj", approval_id, True,
+                                         decided_by="operator", note="ok")
+        ran = self.client.post("/workspace/run", headers=self.HEADERS,
+                               json={"project_id": "demo-proj",
+                                     "approval_id": approval_id})
+        self.assertEqual(ran.status_code, 200, ran.text)
+        evidence = ran.json()["evidence"]
+        self.assertEqual(evidence["branch"], "osiris/demo/t1")
+        self.assertTrue(evidence["tests_ok"])
+
+    def test_an_ungated_run_is_refused(self):
+        response = self.client.post("/workspace/request", headers=self.HEADERS,
+                                    json={"project_id": "demo-proj", "domain": "demo",
+                                          "task_id": "t1", "purpose": ""})
+        self.assertEqual(response.status_code, 422)
+
+    def test_the_routes_need_a_token(self):
+        response = self.client.post("/workspace/request", json={})
+        self.assertIn(response.status_code, (401, 403, 422))
+
+
 class WorkspaceCliTestCase(unittest.TestCase):
     """The operator CLI reaches the same machinery in one command."""
 

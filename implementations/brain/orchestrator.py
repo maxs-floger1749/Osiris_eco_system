@@ -33,7 +33,8 @@ from .sandbox import CommandSandbox
 from .science import Claim, ClaimLedger
 from .resources import ResourceSnapshot, preflight, snapshot
 from .vault import OPEN_ACTION, SEAL_ACTION, VaultClient, VaultError
-from .workspace import BRANCH_PREFIX, DomainWorkspace
+from .workspace import (BRANCH_PREFIX, MAX_APPROVED_PATCH_BYTES, DomainWorkspace,
+                        WorkspaceError)
 from .store import ApprovalRequired, BrainStore, approval_scope
 from .tools import ToolError, ToolRegistry, ToolSpec, verify_argv
 from .ecosystem import (DomainDenied, EcosystemRegistry,
@@ -895,6 +896,79 @@ class BrainCore:
             manifest, self.config.workspace_dir, task_id, source=source,
             branch_prefix=branch_prefix, sandbox=sandbox, allow_remote=allow,
             timeout_sec=max(self.config.sandbox_timeout_sec, 60.0))
+
+    def request_domain_workspace(self, project_id: str, domain: str, task_id: str,
+                                 *, purpose: str, source: str | Path | None = None,
+                                 patch: str | None = None, message: str | None = None,
+                                 run_tests: bool = True, keep: bool = False,
+                                 approval_id: str = "",
+                                 ttl_seconds: int = 86400) -> dict[str, Any]:
+        """Ask a human to approve one workspace run before it touches a tree.
+
+        The approved scope carries the exact parameters, so an approval cannot be
+        redirected to a different patch, domain or task after it is granted.
+        """
+        self.store.get_project(project_id)
+        manifest = self.ecosystem.get(domain)
+        if not purpose.strip():
+            raise ValueError("purpose must be a non-empty string")
+        if not 1 <= len(domain) or not domain.strip():
+            raise ValueError("domain must be a non-empty string")
+        raw = patch or ""
+        if len(raw.encode("utf-8")) > MAX_APPROVED_PATCH_BYTES:
+            raise ValueError(
+                f"an approved patch is limited to {MAX_APPROVED_PATCH_BYTES} bytes; "
+                "run larger changes through the CLI instead")
+        self.ecosystem.check_task(domain, "coding", {
+            "domain": domain, "task_id": task_id, "purpose": purpose,
+            "patch_bytes": len(raw.encode("utf-8")),
+        })
+        scope = approval_scope("domain_workspace", "coding",
+                              f"{domain}/{task_id}", {
+                                  "domain": domain, "task_id": task_id,
+                                  "source": str(source) if source else "",
+                                  "patch": raw,
+                                  "message": message or "",
+                                  "run_tests": bool(run_tests),
+                                  "keep": bool(keep),
+                                  "default_branch": manifest.default_branch,
+                              })
+        approval_id = approval_id or f"ws-{domain}-{uuid.uuid4().hex[:8]}"
+        record = self.store.request_approval(project_id, approval_id, scope["action"],
+                                            details=scope, ttl_seconds=ttl_seconds,
+                                            requested_by=AGENT_REQUESTER)
+        return {**record, "details": scope}
+
+    def run_domain_workspace(self, project_id: str, approval_id: str, *,
+                             require_tests: bool = True) -> dict[str, Any]:
+        """Execute exactly the approved workspace run, once."""
+        self.store.get_project(project_id)
+        approval = self.store.get_approval(project_id, approval_id)
+        if approval["status"] != "approved":
+            raise ApprovalRequired(f"approval is {approval['status']}, not approved")
+        scope = json.loads(approval["details_json"] or "{}")
+        payload = dict(scope.get("payload") or {})
+        domain = str(payload.get("domain") or "")
+        task_id = str(payload.get("task_id") or "")
+        if not domain or not task_id:
+            raise ApprovalRequired("approval does not cover a domain workspace run")
+        if require_tests and not payload.get("run_tests", True):
+            raise ApprovalRequired("approval skips the declared tests; refusing")
+        manifest = self.ecosystem.get(domain)
+        self.ecosystem.check_task(domain, "coding", {"domain": domain,
+                                                     "task_id": task_id})
+        self.store.consume_approval(project_id, approval_id, scope)
+        evidence = self.run_domain_task(
+            project_id, domain, task_id,
+            source=payload.get("source") or None,
+            patch=payload.get("patch") or None,
+            message=payload.get("message") or None,
+            run_tests=bool(payload.get("run_tests", True)),
+            keep=bool(payload.get("keep", False)))
+        if evidence["branch"] == manifest.default_branch:  # pragma: no cover - guard
+            raise WorkspaceError("workspace landed on the protected default branch")
+        return {"approval_id": approval_id, "domain": domain, "task_id": task_id,
+                "evidence": evidence}
 
     def run_domain_task(self, project_id: str, domain: str, task_id: str, *,
                         source: str | Path | None = None, patch: str | None = None,

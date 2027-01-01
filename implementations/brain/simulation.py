@@ -2026,6 +2026,23 @@ def scenario_domain_executor(tmp: Path) -> ScenarioResult:
     except Exception as exc:  # noqa: BLE001 - the refusal type is asserted below
         refused = f"{type(exc).__name__}: {exc}"
 
+    request = brain.request_domain_workspace(
+        "alpha", "demo", "t4", purpose="bump the value under approval",
+        source=repo, patch=patch(2), message="value 2 under approval")
+    ungated = None
+    try:
+        brain.run_domain_workspace("alpha", request["approval_id"])
+    except Exception as exc:  # noqa: BLE001 - the refusal type is asserted below
+        ungated = type(exc).__name__
+    brain.store.decide_approval("alpha", request["approval_id"], True,
+                                decided_by="operator", note="reviewed")
+    gated = brain.run_domain_workspace("alpha", request["approval_id"])
+    replay = None
+    try:
+        brain.run_domain_workspace("alpha", request["approval_id"])
+    except Exception as exc:  # noqa: BLE001 - the refusal type is asserted below
+        replay = type(exc).__name__
+
     events = [e["event_type"] for e in brain.store.audit_events("alpha")]
     # hidden entries are the sandbox logs, which must outlive the checkout
     leftovers = sorted(p.name for p in (tmp / "workspaces").glob("*")
@@ -2036,7 +2053,8 @@ def scenario_domain_executor(tmp: Path) -> ScenarioResult:
     result.facts.update({"good": good, "bad": {k: bad[k] for k in
                                               ("ok", "tests_ok", "branch")},
                          "refused": refused, "leftovers": leftovers,
-                         "artifacts": len(artifacts)})
+                         "artifacts": len(artifacts), "gated": gated["evidence"],
+                         "ungated": ungated, "replay": replay})
     result.add("a_workspace_gets_its_own_feature_branch",
                good["branch"] == "osiris/demo/t1" and good["default_branch"] == "main")
     result.add("the_patch_is_committed_on_that_branch",
@@ -2048,9 +2066,12 @@ def scenario_domain_executor(tmp: Path) -> ScenarioResult:
     result.add("a_patch_outside_the_manifest_is_refused",
                refused is not None and "paths outside" in refused)
     result.add("evidence_is_in_memory_and_the_audit_chain",
-               len(artifacts) == 2 and "domain_evidence" in events
+               len(artifacts) == 3 and "domain_evidence" in events
                and brain.store.verify_audit_chain())
     result.add("the_checkout_is_cleaned_up", leftovers == [])
+    result.add("a_workspace_run_waits_for_an_approval", ungated == "ApprovalRequired")
+    result.add("the_approved_run_executes_and_is_single_use",
+               gated["evidence"]["tests_ok"] is True and replay == "ApprovalRequired")
     return result
 
 

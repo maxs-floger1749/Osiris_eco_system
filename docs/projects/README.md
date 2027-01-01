@@ -125,6 +125,20 @@ A remote clone needs `OSIRIS_WORKSPACE_ALLOW_REMOTE=1` and an `https://`
 repository. Nothing pushes: a workspace cannot reach a remote, so delivery (a
 branch push, a PR) stays a human decision.
 
+Over HTTP a run is a two-step, gated operation, because it edits another
+project's tree:
+
+```bash
+POST /workspace/request   # the exact domain, task, source, patch and message
+POST /workspace/run       # {"approval_id": ...}; executes that scope once
+```
+
+The approval records the parameters, so an approved request cannot be
+redirected to a different patch, domain or task; it is single use; and an
+approval that skips the declared tests is refused. A patch submitted for
+approval is capped at 256 KiB — a gated run is not the place for a megabyte
+diff, so larger changes go through the trusted CLI.
+
 HTTP (token required, read-only tokens may only `GET`):
 
 | Route | Purpose |
@@ -133,6 +147,7 @@ HTTP (token required, read-only tokens may only `GET`):
 | `GET /ecosystem/domains/{domain}` | one manifest |
 | `POST /ecosystem/domains` | register or replace a manifest |
 | `POST /ecosystem/check` | ask whether a task is allowed in a domain |
+| `POST /workspace/request`, `POST /workspace/run` | one approved, single-use bounded workspace run |
 | `POST /vault/approvals`, `POST /vault/seal`, `POST /vault/open` | the RSLN vault, behind an approval per operation (see [RSLN-CONTRACT.md](RSLN-CONTRACT.md)) |
 
 ## What is not done
