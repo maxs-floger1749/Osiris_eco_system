@@ -20,6 +20,7 @@ from .backup import BackupError, create_backup, restore_backup, verify_backup
 from .deploy import validate_units
 from .release import ReleaseError, release, verify_release
 from .replay import reconcile, reconcile_all
+from .vault import VaultError
 from .config import BrainConfig
 from .benchmark import run_benchmark
 from .catalog import Capability
@@ -507,6 +508,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--probe", action="store_true",
                    help="call every configured provider once and report the result")
 
+    p = sub.add_parser("vault", help="RSLN vault: health, approvals, seal, open")
+    p.add_argument("--status", action="store_true",
+                   help="ask the vault which contract it speaks")
+    p.add_argument("--request", default="",
+                   help="open an approval: vault.seal | vault.open")
+    p.add_argument("--project")
+    p.add_argument("--purpose", default="")
+    p.add_argument("--approval")
+    p.add_argument("--in", dest="infile", default="", help="file to seal")
+    p.add_argument("--envelope", default="", help="envelope JSON file to open")
+    p.add_argument("--out", default="", help="write the result to this file")
+
     p = sub.add_parser("simulate",
                        help="run end-to-end Brain simulations on temporary databases")
     p.add_argument("--scenario", action="append", default=[],
@@ -515,6 +528,43 @@ def build_parser() -> argparse.ArgumentParser:
                    help="keep artefacts in this directory instead of a temp dir")
 
     return parser
+
+
+def _vault_command(brain: Any, args: Any) -> None:
+    """Operator surface for the RSLN vault; it never prints a key."""
+    import base64
+    from pathlib import Path as _Path
+
+    if args.status:
+        _emit(brain.vault_client().health())
+        return
+    if args.request:
+        if not args.project or not args.purpose:
+            raise SystemExit("error: --project and --purpose are required")
+        _emit(brain.request_vault_action(args.project, args.request, args.purpose))
+        return
+    if not (args.project and args.purpose and args.approval):
+        raise SystemExit("error: --project, --purpose and --approval are required")
+    if args.infile:
+        plaintext = _Path(args.infile).read_bytes()
+        sealed = brain.vault_seal(args.project, args.approval, args.purpose, plaintext)
+        if args.out:
+            # the envelope alone, so it can be fed back to --envelope later
+            _Path(args.out).write_text(json.dumps(sealed["envelope"], indent=2) + "\n",
+                                       encoding="utf-8")
+            _emit({"written": args.out, "key_id": sealed["envelope"]["key_id"]})
+        else:
+            _emit(sealed)
+        return
+    if args.envelope:
+        envelope = json.loads(_Path(args.envelope).read_text(encoding="utf-8"))
+        if isinstance(envelope.get("envelope"), dict):
+            envelope = envelope["envelope"]
+        opened = brain.vault_open(args.project, args.approval, args.purpose, envelope)
+        _emit({"approval_id": opened["approval_id"], "purpose": args.purpose,
+               "plaintext_b64": base64.b64encode(opened["plaintext"]).decode()})
+        return
+    raise SystemExit("error: pass --status, --request, --in FILE or --envelope FILE")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -798,6 +848,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     token=device_token).to_dict())
             else:
                 _emit(brain.sync.register_device(args.device, args.project))
+        elif args.command == "vault":
+            _vault_command(brain, args)
         elif args.command == "ecosystem":
             if args.register:
                 target = Path(args.register)
@@ -929,7 +981,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:  # pragma: no cover - argparse enforces the command list
             parser.error("unknown command")
     except (ValueError, KeyError, PermissionError, RouterError,
-            BackupError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+            BackupError, VaultError) as exc:
+        detail = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
+        print(f"error: {detail}", file=sys.stderr)
         return 2
     return 0

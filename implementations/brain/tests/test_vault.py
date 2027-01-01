@@ -8,7 +8,13 @@ process, and the Brain only ever sees the envelope.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
+import io
+import unittest.mock as mock
+import json
+import os
+import unittest.mock as mock
 import hmac
 import json
 import os
@@ -34,7 +40,19 @@ from implementations.brain.vault import (  # noqa: E402
     plan_from_env,
 )
 
+try:
+    from fastapi.testclient import TestClient
+
+    from implementations.brain import server
+except ImportError:  # pragma: no cover - optional dependency
+    TestClient = None
+    server = None
+
+from implementations.brain.cli import main as cli_main  # noqa: E402
+
 TOKEN = "vault-test-token"
+API_TOKEN = "test-token"  # support.make_brain default
+HEADERS = {"X-Osiris-Token": API_TOKEN}
 
 
 class FakeVault:
@@ -337,6 +355,144 @@ class BrainVaultTestCase(unittest.TestCase):
         decisions = [row["decision"] for row in
                      self.brain.memory.list_decisions("p1")]
         self.assertTrue(any("vault seal: backup" in text for text in decisions))
+
+
+@unittest.skipIf(TestClient is None, "fastapi is not installed")
+class VaultHttpTestCase(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = pathlib.Path(self.temp.name) / "brain.db"
+        self.brain = support.make_brain(self.db)
+        self.brain.ensure_project("p1")
+        self.vault = FakeVault()
+        self.server = VaultServer(self.vault)
+        self.server.__enter__()
+        self.addCleanup(self.server.__exit__)
+        self.brain.config = type(self.brain.config)(
+            **{**self.brain.config.__dict__,
+               "vault_url": self.server.url, "vault_token": TOKEN})
+        server.set_brain(self.brain)
+        self.client = TestClient(server.app)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _approved(self, action, purpose):
+        request = self.client.post("/vault/approvals", headers=HEADERS,
+                                   json={"project_id": "p1", "action": action,
+                                         "purpose": purpose})
+        self.assertEqual(request.status_code, 200, request.text)
+        approval_id = request.json()["approval_id"]
+        decided = self.client.post("/approvals/decide", headers=HEADERS,
+                                   json={"project_id": "p1", "approval_id": approval_id,
+                                         "approved": True, "decided_by": "owner"})
+        self.assertEqual(decided.status_code, 200, decided.text)
+        return approval_id
+
+    def test_seal_and_open_over_http(self):
+        seal_id = self._approved(SEAL_ACTION, "backup")
+        sealed = self.client.post("/vault/seal", headers=HEADERS, json={
+            "project_id": "p1", "approval_id": seal_id, "purpose": "backup",
+            "plaintext_b64": base64.b64encode(b"private note").decode()})
+        self.assertEqual(sealed.status_code, 200, sealed.text)
+        envelope = sealed.json()["envelope"]
+        self.assertEqual(envelope["key_id"], "k-2027-01")
+
+        open_id = self._approved(OPEN_ACTION, "backup")
+        opened = self.client.post("/vault/open", headers=HEADERS, json={
+            "project_id": "p1", "approval_id": open_id, "purpose": "backup",
+            "envelope": envelope})
+        self.assertEqual(opened.status_code, 200, opened.text)
+        self.assertEqual(base64.b64decode(opened.json()["plaintext_b64"]),
+                         b"private note")
+
+    def test_sealing_without_an_approval_is_403(self):
+        response = self.client.post("/vault/seal", headers=HEADERS, json={
+            "project_id": "p1", "approval_id": "missing", "purpose": "backup",
+            "plaintext_b64": base64.b64encode(b"x").decode()})
+        self.assertIn(response.status_code, (403, 404))
+
+    def test_an_invalid_base64_body_is_400(self):
+        seal_id = self._approved(SEAL_ACTION, "backup")
+        response = self.client.post("/vault/seal", headers=HEADERS, json={
+            "project_id": "p1", "approval_id": seal_id, "purpose": "backup",
+            "plaintext_b64": "not base64!!"})
+        self.assertEqual(response.status_code, 400, response.text)
+
+    def test_an_unconfigured_vault_is_502(self):
+        self.brain.config = type(self.brain.config)(
+            **{**self.brain.config.__dict__, "vault_url": ""})
+        seal_id = self._approved(SEAL_ACTION, "backup")
+        response = self.client.post("/vault/seal", headers=HEADERS, json={
+            "project_id": "p1", "approval_id": seal_id, "purpose": "backup",
+            "plaintext_b64": base64.b64encode(b"x").decode()})
+        self.assertEqual(response.status_code, 502, response.text)
+        self.assertIn("OSIRIS_VAULT_URL", response.json()["detail"])
+
+    def test_the_routes_need_a_token(self):
+        self.assertEqual(self.client.post("/vault/approvals", json={
+            "project_id": "p1", "action": SEAL_ACTION, "purpose": "backup"
+        }).status_code, 401)
+
+
+class VaultCliTestCase(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self.temp.name)
+        self.db = str(self.dir / "brain.db")
+        self.vault = FakeVault()
+        self.server = VaultServer(self.vault)
+        self.server.__enter__()
+        self.addCleanup(self.server.__exit__)
+        self.env = {
+            "OSIRIS_VAULT_URL": self.server.url,
+            "OSIRIS_VAULT_TOKEN": TOKEN,
+        }
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _cli(self, *args: str) -> tuple[int, dict]:
+        buffer = io.StringIO()
+        with mock.patch.dict(os.environ, self.env):
+            with contextlib.redirect_stdout(buffer), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                code = cli_main(["--db", self.db, "--offline", *args])
+        text = buffer.getvalue().strip()
+        return code, (json.loads(text) if text else {})
+
+    def test_status_request_seal_open(self):
+        self.assertEqual(self._cli("init", "p1")[0], 0)
+        code, health = self._cli("vault", "--status")
+        self.assertEqual(code, 0)
+        self.assertEqual(health["service"], "rsln")
+
+        code, request = self._cli("vault", "--request", SEAL_ACTION,
+                                  "--project", "p1", "--purpose", "backup")
+        self.assertEqual(code, 0)
+        approval_id = request["approval_id"]
+        code, _ = self._cli("approve", "p1", approval_id, "--by", "owner")
+        self.assertEqual(code, 0)
+
+        secret = self.dir / "secret.txt"
+        secret.write_bytes(b"quarterly report")
+        envelope_file = self.dir / "envelope.json"
+        code, written = self._cli("vault", "--project", "p1", "--purpose", "backup",
+                                  "--approval", approval_id, "--in", str(secret),
+                                  "--out", str(envelope_file))
+        self.assertEqual(code, 0, written)
+        self.assertTrue(envelope_file.exists())
+
+        code, request = self._cli("vault", "--request", OPEN_ACTION,
+                                  "--project", "p1", "--purpose", "backup")
+        open_id = request["approval_id"]
+        self._cli("approve", "p1", open_id, "--by", "owner")
+        code, opened = self._cli("vault", "--project", "p1", "--purpose", "backup",
+                                 "--approval", open_id,
+                                 "--envelope", str(envelope_file))
+        self.assertEqual(code, 0, opened)
+        self.assertEqual(base64.b64decode(opened["plaintext_b64"]),
+                         b"quarterly report")
 
 
 if __name__ == "__main__":

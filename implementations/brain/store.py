@@ -1370,7 +1370,7 @@ class BrainStore:
                 "SELECT * FROM brain_approvals WHERE approval_id=?", (approval_id,)
             ).fetchone()
         if row is None:
-            raise KeyError(approval_id)
+            raise KeyError(f"unknown approval {approval_id!r}")
         if row["project_id"] != project_id:
             raise ProjectMismatch("approval belongs to another project")
         record = dict(row)

@@ -75,6 +75,19 @@ than 100 000 iterations.
 
 Response `{"matches": true|false}`. A non-boolean answer is an error.
 
+## Operator surface
+
+| Level | Call |
+| --- | --- |
+| library | `VaultClient.health/seal/open/hash_password/verify_password` |
+| Brain | `request_vault_action`, `vault_seal`, `vault_open` |
+| HTTP | `POST /vault/approvals`, `POST /vault/seal`, `POST /vault/open` (admin token only) |
+| CLI | `vault --status`, `vault --request vault.seal --project P --purpose backup`, `vault --project P --purpose backup --approval ID --in FILE --out envelope.json`, `vault --project P --purpose backup --approval ID --envelope envelope.json` |
+
+HTTP status mapping: `403` approval missing, rejected, re-used or for another
+purpose; `400` a body that is not base64; `502` the vault is not configured or
+answered nonsense; `503` the vault cannot be reached.
+
 ## What the Brain never does
 
 - It never sends a key, a seed, a private key or key material to RSLN. There is

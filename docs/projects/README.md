@@ -101,6 +101,7 @@ HTTP (token required, read-only tokens may only `GET`):
 | `GET /ecosystem/domains/{domain}` | one manifest |
 | `POST /ecosystem/domains` | register or replace a manifest |
 | `POST /ecosystem/check` | ask whether a task is allowed in a domain |
+| `POST /vault/approvals`, `POST /vault/seal`, `POST /vault/open` | the RSLN vault, behind an approval per operation (see [RSLN-CONTRACT.md](RSLN-CONTRACT.md)) |
 
 ## What is not done
 

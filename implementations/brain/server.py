@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -14,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from .catalog import Capability, CatalogStateError
 from .ecosystem import ProjectManifest
+from .vault import VaultDenied, VaultError, VaultUnavailable
 from .tools import ToolError, ToolSpec
 from .guard import constant_time_token_match
 from .github import GitHubDenied, GitHubError, GitHubTransportError
@@ -82,6 +85,14 @@ def require_token(
     raise HTTPException(status_code=401, detail="invalid or missing API token")
 
 
+def _decode_body(value: str) -> bytes:
+    """Decode a base64 request body, refusing anything that is not base64."""
+    try:
+        return base64.b64decode(str(value).encode("ascii"), validate=True)
+    except (binascii.Error, UnicodeEncodeError, ValueError) as exc:
+        raise ValueError("plaintext_b64 is not valid base64") from exc
+
+
 def _translate(exc: Exception) -> HTTPException:
     """Map domain failures onto stable HTTP status codes."""
     if isinstance(exc, (ProjectMismatch, ApprovalRequired, LeaseError, PermissionError)):
@@ -96,6 +107,12 @@ def _translate(exc: Exception) -> HTTPException:
         return HTTPException(status_code=422, detail=str(exc))
     if isinstance(exc, ResourceBlocked):
         return HTTPException(status_code=503, detail=str(exc))
+    if isinstance(exc, VaultDenied):
+        return HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, VaultUnavailable):
+        return HTTPException(status_code=503, detail=str(exc))
+    if isinstance(exc, VaultError):
+        return HTTPException(status_code=502, detail=str(exc))
     if isinstance(exc, ToolError):
         return HTTPException(status_code=422, detail=str(exc))
     if isinstance(exc, (ProjectNotFound, TaskNotFound, KeyError)):
@@ -105,6 +122,30 @@ def _translate(exc: Exception) -> HTTPException:
     if isinstance(exc, StoreError):
         return HTTPException(status_code=409, detail=str(exc))
     return HTTPException(status_code=500, detail="internal brain error")
+
+
+class VaultApprovalRequest(BaseModel):
+    project_id: str
+    action: str
+    purpose: str
+    notes: str = ""
+    ttl_seconds: int | None = None
+
+
+class VaultSealRequest(BaseModel):
+    project_id: str
+    approval_id: str
+    purpose: str
+    plaintext_b64: str = Field(max_length=4_000_000)
+    aad: dict[str, Any] | None = None
+
+
+class VaultOpenRequest(BaseModel):
+    project_id: str
+    approval_id: str
+    purpose: str
+    envelope: dict[str, Any]
+    aad: dict[str, Any] | None = None
 
 
 class ThinkRequest(BaseModel):
@@ -886,6 +927,41 @@ def decide_approval(req: ApprovalDecisionRequest,
     try:
         return brain.approve(req.project_id, req.approval_id, req.approved,
                              req.decided_by, req.note)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/vault/approvals")
+def vault_approval(req: VaultApprovalRequest,
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.request_vault_action(
+            req.project_id, req.action, req.purpose,
+            notes=req.notes, ttl_seconds=req.ttl_seconds)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/vault/seal")
+def vault_seal(req: VaultSealRequest,
+               brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        plaintext = _decode_body(req.plaintext_b64)
+        return brain.vault_seal(req.project_id, req.approval_id, req.purpose,
+                                plaintext, aad=req.aad)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/vault/open")
+def vault_open(req: VaultOpenRequest,
+               brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        opened = brain.vault_open(req.project_id, req.approval_id, req.purpose,
+                                  req.envelope, aad=req.aad)
+        return {"approval_id": opened["approval_id"],
+                "purpose": req.purpose,
+                "plaintext_b64": base64.b64encode(opened["plaintext"]).decode("ascii")}
     except Exception as exc:
         raise _translate(exc) from exc
 

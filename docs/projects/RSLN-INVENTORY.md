@@ -56,9 +56,14 @@ request, not a service that was found running anywhere.
 - The `rsln` manifest forbids `master_key`, `seed_phrase`, `private_key` and
   `key_material` in any task payload: the Brain requests operations, it never
   holds the keys.
-- Tests: `implementations/brain/tests/test_vault.py` runs the client against a
-  real HTTP server implementing the contract, including wrong-key, bad-token,
-  garbage-base64, weak-iteration and single-use-approval cases.
+- Reachable from all three surfaces: library (`VaultClient`), Brain
+  (`request_vault_action`/`vault_seal`/`vault_open`), HTTP (`/vault/approvals`,
+  `/vault/seal`, `/vault/open`, admin token only) and CLI (`vault --status`,
+  `vault --request`, `vault --in`, `vault --envelope`).
+- Tests: `implementations/brain/tests/test_vault.py` (27) runs the client against
+  a real HTTP server implementing the contract, including wrong-key, bad-token,
+  garbage-base64, weak-iteration, unapproved, re-used and purpose-mismatched
+  approval cases, over HTTP and through the CLI.
 
 ## Still unknown
 
