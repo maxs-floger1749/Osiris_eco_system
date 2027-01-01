@@ -190,6 +190,9 @@ class SyncDeviceRequest(BaseModel):
     project_id: str = Field(..., min_length=1, max_length=128)
     device_id: str = Field(..., min_length=1, max_length=128)
     revoke: bool = False
+    issue_token: bool = False
+    revoke_token: bool = False
+    ttl_seconds: int = Field(default=30 * 24 * 3600, ge=60, le=365 * 24 * 3600)
 
 
 class SyncApplyRequest(BaseModel):
@@ -921,7 +924,21 @@ def sync_device(req: SyncDeviceRequest,
     try:
         if req.revoke:
             return brain.sync.revoke_device(req.device_id)
+        if req.revoke_token:
+            return brain.revoke_device_token(req.project_id, req.device_id)
+        if req.issue_token:
+            return brain.issue_device_token(req.project_id, req.device_id,
+                                            ttl_seconds=req.ttl_seconds)
         return brain.sync.register_device(req.device_id, req.project_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/sync/devices/{device_id}")
+def sync_device_status(device_id: str,
+                       brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.sync.device_status(device_id)
     except Exception as exc:
         raise _translate(exc) from exc
 
@@ -941,11 +958,13 @@ def sync_documents(project_id: str = Query(..., min_length=1),
 
 @app.post("/sync/apply")
 def sync_apply(req: SyncApplyRequest,
+               x_osiris_device_token: str | None = Header(default=None),
                brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
     try:
         return brain.sync.apply(req.project_id, req.doc_id, req.device_id,
                                 base_revision=req.base_revision,
-                                payload=req.payload, op_id=req.op_id).to_dict()
+                                payload=req.payload, op_id=req.op_id,
+                                token=x_osiris_device_token).to_dict()
     except SyncConflict as exc:
         raise HTTPException(
             status_code=409,
@@ -958,9 +977,11 @@ def sync_apply(req: SyncApplyRequest,
 
 @app.post("/sync/publish")
 def sync_publish(req: SyncPublishRequest,
+                 x_osiris_device_token: str | None = Header(default=None),
                  brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
     try:
-        return brain.sync_publish(req.project_id, req.device_id, doc_ids=req.doc_ids)
+        return brain.sync_publish(req.project_id, req.device_id, doc_ids=req.doc_ids,
+                                  device_token=x_osiris_device_token)
     except Exception as exc:
         raise _translate(exc) from exc
 
@@ -987,11 +1008,13 @@ def sync_entity_status(project_id: str = Query(..., min_length=1),
 
 @app.post("/sync/import")
 def sync_import(req: SyncImportRequest,
+                x_osiris_device_token: str | None = Header(default=None),
                 brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
     try:
         return brain.sync_import(req.project_id, req.doc_id, req.device_id,
                                  base_revision=req.base_revision,
-                                 op_id=req.op_id, payload=req.payload)
+                                 op_id=req.op_id, payload=req.payload,
+                                 device_token=x_osiris_device_token)
     except SyncConflict as exc:
         raise HTTPException(
             status_code=409,
@@ -1004,11 +1027,13 @@ def sync_import(req: SyncImportRequest,
 
 @app.post("/sync/resolve")
 def sync_resolve(req: SyncResolveRequest,
+                 x_osiris_device_token: str | None = Header(default=None),
                  brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
     try:
         return brain.sync.resolve(req.project_id, req.doc_id, req.device_id,
                                   op_id=req.op_id,
-                                  resolution=req.resolution).to_dict()
+                                  resolution=req.resolution,
+                                  token=x_osiris_device_token).to_dict()
     except Exception as exc:
         raise _translate(exc) from exc
 

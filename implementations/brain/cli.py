@@ -316,6 +316,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--retry", default="", metavar="OP_ID",
                    help="return a conflicted or rejected write to the queue")
     p.add_argument("--discard", default="", metavar="OP_ID")
+    p.add_argument("--issue-token", action="store_true",
+                   help="mint a device token (shown once)")
+    p.add_argument("--revoke-token", action="store_true",
+                   help="revoke the device token")
+    p.add_argument("--device-status", action="store_true",
+                   help="print the device registration and token state")
+    p.add_argument("--device-token", default="",
+                   help="token of the device performing the write")
 
     p = sub.add_parser("sync-entities",
                        help="publish, pull or import project entities as sync documents")
@@ -331,6 +339,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--base", type=int, default=0)
     p.add_argument("--op", default="")
     p.add_argument("--payload", default="", help="JSON body for --import-task")
+    p.add_argument("--device-token", default="",
+                   help="token of the device performing the write")
 
     p = sub.add_parser("scan-secrets",
                        help="scan files for credentials (values are redacted)")
@@ -724,10 +734,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             else:
                 _emit(brain.training_summary(args.athlete, weeks=args.weeks))
         elif args.command == "sync":
-            if args.outbox:
+            device_token = args.device_token or None
+            if args.device_status or args.issue_token or args.revoke_token:
+                if not args.device:
+                    raise SystemExit("--device is required for token operations")
+                if args.issue_token:
+                    _emit(brain.issue_device_token(args.project, args.device))
+                elif args.revoke_token:
+                    _emit(brain.revoke_device_token(args.project, args.device))
+                else:
+                    _emit(brain.sync.device_status(args.device))
+            elif args.outbox:
                 _emit({"pending": brain.outbox.pending(args.device or None)})
             elif args.flush:
-                _emit(brain.outbox.flush(brain.sync, device_id=args.device or None))
+                _emit(brain.outbox.flush(brain.sync, device_id=args.device or None,
+                                         token=device_token))
             elif args.retry:
                 _emit(brain.outbox.retry(args.retry))
             elif args.discard:
@@ -745,12 +766,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             elif args.resolution:
                 _emit(brain.sync.resolve(args.project, args.document, args.device,
                                          op_id=args.op,
-                                         resolution=args.resolution).to_dict())
+                                         resolution=args.resolution,
+                                         token=device_token).to_dict())
             elif args.payload:
                 _emit(brain.sync.apply(
                     args.project, args.document, args.device,
                     base_revision=args.base,
-                    payload=json.loads(args.payload), op_id=args.op).to_dict())
+                    payload=json.loads(args.payload), op_id=args.op,
+                    token=device_token).to_dict())
             else:
                 _emit(brain.sync.register_device(args.device, args.project))
         elif args.command == "sync-entities":
@@ -759,11 +782,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit(brain.sync_import(
                     args.project, args.import_task, args.device,
                     base_revision=args.base, op_id=op_id,
-                    payload=json.loads(args.payload) if args.payload else None))
+                    payload=json.loads(args.payload) if args.payload else None,
+                    device_token=args.device_token or None))
             elif args.publish:
                 if not args.device:
                     raise SystemExit("--device is required to publish")
-                _emit(brain.sync_publish(args.project, args.device))
+                _emit(brain.sync_publish(args.project, args.device,
+                                         device_token=args.device_token or None))
             elif args.status:
                 _emit(brain.sync_entity_status(args.project))
             else:

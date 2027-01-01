@@ -765,10 +765,12 @@ class BrainCore:
         }
 
     def sync_publish(self, project_id: str, device_id: str, *,
-                     doc_ids: Sequence[str] | None = None) -> dict[str, Any]:
+                     doc_ids: Sequence[str] | None = None,
+                     device_token: str | None = None) -> dict[str, Any]:
         """Publish the project's live entities as sync documents."""
         self.store.get_project(project_id)
-        return self.entity_sync.publish(project_id, device_id, doc_ids=doc_ids)
+        return self.entity_sync.publish(project_id, device_id, doc_ids=doc_ids,
+                                        token=device_token)
 
     def sync_entities(self, project_id: str, *,
                       doc_ids: Sequence[str] | None = None) -> dict[str, Any]:
@@ -778,12 +780,33 @@ class BrainCore:
 
     def sync_import(self, project_id: str, doc_id: str, device_id: str, *,
                     base_revision: int, op_id: str,
-                    payload: Any = None) -> dict[str, Any]:
+                    payload: Any = None,
+                    device_token: str | None = None) -> dict[str, Any]:
         """Materialise a client task document; other entities are refused."""
         self.store.get_project(project_id)
         return self.entity_sync.import_document(
             project_id, doc_id, device_id, base_revision=base_revision,
-            op_id=op_id, payload=payload)
+            op_id=op_id, payload=payload, token=device_token)
+
+    def issue_device_token(self, project_id: str, device_id: str, *,
+                           ttl_seconds: int = 30 * 24 * 3600) -> dict[str, Any]:
+        """Mint a device token and record the security event in the audit chain."""
+        self.store.get_project(project_id)
+        issued = self.sync.issue_token(device_id, ttl_seconds=ttl_seconds)
+        self.store.log_event(project_id, "device_token_issued",
+                             {"device_id": device_id,
+                              "expires_at": issued["expires_at"]})
+        return issued
+
+    def revoke_device_token(self, project_id: str, device_id: str) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        result = self.sync.revoke_token(device_id)
+        self.store.log_event(project_id, "device_token_revoked",
+                             {"device_id": device_id})
+        return result
+
+    def device_status(self, device_id: str) -> dict[str, Any]:
+        return self.sync.device_status(device_id)
 
     def sync_entity_status(self, project_id: str) -> dict[str, Any]:
         """Compare live entities with the published documents."""

@@ -7,9 +7,13 @@ revoked device loses write access immediately.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import secrets
 import sqlite3
 from contextlib import contextmanager
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +23,7 @@ MAX_PAYLOAD_BYTES = 256_000
 RESOLUTIONS = ("server", "client")
 OUTBOX_STATES = ("pending", "applied", "conflict", "rejected", "superseded")
 MAX_OUTBOX_ATTEMPTS = 5
+DEFAULT_TOKEN_TTL_SECONDS = 30 * 24 * 3600
 
 
 class SyncConflict(RuntimeError):
@@ -92,7 +97,11 @@ class SyncStore:
                     device_id TEXT PRIMARY KEY,
                     project_id TEXT NOT NULL,
                     registered TEXT NOT NULL,
-                    revoked INTEGER NOT NULL DEFAULT 0
+                    revoked INTEGER NOT NULL DEFAULT 0,
+                    token_hash TEXT,
+                    token_created TEXT,
+                    token_expires REAL NOT NULL DEFAULT 0,
+                    token_revoked INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS sync_ops (
                     op_id TEXT PRIMARY KEY,
@@ -107,6 +116,15 @@ class SyncStore:
                 );
                 """
             )
+            existing = {row["name"] for row in db.execute("PRAGMA table_info(sync_devices)")}
+            for column, definition in (
+                ("token_hash", "TEXT"),
+                ("token_created", "TEXT"),
+                ("token_expires", "REAL NOT NULL DEFAULT 0"),
+                ("token_revoked", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if column not in existing:
+                    db.execute(f"ALTER TABLE sync_devices ADD COLUMN {column} {definition}")
         self._initialized = True
 
     # ------------------------------------------------------------- devices
@@ -132,15 +150,100 @@ class SyncStore:
         return {"device_id": device_id, "revoked": True}
 
     def _check_device(self, db: sqlite3.Connection, device_id: str,
-                      project_id: str) -> None:
-        row = db.execute("SELECT project_id, revoked FROM sync_devices"
-                         " WHERE device_id=?", (device_id,)).fetchone()
+                      project_id: str, token: str | None = None) -> None:
+        row = db.execute(
+            "SELECT project_id, revoked, token_hash, token_expires, token_revoked"
+            " FROM sync_devices WHERE device_id=?", (device_id,)).fetchone()
         if row is None:
             raise PermissionError(f"device {device_id!r} is not registered")
         if row["project_id"] != project_id:
             raise PermissionError(f"device {device_id!r} is bound to another project")
         if row["revoked"]:
             raise PermissionError(f"device {device_id!r} is revoked")
+        if row["token_revoked"]:
+            raise PermissionError(f"device {device_id!r} token is revoked")
+        if row["token_hash"]:
+            self._check_token(device_id, row, token)
+
+    def _check_token(self, device_id: str, row: sqlite3.Row,
+                     token: str | None) -> None:
+        """A device that has a token must present it on every write."""
+        if row["token_revoked"]:
+            raise PermissionError(f"device {device_id!r} token is revoked")
+        if float(row["token_expires"] or 0) <= time.time():
+            raise PermissionError(f"device {device_id!r} token has expired")
+        if not isinstance(token, str) or not token.strip():
+            raise PermissionError(f"device {device_id!r} must present its token")
+        if not hmac.compare_digest(self._token_digest(token), row["token_hash"]):
+            raise PermissionError(f"device {device_id!r} presented a wrong token")
+
+    # -------------------------------------------------------------- tokens
+    @staticmethod
+    def _token_digest(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def issue_token(self, device_id: str, *,
+                    ttl_seconds: int = DEFAULT_TOKEN_TTL_SECONDS) -> dict[str, Any]:
+        """Mint a device token; only its digest is stored, the token is shown once."""
+        if not 60 <= int(ttl_seconds) <= 365 * 24 * 3600:
+            raise ValueError("ttl_seconds must be between 60 and one year")
+        token = secrets.token_urlsafe(32)
+        self.init()
+        with self._connect() as db:
+            row = db.execute("SELECT revoked FROM sync_devices WHERE device_id=?",
+                             (device_id,)).fetchone()
+            if row is None:
+                raise KeyError(device_id)
+            if row["revoked"]:
+                raise PermissionError(f"device {device_id!r} is revoked")
+            expires = time.time() + int(ttl_seconds)
+            db.execute(
+                "UPDATE sync_devices SET token_hash=?, token_created=datetime('now'),"
+                " token_expires=?, token_revoked=0 WHERE device_id=?",
+                (self._token_digest(token), expires, device_id))
+        return {"device_id": device_id, "token": token, "expires_at": expires,
+                "ttl_seconds": int(ttl_seconds)}
+
+    def revoke_token(self, device_id: str) -> dict[str, Any]:
+        self.init()
+        with self._connect() as db:
+            cur = db.execute(
+                "UPDATE sync_devices SET token_hash=NULL, token_revoked=1"
+                " WHERE device_id=?", (device_id,))
+            if cur.rowcount == 0:
+                raise KeyError(device_id)
+        return {"device_id": device_id, "token_revoked": True}
+
+    def verify_token(self, device_id: str, token: str, *,
+                     now: float | None = None) -> bool:
+        if not isinstance(token, str) or not token:
+            return False
+        self.init()
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT revoked, token_hash, token_expires, token_revoked"
+                " FROM sync_devices WHERE device_id=?", (device_id,)).fetchone()
+        if row is None or row["revoked"] or not row["token_hash"]:
+            return False
+        if row["token_revoked"]:
+            return False
+        moment = time.time() if now is None else float(now)
+        if float(row["token_expires"] or 0) <= moment:
+            return False
+        return hmac.compare_digest(self._token_digest(token), row["token_hash"])
+
+    def device_status(self, device_id: str) -> dict[str, Any]:
+        self.init()
+        with self._connect() as db:
+            row = db.execute("SELECT * FROM sync_devices WHERE device_id=?",
+                             (device_id,)).fetchone()
+        if row is None:
+            raise KeyError(device_id)
+        return {"device_id": row["device_id"], "project_id": row["project_id"],
+                "registered": row["registered"], "revoked": bool(row["revoked"]),
+                "token_active": bool(row["token_hash"]) and not row["token_revoked"],
+                "token_expires": row["token_expires"] or None,
+                "token_revoked": bool(row["token_revoked"])}
 
     # ----------------------------------------------------------- documents
     def get(self, project_id: str, doc_id: str) -> dict[str, Any]:
@@ -166,7 +269,8 @@ class SyncStore:
         return [dict(row) for row in rows]
 
     def apply(self, project_id: str, doc_id: str, device_id: str, *,
-              base_revision: int, payload: Any, op_id: str) -> ApplyResult:
+              base_revision: int, payload: Any, op_id: str,
+              token: str | None = None) -> ApplyResult:
         """Apply a write; the same ``op_id`` twice is a no-op."""
         if not doc_id.strip() or not op_id.strip():
             raise ValueError("doc_id and op_id are required")
@@ -176,7 +280,7 @@ class SyncStore:
         self.init()
         conflict: SyncConflict | None = None
         with self._connect() as db:
-            self._check_device(db, device_id, project_id)
+            self._check_device(db, device_id, project_id, token)
             previous = db.execute("SELECT result_revision, status FROM sync_ops"
                                   " WHERE op_id=?", (op_id,)).fetchone()
             if previous is not None:
@@ -220,14 +324,15 @@ class SyncStore:
         raise RuntimeError("unreachable sync state")
 
     def resolve(self, project_id: str, doc_id: str, device_id: str, *,
-                op_id: str, resolution: str) -> ApplyResult:
+                op_id: str, resolution: str,
+                token: str | None = None) -> ApplyResult:
         """Resolve a recorded conflict by keeping the server or client version."""
         if resolution not in RESOLUTIONS:
             raise ValueError(f"resolution must be one of {RESOLUTIONS}")
         self.init()
         resolve_id = f"{op_id}#resolve"
         with self._connect() as db:
-            self._check_device(db, device_id, project_id)
+            self._check_device(db, device_id, project_id, token)
             conflict = db.execute(
                 "SELECT * FROM sync_ops WHERE op_id=? AND project_id=? AND doc_id=?",
                 (op_id, project_id, doc_id)).fetchone()
@@ -364,7 +469,8 @@ class OutboxQueue:
             rows = db.execute(query, params).fetchall()
         return [_outbox_row(row) for row in rows]
 
-    def flush(self, store: SyncStore, *, device_id: str | None = None) -> dict[str, Any]:
+    def flush(self, store: SyncStore, *, device_id: str | None = None,
+              token: str | None = None) -> dict[str, Any]:
         """Try to apply every pending write; never raises for a failed write."""
         applied: list[str] = []
         conflicts: list[str] = []
@@ -375,7 +481,7 @@ class OutboxQueue:
                 result = store.apply(
                     item["project_id"], item["doc_id"], item["device_id"],
                     base_revision=item["base_revision"],
-                    payload=item["payload"], op_id=item["op_id"])
+                    payload=item["payload"], op_id=item["op_id"], token=token)
             except SyncConflict as exc:
                 conflicts.append(item["op_id"])
                 self._update(item["op_id"], "conflict", item["attempts"] + 1,

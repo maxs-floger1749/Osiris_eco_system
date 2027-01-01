@@ -156,7 +156,8 @@ class EntitySync:
     # ------------------------------------------------------------- publish
     def publish(self, project_id: str, device_id: str, *,
                 doc_ids: Iterable[str] | None = None,
-                limit: int = MAX_PUBLISH_DOCUMENTS) -> dict[str, Any]:
+                limit: int = MAX_PUBLISH_DOCUMENTS,
+                token: str | None = None) -> dict[str, Any]:
         """Write changed entities as documents; unchanged ones keep their revision."""
         snapshot = self.snapshot(project_id, limit=limit)
         wanted = set(doc_ids) if doc_ids is not None else None
@@ -173,7 +174,8 @@ class EntitySync:
             revision = int(current["revision"])
             self.sync.apply(project_id, doc_id, device_id,
                             base_revision=revision, payload=payload,
-                            op_id=f"publish:{project_id}:{doc_id}:{revision + 1}")
+                            op_id=f"publish:{project_id}:{doc_id}:{revision + 1}",
+                            token=token)
             published.append(doc_id)
         return {"project_id": project_id, "published": published,
                 "unchanged": unchanged,
@@ -203,7 +205,8 @@ class EntitySync:
     # -------------------------------------------------------------- import
     def import_document(self, project_id: str, doc_id: str, device_id: str, *,
                         base_revision: int, op_id: str,
-                        payload: Any = None) -> dict[str, Any]:
+                        payload: Any = None,
+                        token: str | None = None) -> dict[str, Any]:
         """Create a task from a client document; refuse anything else.
 
         The revision is checked before the store is touched, so a stale base
@@ -241,7 +244,7 @@ class EntitySync:
             idempotency_key=f"sync:{doc_id}")
         result = self.sync.apply(project_id, doc_id, device_id,
                                  base_revision=base_revision, payload=payload,
-                                 op_id=op_id)
+                                 op_id=op_id, token=token)
         return {"doc_id": doc_id, "created": created, "task": task,
                 "sync": result.to_dict()}
 
