@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 import uuid
 from dataclasses import dataclass
@@ -23,7 +24,8 @@ from .catalog import Capability, Catalog
 from .config import BrainConfig
 from .dispatch import Dispatcher, RunReport
 from .fitness import Session as TrainingSession, TrainingJournal
-from .github import GitHubClient, GitHubError, GitHubScope
+from .github import (GitHubClient, GitHubError, GitHubScope,
+                      GitHubTransportError)
 from .guard import build_system_prompt, redact_mapping, requires_approval
 from .memory import BrainMemory
 from .plan import Plan, Planner
@@ -33,8 +35,8 @@ from .sandbox import CommandSandbox
 from .science import Claim, ClaimLedger
 from .resources import ResourceSnapshot, preflight, snapshot
 from .vault import OPEN_ACTION, SEAL_ACTION, VaultClient, VaultError
-from .workspace import (BRANCH_PREFIX, MAX_APPROVED_PATCH_BYTES, DomainWorkspace,
-                        WorkspaceError)
+from .workspace import (BRANCH_PREFIX, MAX_APPROVED_PATCH_BYTES, PUSH_TOKEN_ENV,
+                        DomainWorkspace, WorkspaceError, branch_name)
 from .store import ApprovalRequired, BrainStore, approval_scope
 from .tools import ToolError, ToolRegistry, ToolSpec, verify_argv
 from .ecosystem import (DomainDenied, EcosystemRegistry,
@@ -58,6 +60,20 @@ def _epoch(value: Any) -> float | None:
 # Every approval the Brain opens on the agent's behalf carries this requester, so
 # the gate can refuse to let the same identity approve it (separation of duties).
 AGENT_REQUESTER = "agent"
+
+
+def _repo_from_url(url: str) -> str:
+    """owner/name from a https repository URL, without guessing."""
+    rest = url.split("://", 1)[-1]
+    host, _, path = rest.partition("/")
+    path = path.strip("/")
+    if path.endswith(".git"):
+        path = path[:-4]
+    if not host or path.count("/") != 1:
+        raise GitHubError(
+            f"cannot derive owner/name from {url!r}; a delivery needs a manifest "
+            "repository of the form https://host/owner/name")
+    return path
 
 
 @dataclass
@@ -970,6 +986,157 @@ class BrainCore:
         return {"approval_id": approval_id, "domain": domain, "task_id": task_id,
                 "evidence": evidence}
 
+    def request_delivery(self, project_id: str, domain: str, task_id: str, *,
+                         purpose: str, title: str, source: str | Path | None = None,
+                         patch: str | None = None, message: str | None = None,
+                         body: str = "", base: str | None = None,
+                         push_remote: str | None = None,
+                         approval_id: str = "",
+                         ttl_seconds: int = 86400) -> dict[str, Any]:
+        """Ask a human to approve pushing one branch and opening one pull request.
+
+        The scope fixes the patch, the branch, the base branch, the title and the
+        body, so the approval cannot be pointed at a different change once it is
+        granted. The change may not skip its tests: a delivery is evidence or it
+        is nothing.
+        """
+        self.store.get_project(project_id)
+        manifest = self.ecosystem.get(domain)
+        repo = _repo_from_url(manifest.repository)
+        raw = patch or ""
+        if not purpose.strip():
+            raise ValueError("purpose must be a non-empty string")
+        if not raw.strip():
+            raise ValueError("a delivery needs a patch; there is nothing to deliver")
+        if len(raw.encode("utf-8")) > MAX_APPROVED_PATCH_BYTES:
+            raise ValueError(
+                f"an approved patch is limited to {MAX_APPROVED_PATCH_BYTES} bytes")
+        base_branch = (base or manifest.default_branch).strip()
+        if base_branch != manifest.default_branch:
+            raise ValueError(
+                f"a pull request opens against the default branch "
+                f"{manifest.default_branch!r}, not {base_branch!r}")
+        if not title.strip():
+            raise ValueError("a delivery needs a title for the pull request")
+        remote = (push_remote or "").strip()
+        if remote:
+            if "@" in remote.split("://", 1)[-1].split("/", 1)[0]:
+                raise ValueError("a push remote must not embed credentials")
+            local = remote[len("file://"):] if remote.startswith("file://") else remote
+            if not remote.startswith("https://") and not (
+                    Path(local).is_absolute() and Path(local).exists()):
+                raise ValueError(
+                    "a push remote must be an https URL or an existing absolute path")
+        # Fail before a human is asked to approve something that cannot work.
+        self.github.authorize(project_id, "create_pull_request", repo, write=True)
+        self.ecosystem.check_task(domain, "domain_change", {
+            "domain": domain, "task_id": task_id, "patch": raw,
+            "message": message or "", "source": str(source) if source else "",
+        })
+        head = branch_name(domain, task_id)
+        scope = approval_scope("domain_delivery", "domain_change",
+                               f"{domain}/{task_id}", {
+                                   "domain": domain, "task_id": task_id,
+                                   "source": str(source) if source else "",
+                                   "patch": raw,
+                                   "message": message or "",
+                                   "run_tests": True,
+                                   "keep": False,
+                                   "repository": manifest.repository,
+                                   "push_remote": remote,
+                                   "repo": repo,
+                                   "head": head,
+                                   "base": base_branch,
+                                   "title": title.strip(),
+                                   "body": body or "",
+                               })
+        approval_id = approval_id or f"dl-{domain}-{uuid.uuid4().hex[:8]}"
+        record = self.store.request_approval(project_id, approval_id, scope["action"],
+                                            details=scope, ttl_seconds=ttl_seconds,
+                                            requested_by=AGENT_REQUESTER)
+        return {**record, "details": scope}
+
+    def run_delivery(self, project_id: str, approval_id: str) -> dict[str, Any]:
+        """Push the approved branch and open its pull request, exactly once."""
+        self.store.get_project(project_id)
+        approval = self.store.get_approval(project_id, approval_id)
+        if approval["status"] != "approved":
+            raise ApprovalRequired(f"approval is {approval['status']}, not approved")
+        scope = json.loads(approval["details_json"] or "{}")
+        payload = dict(scope.get("payload") or {})
+        domain = str(payload.get("domain") or "")
+        task_id = str(payload.get("task_id") or "")
+        patch = str(payload.get("patch") or "")
+        if not domain or not task_id or not patch:
+            raise ApprovalRequired("approval does not cover a delivery")
+        if not payload.get("run_tests", False):
+            raise ApprovalRequired("approval skips the declared tests; refusing")
+        repo = str(payload.get("repo") or "")
+        self.github.authorize(project_id, "create_pull_request", repo, write=True)
+        self.store.consume_approval(project_id, approval_id, scope)
+
+        def deliver(workspace: DomainWorkspace,
+                    evidence: dict[str, Any]) -> dict[str, Any]:
+            if not evidence["ok"] or not evidence["tests"]:
+                raise WorkspaceError(
+                    f"{domain}: the change is not verified "
+                    f"(tests_ok={evidence['tests_ok']}); nothing was pushed")
+            token = self._push_token()
+            push = workspace.push(remote=payload.get("push_remote") or None,
+                                  token=token or None)
+            try:
+                pr = self.github.call(project_id, "create_pull_request", repo, {
+                    "title": payload["title"], "head": push["branch"],
+                    "base": payload["base"], "body": payload["body"],
+                })
+            except (GitHubError, GitHubTransportError) as exc:
+                raise WorkspaceError(
+                    f"{domain}: the branch {push['branch']} was pushed to "
+                    f"{push['remote']}, but the pull request was not created: "
+                    f"{exc}") from None
+            if not pr["ok"]:
+                raise WorkspaceError(
+                    f"{domain}: the branch {push['branch']} was pushed to "
+                    f"{push['remote']}, but GitHub answered {pr['status']}")
+            return {"push": push, "pull_request": pr}
+        evidence, delivered = self._with_workspace(
+            project_id, domain, task_id,
+            source=payload.get("source") or None, patch=patch,
+            message=payload.get("message") or None, run_tests=True,
+            keep=False, action=deliver)
+        result = {
+            "approval_id": approval_id, "domain": domain, "task_id": task_id,
+            "evidence": evidence,
+            "push": delivered["push"],
+            "pull_request": {
+                "status": delivered["pull_request"]["status"],
+                "url": str((delivered["pull_request"].get("data") or {})
+                           .get("html_url") or ""),
+                "head": delivered["push"]["branch"],
+                "base": payload["base"],
+            },
+        }
+        self.memory.record_artifact(project_id, task_id, result,
+                                    kind="delivery_evidence")
+        self.store.log_event(project_id, "domain_delivered", {
+            "domain": domain, "task_id": task_id,
+            "branch": result["push"]["branch"],
+            "head_commit": result["push"]["head_commit"],
+            "remote": result["push"]["remote"],
+            "pull_request": result["pull_request"]["url"],
+        })
+        return result
+
+    def _push_token(self) -> str:
+        """The credential a push may use, or an empty string."""
+        token = os.environ.get(PUSH_TOKEN_ENV, "").strip()
+        if token:
+            return token
+        try:
+            return self.github.token()
+        except Exception:
+            return ""
+
     def domain_evidence(self, project_id: str, domain: str, task_id: str, *,
                         source: str | Path | None = None, patch: str | None = None,
                         message: str | None = None, run_tests: bool = True,
@@ -983,6 +1150,18 @@ class BrainCore:
         remote, so delivery stays a human decision. This method records nothing,
         so an agent can call it and let the dispatcher own the result.
         """
+        evidence, _ = self._with_workspace(
+            project_id, domain, task_id, source=source, patch=patch,
+            message=message, run_tests=run_tests, keep=keep,
+            allow_remote=allow_remote)
+        return evidence
+
+    def _with_workspace(self, project_id: str, domain: str, task_id: str, *,
+                        source: str | Path | None = None, patch: str | None = None,
+                        message: str | None = None, run_tests: bool = True,
+                        keep: bool = False, allow_remote: bool | None = None,
+                        action: Any = None) -> tuple[dict[str, Any], Any]:
+        """Run the workspace pipeline and let `action` act while it still exists."""
         self.store.get_project(project_id)
         workspace = self.domain_workspace(domain, task_id, source=source,
                                           allow_remote=allow_remote)
@@ -995,7 +1174,8 @@ class BrainCore:
             evidence["project_id"] = project_id
             evidence["patch_applied"] = bool(applied)
             evidence["kept"] = bool(keep)
-            return evidence
+            extra = action(workspace, evidence) if action is not None else None
+            return evidence, extra
         finally:
             if not keep:
                 workspace.cleanup()

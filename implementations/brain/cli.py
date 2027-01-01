@@ -541,6 +541,28 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run", action="store_true",
                    help="with --queue, run the project queue afterwards")
 
+    p = sub.add_parser("deliver",
+                       help="push an approved branch and open its pull request")
+    p.add_argument("--domain", required=True, metavar="DOMAIN")
+    p.add_argument("--task", required=True, metavar="TASK_ID")
+    p.add_argument("--project", default="",
+                   help="project that owns the GitHub scope and the evidence")
+    p.add_argument("--source", default="", help="local checkout to clone")
+    p.add_argument("--patch", required=True, metavar="FILE",
+                   help="unified diff to deliver")
+    p.add_argument("--message", default="", help="commit message for the patch")
+    p.add_argument("--title", default="", help="pull request title")
+    p.add_argument("--body", default="", help="pull request body")
+    p.add_argument("--base", default="",
+                   help="base branch; defaults to the manifest default branch")
+    p.add_argument("--remote", default="",
+                   help="push target; defaults to the manifest repository")
+    p.add_argument("--purpose", default="deliver a verified domain change")
+    p.add_argument("--approval", default="", metavar="ID",
+                   help="run this already-approved delivery instead of requesting")
+    p.add_argument("--request-only", action="store_true",
+                   help="only create the approval, do not push")
+
     p = sub.add_parser("simulate",
                        help="run end-to-end Brain simulations on temporary databases")
     p.add_argument("--scenario", action="append", default=[],
@@ -607,6 +629,32 @@ def _workspace_command(brain: Any, args: Any) -> None:
         message=args.message or None, run_tests=not args.no_tests,
         keep=args.keep)
     _emit(evidence)
+
+
+def _deliver_command(brain: Any, args: Any) -> None:
+    """Request, then run, the one delivery a human approved."""
+    project = args.project or f"domain-{args.domain}"
+    if project not in {row["project_id"] for row in brain.store.list_projects()}:
+        brain.store.create_project(project, f"{args.domain} domain delivery")
+    if args.approval:
+        _emit(brain.run_delivery(project, args.approval))
+        return
+    patch = Path(args.patch).read_text(encoding="utf-8")
+    if not args.message:
+        raise SystemExit("error: --patch needs a --message for the commit")
+    if not args.title:
+        raise SystemExit("error: a delivery needs --title for the pull request")
+    request = brain.request_delivery(
+        project, args.domain, args.task, purpose=args.purpose,
+        title=args.title, body=args.body, base=args.base or None,
+        source=args.source or None, patch=patch, message=args.message,
+        push_remote=args.remote or None)
+    if args.request_only:
+        _emit(request)
+        return
+    _emit({"request": request,
+           "next": f"approve {request['approval_id']}, then run "
+                   f"deliver --approval {request['approval_id']}"})
 
 
 def _queue_domain_change(brain: Any, project: str, args: Any, patch: str) -> dict:
@@ -914,6 +962,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             _vault_command(brain, args)
         elif args.command == "workspace":
             _workspace_command(brain, args)
+        elif args.command == "deliver":
+            _deliver_command(brain, args)
         elif args.command == "ecosystem":
             if args.register:
                 target = Path(args.register)

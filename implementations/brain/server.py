@@ -373,6 +373,27 @@ class WorkspaceRunRequest(BaseModel):
     approval_id: str = Field(..., min_length=1, max_length=128)
 
 
+class DeliveryRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    domain: str = Field(..., min_length=1, max_length=64)
+    task_id: str = Field(..., min_length=1, max_length=64)
+    purpose: str = Field(..., min_length=4, max_length=500)
+    title: str = Field(..., min_length=3, max_length=200)
+    body: str = Field(default="", max_length=60_000)
+    base: str = Field(default="", max_length=128)
+    source: str = Field(default="", max_length=1024)
+    patch: str = Field(..., min_length=1, max_length=262_144)
+    message: str = Field(default="", max_length=500)
+    push_remote: str = Field(default="", max_length=1024)
+    approval_id: str = Field(default="", max_length=128)
+    ttl_seconds: int = Field(default=86400, ge=60, le=2_592_000)
+
+
+class DeliveryRunRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    approval_id: str = Field(..., min_length=1, max_length=128)
+
+
 class CapabilityTrialRequest(BaseModel):
     project_id: str = Field(..., min_length=1, max_length=128)
     name: str = Field(..., min_length=2, max_length=64)
@@ -855,6 +876,30 @@ def workspace_run(req: WorkspaceRunRequest,
                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
     try:
         return brain.run_domain_workspace(req.project_id, req.approval_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/delivery/request")
+def delivery_request(req: DeliveryRequest,
+                     brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.request_delivery(
+            req.project_id, req.domain, req.task_id, purpose=req.purpose,
+            title=req.title, body=req.body, base=req.base or None,
+            source=req.source or None, patch=req.patch,
+            message=req.message or None,
+            push_remote=req.push_remote or None, approval_id=req.approval_id,
+            ttl_seconds=req.ttl_seconds)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/delivery/run")
+def delivery_run(req: DeliveryRunRequest,
+                 brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.run_delivery(req.project_id, req.approval_id)
     except Exception as exc:
         raise _translate(exc) from exc
 

@@ -16,6 +16,7 @@ import shlex
 import shutil
 import subprocess
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
@@ -32,6 +33,8 @@ _MAX_PATCH_BYTES = 4 * 1024 * 1024
 _MAX_CHANGED_FILES = 500
 _SAFE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _GIT_TIMEOUT_SEC = 120.0
+#: Environment variable a delivery may read a push token from. Never a manifest.
+PUSH_TOKEN_ENV = "OSIRIS_WORKSPACE_PUSH_TOKEN"
 
 
 class WorkspaceError(RuntimeError):
@@ -60,6 +63,16 @@ class TestRun:
             "stdout_sha256": self.stdout_sha256,
             "stderr_sha256": self.stderr_sha256,
         }
+
+
+def _scrub_url(url: str) -> str:
+    """A URL safe to print: no userinfo, no query."""
+    if "://" not in url:
+        return url
+    scheme, rest = url.split("://", 1)
+    host, _, path = rest.partition("/")
+    host = host.rsplit("@", 1)[-1]
+    return f"{scheme}://{host}/{path}".rstrip("/")
 
 
 def _sha(text: str) -> str:
@@ -166,11 +179,12 @@ class DomainWorkspace:
         }
         return env
 
-    def _git(self, *args: str, cwd: Path | None = None) -> str:
+    def _git(self, *args: str, cwd: Path | None = None,
+             env: dict[str, str] | None = None) -> str:
         argv = [self.git, "-c", "core.hooksPath=/dev/null", *args]
         try:
             done = subprocess.run(
-                argv, cwd=str(cwd or self.checkout), env=self._env(),
+                argv, cwd=str(cwd or self.checkout), env=env or self._env(),
                 stdin=subprocess.DEVNULL, capture_output=True,
                 timeout=_GIT_TIMEOUT_SEC, check=False)
         except FileNotFoundError as exc:  # pragma: no cover - git is present in CI
@@ -294,6 +308,114 @@ class DomainWorkspace:
             "ok": not refused and verified and tests_ok is not False,
             "generated_at": self.created_at,
         }
+
+    # ------------------------------------------------------------- delivery
+    def push(self, *, remote: str | None = None, token: str | None = None) -> dict[str, Any]:
+        """Push exactly this branch to exactly one remote, or refuse.
+
+        Delivery is the one irreversible step, so it is narrow on purpose: the
+        refspec names this branch and nothing else, there is no force flag, no
+        tags and no other refs, and the result is verified by asking the remote
+        which commit it now has. The token never reaches argv or a log line: it
+        travels in the environment to a throwaway askpass helper, and every
+        string returned from here is scrubbed.
+        """
+        if self.head_commit() == self.base_commit:
+            raise WorkspaceError(
+                f"{self.manifest.domain}: nothing to push, the branch has no commit")
+        if not self.changed_paths():
+            raise WorkspaceError(
+                f"{self.manifest.domain}: nothing to push, the branch changed no paths")
+        current = self._git("rev-parse", "--abbrev-ref", "HEAD").strip()
+        if current != self.branch:
+            raise WorkspaceError(
+                f"{self.manifest.domain}: refusing to push {current!r}; "
+                f"the workspace owns {self.branch!r} only")
+        if current == self.manifest.default_branch or not current.startswith(
+                BRANCH_PREFIX):
+            raise WorkspaceError(
+                f"{self.manifest.domain}: refusing to push {current!r}; "
+                f"a feature branch starts with {BRANCH_PREFIX!r}")
+
+        url, needs_token = self._push_url(remote)
+        if "@" in url.split("://", 1)[-1].split("/", 1)[0]:
+            raise WorkspaceError(
+                "a push URL must not embed credentials; use " + PUSH_TOKEN_ENV)
+        secret = token if token is not None else os.environ.get(PUSH_TOKEN_ENV, "")
+        secret = secret.strip()
+        if needs_token and not secret:
+            raise WorkspaceError(
+                f"{self.manifest.domain}: {PUSH_TOKEN_ENV} is not set; "
+                "an https push needs a token")
+
+        askpass = None
+        env = self._env()
+        if secret:
+            askpass = self.checkout.parent / f"askpass-{uuid.uuid4().hex[:12]}.sh"
+            askpass.write_text(
+                "#!/bin/sh\n"
+                'case "$1" in\n'
+                '  Username*) printf %s x-access-token ;;\n'
+                '  *) printf %s "$OSIRIS_PUSH_SECRET" ;;\n'
+                "esac\n", encoding="utf-8")
+            askpass.chmod(0o700)
+            env["GIT_ASKPASS"] = str(askpass)
+            env["OSIRIS_PUSH_SECRET"] = secret
+        refspec = f"refs/heads/{self.branch}:refs/heads/{self.branch}"
+        try:
+            output = self._git("push", "--porcelain", "--no-verify", url, refspec,
+                               env=env)
+        except WorkspaceError as exc:
+            raise WorkspaceError(self._scrub(str(exc), secret)) from None
+        finally:
+            if askpass is not None:
+                askpass.unlink(missing_ok=True)
+
+        remote_head = self._scalar("ls-remote", "--heads", url,
+                                   f"refs/heads/{self.branch}")
+        head = self.head_commit()
+        if remote_head != head:
+            raise WorkspaceError(
+                f"{self.manifest.domain}: the remote branch {self.branch!r} is "
+                f"{remote_head or 'missing'}, expected {head}")
+        return {
+            "remote": _scrub_url(url),
+            "branch": self.branch,
+            "head_commit": head,
+            "base_commit": self.base_commit,
+            "verified": True,
+            "output": self._scrub(output.strip()[:500], secret),
+        }
+
+    def _push_url(self, remote: str | None) -> tuple[str, bool]:
+        """Where a push may go, and whether that needs a token."""
+        if remote is None:
+            url = self.manifest.repository
+            if not url.startswith(ALLOWED_REMOTE_SCHEMES):
+                raise WorkspaceError(
+                    f"{self.manifest.domain}: refusing to push to {url!r}; "
+                    f"only {ALLOWED_REMOTE_SCHEMES} remotes are allowed")
+            return url, True
+        candidate = str(remote)
+        if candidate.startswith(ALLOWED_REMOTE_SCHEMES):
+            return candidate, True
+        if candidate.startswith("file://"):
+            candidate = candidate[len("file://"):]
+        path = Path(candidate).expanduser()
+        if not path.is_absolute() or not path.exists():
+            raise WorkspaceError(
+                "an explicit push target must be an https URL or an existing "
+                "absolute path")
+        return str(path.resolve()), False
+
+    def _scalar(self, *args: str, env: dict[str, str] | None = None) -> str:
+        """The first field of the first output line, e.g. a sha from ls-remote."""
+        line = self._git(*args, env=env).strip().split("\n")[0].strip()
+        return line.split()[0] if line.split() else ""
+
+    @staticmethod
+    def _scrub(text: str, secret: str) -> str:
+        return text.replace(secret, "***") if secret else text
 
     def cleanup(self) -> dict[str, Any]:
         removed = self.checkout.exists()

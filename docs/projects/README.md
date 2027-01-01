@@ -132,6 +132,18 @@ normal lease, retry and verification path, and the task result carries the
 branch, both commits and the test verdict. A plan cannot request that kind — a
 model cannot produce a patch — and a `read_only` domain refuses it.
 
+Delivery is its own gated step. `deliver --domain D --task T --patch FILE --title T`
+(or `POST /delivery/request` then `POST /delivery/run`) asks a human to approve one
+push and one pull request. The approval binds the patch, the feature branch
+`osiris/<domain>/<task>`, the base branch (the manifest default branch), the title,
+the body and the push remote, so a granted approval cannot be redirected. When it
+runs, the change must pass its declared tests first; only then is the branch pushed
+and the pull request opened. The push is narrow by construction: one refspec, no
+force, no tags, verified afterwards with `git ls-remote`, and the token is read from
+`OSIRIS_WORKSPACE_PUSH_TOKEN` (falling back to the GitHub connector token) into a
+throwaway askpass helper instead of argv. Nothing in the Brain merges: the merge is
+the human's decision.
+
 Over HTTP a run is a two-step, gated operation, because it edits another
 project's tree:
 

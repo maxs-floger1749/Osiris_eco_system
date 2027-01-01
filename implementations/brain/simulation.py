@@ -1998,7 +1998,7 @@ def scenario_domain_executor(tmp: Path) -> ScenarioResult:
     manifest = tmp / "demo.json"
     manifest.write_text(json.dumps({
         "contract_version": 1, "name": "Demo", "domain": "demo",
-        "repository": "https://example.invalid/demo", "default_branch": "main",
+        "repository": "https://example.invalid/sim/demo", "default_branch": "main",
         "owner": "sim", "license": "", "integration": "adapter",
         "permission_profile": "branch_write",
         "allowed_paths": ["app.py"],
@@ -2050,18 +2050,66 @@ def scenario_domain_executor(tmp: Path) -> ScenarioResult:
     queued_run = brain.run("alpha")
     queued = brain.store.get_task("alpha", "t5")
 
+    # Delivery: one approved push to a bare clone, one pull request, verified.
+    from .github import GitHubClient
+
+    bare = tmp / "repos" / "origin.git"
+    subprocess.run(["git", "clone", "--quiet", "--bare", str(repo), str(bare)],
+                   cwd=tmp, env=env, check=True, capture_output=True)
+    pr_calls: list[dict] = []
+
+    def transport(method, url, body, headers, timeout):
+        pr_calls.append({"method": method, "url": url,
+                         "body": json.loads(body) if body else None})
+        return 201, json.dumps({"html_url": "https://example.invalid/demo/pull/1"}).encode()
+
+    brain.github = GitHubClient(transport=transport,
+                                token_provider=lambda: "ghp_simulation")
+    brain.grant_github("alpha", ["sim/demo"], write=True)
+    delivery_request = brain.request_delivery(
+        "alpha", "demo", "t6", purpose="ship the value", title="Set the value to 2",
+        body="Why: the check wants 2.", source=repo, patch=patch(2),
+        message="value 2 for delivery", push_remote=str(bare))
+    delivery_ungated = None
+    try:
+        brain.run_delivery("alpha", delivery_request["approval_id"])
+    except Exception as exc:  # noqa: BLE001
+        delivery_ungated = type(exc).__name__
+    calls_before_approval = len(pr_calls)
+    brain.store.decide_approval("alpha", delivery_request["approval_id"], True,
+                                decided_by="operator", note="reviewed")
+    delivered = brain.run_delivery("alpha", delivery_request["approval_id"])
+    delivery_replay = None
+    try:
+        brain.run_delivery("alpha", delivery_request["approval_id"])
+    except Exception as exc:  # noqa: BLE001
+        delivery_replay = type(exc).__name__
+    remote_head = subprocess.run(
+        ["git", "--git-dir", str(bare), "rev-parse", "refs/heads/osiris/demo/t6"],
+        env=env, capture_output=True, text=True).stdout.strip()
+
     events = [e["event_type"] for e in brain.store.audit_events("alpha")]
     # hidden entries are the sandbox logs, which must outlive the checkout
     leftovers = sorted(p.name for p in (tmp / "workspaces").glob("*")
                        if not p.name.startswith(".")) \
         if (tmp / "workspaces").is_dir() else []
     artifacts = brain.memory.recall(project_id="alpha", kind="domain_evidence")
+    deliveries = brain.memory.recall(project_id="alpha", kind="delivery_evidence")
 
     result.facts.update({"good": good, "bad": {k: bad[k] for k in
                                               ("ok", "tests_ok", "branch")},
                          "refused": refused, "leftovers": leftovers,
                          "artifacts": len(artifacts), "gated": gated["evidence"],
-                         "ungated": ungated, "replay": replay})
+                         "ungated": ungated, "replay": replay,
+                         "delivery": {"ungated": delivery_ungated,
+                                      "calls_before_approval": calls_before_approval,
+                                      "branch": delivered["push"]["branch"],
+                                      "head": delivered["push"]["head_commit"],
+                                      "remote_head": remote_head,
+                                      "pull_request": delivered["pull_request"]["url"],
+                                      "calls": len(pr_calls),
+                                      "replay": delivery_replay,
+                                      "artifacts": len(deliveries)}})
     result.add("a_workspace_gets_its_own_feature_branch",
                good["branch"] == "osiris/demo/t1" and good["default_branch"] == "main")
     result.add("the_patch_is_committed_on_that_branch",
@@ -2083,6 +2131,21 @@ def scenario_domain_executor(tmp: Path) -> ScenarioResult:
                queued_run["completed"] == 1 and queued["status"] == "completed")
     result.add("the_queued_result_carries_the_feature_branch",
                "osiris/demo/t5" in (queued.get("result") or {}).get("output", ""))
+    delivery = result.facts["delivery"]
+    result.add("a_delivery_waits_for_an_approval",
+               delivery["ungated"] == "ApprovalRequired"
+               and delivery["calls_before_approval"] == 0)
+    result.add("the_approved_delivery_pushes_exactly_the_workspace_branch",
+               delivery["remote_head"] == delivery["head"]
+               and delivery["branch"] == "osiris/demo/t6")
+    result.add("the_pull_request_is_opened_from_the_pushed_branch",
+               delivery["pull_request"] == "https://example.invalid/demo/pull/1"
+               and delivery["calls"] == 1)
+    result.add("a_delivery_is_single_use",
+               delivery["replay"] == "ApprovalRequired" and delivery["calls"] == 1)
+    result.add("the_delivery_evidence_is_in_memory_and_the_audit_chain",
+               delivery["artifacts"] == 1 and "domain_delivered" in events
+               and brain.store.verify_audit_chain())
     return result
 
 
