@@ -58,7 +58,7 @@ decision, and superseding an unknown id are all refused. Read it back with
 | `orchestrator.BrainCore` | Single entry point: projects, goals, runs, approvals, status, export/delete | Bypass the approval gate |
 | `sandbox.CommandSandbox` | Bounded command execution: allowlist, no shell, fresh run directory, scrubbed environment, timeout with process-group kill, output cap, `resource.prlimit` limits (CPU seconds, address space, file size, open files, processes) applied from the parent | Guarantee OS-level isolation (no namespaces, no egress blocking) or run non-allowlisted binaries |
 | `runtime.BrainRuntime` | Bounded cycles over several projects, pause handling, idle skip, failure isolation, cooperative stop; bounded by cycles and wall-clock seconds, stoppable through a stop file or SIGINT/SIGTERM, `status()` for operators, `runtime_started`/`runtime_cycle`/`runtime_stopped` audit events | Retry by itself or bypass the dispatcher |
-| `server` (`fastapi`) | Token-authenticated REST boundary: `/think`, `/projects`, `/goals`, `/run`, `/tasks`, `/tasks/cancel`, `/progress`, `/memory`, `/approvals`, `/spec`, `/metrics`, `/export`, `/tools*`, `/resources`, `/capabilities*`, `/claims*`, `/sync*`, `/projects/{id}/audit`, plus a resumable SSE feed `GET /events` (cursor via `after`/`Last-Event-ID`); domain errors map to 401/403/404/409/422 | Serve without a configured token |
+| `server` (`fastapi`) | Token-authenticated REST boundary: `/think`, `/projects`, `/goals`, `/run`, `/tasks`, `/tasks/cancel`, `/progress`, `/memory`, `/approvals`, `/spec`, `/metrics`, `/export`, `/tools*`, `/resources`, `/capabilities*`, `/claims*`, `/research/*`, `/sync*`, `/projects/{id}/audit`, plus a resumable SSE feed `GET /events` (cursor via `after`/`Last-Event-ID`); domain errors map to 401/403/404/409/422 | Serve without a configured token |
 | `cli` (`python -m implementations.brain`) | Operator surface: init, goal, run, work, status, metrics, tasks, approvals, approve, spec, export, pause, simulate, benchmark, budget, calculate, convert, claim, decisions, decision, scan-secrets, reconcile, catalog, sync, fitness, `--offline` | Talk to the network directly |
 | `benchmark` | Fixed offline capability suite (planning, review, comparison, summary, claim verification) with deterministic quality checks and per-provider scoring | Claim model quality beyond the checks it runs |
 | `economics` | Per-call cost estimation, project budgets, spend reconciliation and quota-stop modelling | Move money or contact a billing API |
@@ -294,6 +294,7 @@ python -m implementations.brain --offline simulate --report-dir /tmp/sim
 | `stress_mixed` | Seed 2026: 25 heterogeneous tasks with random DAG edges under a flaky provider — every task reaches a terminal state, dependency order holds, and a single operator recovery round clears the parked work |
 | `economics` | Budget accounting: spend is attributed per project, the quota stop is explicit, and raising the cap resumes the work |
 | `science_claims` | Temperature conversion with offsets, dimension mismatch rejection, and a claim ledger that keeps facts, calculations and hypotheses distinct |
+| `research` | A brief whose every sourced finding quotes stored source text; a quote that is not in the source is refused, a verified fact needs two sites with different text, a calculation is recomputed, and hypotheses stay out of the evidence |
 | `secret_scan` | A planted token is reported by file and line without its value, `.osiris_data` is never read, and a clean file passes |
 | `device_sync` | Two devices: idempotent retry, stale-base conflict that does not overwrite the server, explicit client resolution, revocation and a complete operation history |
 | `fitness_journal` | Aggregation, personal bests, rejected session kinds, athlete isolation, load band with a medical disclaimer, and CSV export |
@@ -399,6 +400,16 @@ python -m implementations.brain --db /tmp/brain.db budget demo --budget 1.50
 python -m implementations.brain --offline convert 25 degC K
 python -m implementations.brain --offline calculate "10 kg * 9.81 m/s^2" --project demo
 python -m implementations.brain --offline claim demo "Небо синее" --kind fact
+
+# Source-grounded research: the quote is checked against the stored source
+python -m implementations.brain --offline source --project demo \
+    --url https://example.org/arm --file arm.txt --title "Arm spec"
+python -m implementations.brain --offline research --project demo \
+    --question "What does the arm reach?"
+python -m implementations.brain --offline finding --project demo --brief rb-... \
+    --statement "The arm reaches 40 cm." --kind sourced \
+    --quote "reach 40 cm" --cite src-...
+python -m implementations.brain --offline research --project demo --brief rb-... --report
 
 # Secret scanning (values are never printed; exit 1 on any finding).
 # Skip rules are matched against the path relative to the scanned root, so

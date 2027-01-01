@@ -32,6 +32,7 @@ from .guard import build_system_prompt, redact_mapping, requires_approval
 from .memory import BrainMemory
 from .plan import Plan, Planner
 from .report import clarification_questions, progress_report
+from .research import ResearchDesk
 from .router import ModelRouter
 from .sandbox import CommandSandbox
 from .science import Claim, ClaimLedger
@@ -131,6 +132,8 @@ class BrainCore:
         self.memory.init()
         self.claims = ClaimLedger(self.config.sqlite_path)
         self.claims.init()
+        self.research = ResearchDesk(self.claims, self.store)
+        self.research.init()
         self.sync = SyncStore(self.config.sqlite_path,
                               crypto_key=self.config.sync_key)
         self.sync.init()
@@ -866,6 +869,36 @@ class BrainCore:
         return self.claims.add(project_id, Claim(
             text=text, kind=kind, source_url=source_url, source_date=source_date,
             method=method, inputs=tuple(inputs), confidence=confidence))
+
+    def research_source(self, project_id: str, url: str, **kwargs: Any) -> dict[str, Any]:
+        """Keep a source's text so a later quote can be checked against it."""
+        self.store.get_project(project_id)
+        return self.research.add_source(project_id, url, **kwargs)
+
+    def research_sources(self, project_id: str) -> list[dict[str, Any]]:
+        self.store.get_project(project_id)
+        return self.research.sources(project_id)
+
+    def create_research_brief(self, project_id: str, question: str) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        return self.research.create_brief(project_id, question)
+
+    def research_briefs(self, project_id: str) -> list[dict[str, Any]]:
+        self.store.get_project(project_id)
+        return self.research.briefs(project_id)
+
+    def add_research_finding(self, project_id: str, brief_id: str, statement: str,
+                             **kwargs: Any) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        return self.research.add_finding(project_id, brief_id, statement, **kwargs)
+
+    def research_brief(self, project_id: str, brief_id: str) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        return self.research.brief(project_id, brief_id)
+
+    def research_report(self, project_id: str, brief_id: str) -> str:
+        self.store.get_project(project_id)
+        return self.research.report(project_id, brief_id)
 
     def list_claims(self, project_id: str, kind: str | None = None) -> list[dict[str, Any]]:
         self.store.get_project(project_id)

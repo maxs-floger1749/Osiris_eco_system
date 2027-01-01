@@ -57,6 +57,16 @@ class ProjectIsolationTestCase(unittest.TestCase):
         brain.add_spec("alpha", "requirement", "Только stdlib",
                        "приватное требование альфы")
         brain.add_claim("alpha", "Альфа утверждает: 2 + 2 = 4", kind="fact")
+        alpha_source = brain.research_source(
+            "alpha", "https://alpha.test/arm", title="Альфа источник",
+            content="Приватный источник альфы: рука достаёт 40 см.")
+        alpha_brief = brain.create_research_brief("alpha", "Приватный вопрос альфы")
+        brain.add_research_finding(
+            "alpha", alpha_brief["brief_id"], "Рука достаёт 40 см.",
+            kind="sourced", quote="рука достаёт 40 см",
+            cite=[alpha_source["source_id"]])
+        self.alpha_brief = alpha_brief["brief_id"]
+        self.alpha_source = alpha_source["source_id"]
         self.alpha_approval = brain.request_gated_action(
             "alpha", "deploy", {"target": "alpha-only"})["approval_id"]
         brain.sync.register_device("laptop", "alpha")
@@ -86,6 +96,21 @@ class ProjectIsolationTestCase(unittest.TestCase):
         self.assertEqual(self._get("/approvals")["items"], [])
         self.assertEqual(self._get("/claims")["items"], [])
         self.assertEqual(self._get("/sync/documents")["documents"], [])
+
+    def test_beta_sees_no_alpha_research(self):
+        self.assertEqual(self._get("/research/sources")["items"], [])
+        self.assertEqual(self._get("/research/briefs")["items"], [])
+        for path in (f"/research/briefs/{self.alpha_brief}",
+                     f"/research/briefs/{self.alpha_brief}/report"):
+            response = self.client.get(path, headers=HEADERS,
+                                       params={"project_id": "beta"})
+            self.assertEqual(response.status_code, 404, f"{path}: {response.text}")
+        refused = self.client.post(
+            "/research/findings", headers=HEADERS,
+            json={"project_id": "beta", "brief_id": self.alpha_brief,
+                  "statement": "Чужой вывод", "kind": "hypothesis",
+                  "basis": "потому что"})
+        self.assertEqual(refused.status_code, 404, refused.text)
 
     def test_beta_events_exclude_alpha_events(self):
         response = self.client.get("/events", headers=HEADERS,

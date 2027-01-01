@@ -310,6 +310,46 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(accepted.status_code, 200, accepted.text)
         self.assertIn("stop_reason", accepted.json())
 
+    def test_a_research_brief_is_built_and_rendered_over_http(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "api", "name": "Api"})
+        source = self.client.post("/research/sources", headers=HEADERS, json={
+            "project_id": "api", "url": "https://example.org/arm",
+            "title": "Arm", "text": "Prototype arm: reach 40 cm."})
+        self.assertEqual(source.status_code, 200, source.text)
+        source_id = source.json()["source_id"]
+
+        brief = self.client.post("/research/briefs", headers=HEADERS, json={
+            "project_id": "api", "question": "What does the arm reach?"})
+        self.assertEqual(brief.status_code, 200, brief.text)
+        brief_id = brief.json()["brief_id"]
+
+        finding = self.client.post("/research/findings", headers=HEADERS, json={
+            "project_id": "api", "brief_id": brief_id,
+            "statement": "The arm reaches 40 cm.", "kind": "sourced",
+            "quote": "reach 40 cm", "cite": [source_id]})
+        self.assertEqual(finding.status_code, 200, finding.text)
+        self.assertEqual(finding.json()["confidence"], 0.7)
+
+        refused = self.client.post("/research/findings", headers=HEADERS, json={
+            "project_id": "api", "brief_id": brief_id,
+            "statement": "The arm reaches 90 cm.", "kind": "sourced",
+            "quote": "reach 90 cm", "cite": [source_id]})
+        self.assertEqual(refused.status_code, 400, refused.text)
+        self.assertIn("does not appear", refused.json()["detail"])
+
+        body = self.client.get(f"/research/briefs/{brief_id}", headers=HEADERS,
+                               params={"project_id": "api"})
+        self.assertEqual(body.status_code, 200, body.text)
+        self.assertEqual(body.json()["counts"]["sourced"], 1)
+        report = self.client.get(f"/research/briefs/{brief_id}/report",
+                                 headers=HEADERS, params={"project_id": "api"})
+        self.assertEqual(report.status_code, 200, report.text)
+        self.assertIn("> reach 40 cm", report.json()["markdown"])
+        missing = self.client.get("/research/briefs/rb-000000000000",
+                                  headers=HEADERS, params={"project_id": "api"})
+        self.assertEqual(missing.status_code, 404, missing.text)
+
     def test_unknown_project_and_missing_token_are_distinguished(self):
         self.assertEqual(self.client.get(
             "/tasks", headers=HEADERS,

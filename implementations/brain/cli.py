@@ -543,6 +543,35 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run", action="store_true",
                    help="with --queue, run the project queue afterwards")
 
+    p = sub.add_parser("source", help="keep a source's text for quote checking")
+    p.add_argument("--project", required=True)
+    p.add_argument("--url", required=True)
+    p.add_argument("--title", default="")
+    p.add_argument("--kind", default="web")
+    p.add_argument("--file", default=None, help="read the text from this file")
+    p.add_argument("--text", default=None, help="the text itself")
+
+    p = sub.add_parser("research",
+                       help="create, inspect or render a research brief")
+    p.add_argument("--project", required=True)
+    p.add_argument("--question", default="")
+    p.add_argument("--brief", default="")
+    p.add_argument("--report", action="store_true")
+    p.add_argument("--list", action="store_true")
+    p.add_argument("--sources", action="store_true")
+
+    p = sub.add_parser("finding", help="record a finding with its evidence")
+    p.add_argument("--project", required=True)
+    p.add_argument("--brief", required=True)
+    p.add_argument("--statement", required=True)
+    p.add_argument("--kind", default="sourced")
+    p.add_argument("--quote", default="")
+    p.add_argument("--cite", action="append", default=[])
+    p.add_argument("--confidence", type=float, default=None)
+    p.add_argument("--basis", default="")
+    p.add_argument("--expression", default="")
+    p.add_argument("--value", default="")
+
     p = sub.add_parser("ci", help="read the CI result of a delivered commit")
     p.add_argument("--project", required=True)
     p.add_argument("--repo", required=True)
@@ -1025,6 +1054,29 @@ def main(argv: Sequence[str] | None = None) -> int:
             _workspace_command(brain, args)
         elif args.command == "deliver":
             _deliver_command(brain, args)
+        elif args.command == "source":
+            _emit(brain.research_source(
+                args.project, args.url, title=args.title, kind=args.kind,
+                content=args.text, path=args.file))
+        elif args.command == "research":
+            if args.sources:
+                _emit({"sources": brain.research_sources(args.project)})
+            elif args.list:
+                _emit({"briefs": brain.research_briefs(args.project)})
+            elif args.brief:
+                if args.report:
+                    print(brain.research_report(args.project, args.brief))
+                else:
+                    _emit(brain.research_brief(args.project, args.brief))
+            elif args.question:
+                _emit(brain.create_research_brief(args.project, args.question))
+            else:
+                raise ValueError("research needs --question, --brief, --list or --sources")
+        elif args.command == "finding":
+            _emit(brain.add_research_finding(
+                args.project, args.brief, args.statement, kind=args.kind,
+                quote=args.quote, cite=args.cite, confidence=args.confidence,
+                basis=args.basis, expression=args.expression, value=args.value))
         elif args.command == "ci":
             _emit(brain.collect_ci_evidence(args.project, args.repo, args.ref))
         elif args.command == "overlaps":

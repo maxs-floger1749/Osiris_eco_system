@@ -379,21 +379,33 @@ class ClaimLedger:
             )
         self._initialized = True
 
-    def add(self, project_id: str, claim: Claim) -> int:
+    @contextmanager
+    def connection(self) -> Iterator[sqlite3.Connection]:
+        """One transaction, shared with a caller that stores provenance too."""
+        self.init()
+        with self._connect() as db:
+            yield db
+
+    def add_in(self, db: sqlite3.Connection, project_id: str,
+               claim: Claim) -> int:
+        """Insert a claim inside the caller's transaction."""
         issues = claim.problems()
         if issues:
             raise ValueError("; ".join(issues))
+        cur = db.execute(
+            "INSERT INTO science_claims(project_id, text, kind, source_url,"
+            " source_date, method, inputs_json, confidence, created)"
+            " VALUES(?,?,?,?,?,?,?,?,datetime('now'))",
+            (project_id, claim.text.strip()[:4000], claim.kind,
+             claim.source_url.strip(), claim.source_date, claim.method[:2000],
+             json.dumps(list(claim.inputs)), float(claim.confidence)),
+        )
+        return int(cur.lastrowid)
+
+    def add(self, project_id: str, claim: Claim) -> int:
         self.init()
         with self._connect() as db:
-            cur = db.execute(
-                "INSERT INTO science_claims(project_id, text, kind, source_url,"
-                " source_date, method, inputs_json, confidence, created)"
-                " VALUES(?,?,?,?,?,?,?,?,datetime('now'))",
-                (project_id, claim.text.strip()[:4000], claim.kind,
-                 claim.source_url.strip(), claim.source_date, claim.method[:2000],
-                 json.dumps(list(claim.inputs)), float(claim.confidence)),
-            )
-            return int(cur.lastrowid)
+            return self.add_in(db, project_id, claim)
 
     def list(self, project_id: str, kind: str | None = None) -> list[dict[str, Any]]:
         self.init()

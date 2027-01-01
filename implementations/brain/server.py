@@ -436,6 +436,32 @@ class ClaimRequest(BaseModel):
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
+class SourceRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    url: str = Field(..., min_length=1, max_length=1024)
+    title: str = Field(default="", max_length=300)
+    kind: str = Field(default="web", max_length=40)
+    text: str = Field(..., min_length=1, max_length=64 * 1024)
+
+
+class BriefRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    question: str = Field(..., min_length=1, max_length=2000)
+
+
+class FindingRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    brief_id: str = Field(..., min_length=1, max_length=64)
+    statement: str = Field(..., min_length=1, max_length=4000)
+    kind: str = Field(default="sourced", max_length=32)
+    quote: str = Field(default="", max_length=2000)
+    cite: list[str] = Field(default_factory=list, max_length=8)
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    basis: str = Field(default="", max_length=2000)
+    expression: str = Field(default="", max_length=200)
+    value: str = Field(default="", max_length=100)
+
+
 class ClaimVerifyRequest(BaseModel):
     project_id: str = Field(..., min_length=1, max_length=128)
     claim_id: int = Field(..., ge=1)
@@ -834,6 +860,74 @@ def verify_claim(req: ClaimVerifyRequest,
     try:
         return brain.verify_claim(req.project_id, req.claim_id, by=req.by,
                                   evidence=req.evidence)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/research/sources")
+def research_sources(project_id: str = Query(..., min_length=1),
+                     brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"items": brain.research_sources(project_id)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/research/sources")
+def add_research_source(req: SourceRequest,
+                        brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.research_source(req.project_id, req.url, title=req.title,
+                                     kind=req.kind, content=req.text)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/research/briefs")
+def research_briefs(project_id: str = Query(..., min_length=1),
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"items": brain.research_briefs(project_id)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/research/briefs")
+def create_research_brief(req: BriefRequest,
+                          brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.create_research_brief(req.project_id, req.question)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/research/findings")
+def add_research_finding(req: FindingRequest,
+                         brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.add_research_finding(
+            req.project_id, req.brief_id, req.statement, kind=req.kind,
+            quote=req.quote, cite=req.cite, confidence=req.confidence,
+            basis=req.basis, expression=req.expression, value=req.value)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/research/briefs/{brief_id}")
+def research_brief(brief_id: str, project_id: str = Query(..., min_length=1),
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.research_brief(project_id, brief_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/research/briefs/{brief_id}/report")
+def research_report(brief_id: str, project_id: str = Query(..., min_length=1),
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"project_id": project_id, "brief_id": brief_id,
+                "markdown": brain.research_report(project_id, brief_id)}
     except Exception as exc:
         raise _translate(exc) from exc
 
