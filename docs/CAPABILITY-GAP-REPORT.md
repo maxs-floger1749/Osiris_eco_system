@@ -148,10 +148,16 @@ The directory holds `PROTOCOL.md`, `README.md`, `inbox/` and `outbox/`. The
 repository rules forbid reading private inbox/outbox contents, so the protocol was
 not exercised.
 
-## `platform/osirisa` training — blocked
+## `platform/osirisa` training — blocked, dispatch now requires `--yes`
 
 `training/requirements.txt` describes a GPU training stack that is not installed
 and cannot be installed here. `train.jsonl` is present; nothing was trained.
+
+Checking this component on 2027-01-01 exposed a hazard: `bin/osiris-train` ignored
+its arguments, so *any* invocation — including `--help` — dispatched `train.yml`
+on `maxs-floger1749/Osirisisa` and spent CI minutes. The check did exactly that,
+the run was cancelled immediately afterwards, and the script now refuses to
+dispatch without `--yes`, answers `--help`, and offers `--dry-run`.
 
 ## What this report does not claim
 

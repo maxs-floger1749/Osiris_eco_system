@@ -1,9 +1,58 @@
 #!/usr/bin/env bash
+# Dispatch the OSIRISA training workflow.
+#
+# Dispatching is a consequential external action (it spends CI minutes on the
+# training repository), so it only happens when --yes is passed explicitly.
 set -euo pipefail
 
-REPO="maxs-floger1749/Osirisa"
+REPO="maxs-floger1749/Osirisisa"
 RUNNER="${OSIRIS_RUNNER:-github-cpu}"
 STEPS="${OSIRIS_MAX_STEPS:-100}"
+
+usage() {
+  cat <<EOF
+usage: osiris-train [--yes] [--dry-run] [-h|--help]
+
+Dispatches train.yml on $REPO with runner=$RUNNER and max_steps=$STEPS.
+
+  --yes       actually dispatch the workflow
+  --dry-run   print the command that would run, then stop
+  -h, --help  show this message
+
+Environment: OSIRIS_RUNNER (github-cpu|self-hosted-gpu), OSIRIS_MAX_STEPS.
+EOF
+}
+
+confirmed=0
+dry_run=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --yes) confirmed=1 ;;
+    --dry-run) dry_run=1 ;;
+    *) echo "error: unknown argument '$1'" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+case "$RUNNER" in
+  github-cpu|self-hosted-gpu) ;;
+  *) echo "OSIRIS_RUNNER должен быть github-cpu или self-hosted-gpu" >&2; exit 2 ;;
+esac
+
+command_line=(gh workflow run train.yml --repo "$REPO" --ref main
+              -f "runner=$RUNNER" -f "max_steps=$STEPS")
+
+if [ "$dry_run" -eq 1 ]; then
+  printf 'dry run, would execute: %s\n' "${command_line[*]}"
+  exit 0
+fi
+
+if [ "$confirmed" -ne 1 ]; then
+  printf 'refusing to dispatch a training run without --yes\n' >&2
+  printf 'would execute: %s\n' "${command_line[*]}" >&2
+  exit 3
+fi
 
 if ! command -v gh >/dev/null 2>&1; then
   echo "GitHub CLI не установлен. Установи gh и выполни: gh auth login" >&2
@@ -14,13 +63,6 @@ if ! gh auth status >/dev/null 2>&1; then
   exit 1
 fi
 
-case "$RUNNER" in
-  github-cpu|self-hosted-gpu) ;;
-  *) echo "OSIRIS_RUNNER должен быть github-cpu или self-hosted-gpu" >&2; exit 2 ;;
-esac
-
-gh workflow run train.yml --repo "$REPO" --ref main \
-  -f "runner=$RUNNER" \
-  -f "max_steps=$STEPS"
+"${command_line[@]}"
 
 echo "Запуск отправлен в GitHub Actions: https://github.com/$REPO/actions"
