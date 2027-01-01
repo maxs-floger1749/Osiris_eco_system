@@ -350,6 +350,40 @@ class ServerTestCase(unittest.TestCase):
                                   headers=HEADERS, params={"project_id": "api"})
         self.assertEqual(missing.status_code, 404, missing.text)
 
+    def test_a_simulation_run_is_recorded_and_replayed_over_http(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "api", "name": "Api"})
+        adapters = self.client.get("/simulations/adapters", headers=HEADERS)
+        self.assertEqual(adapters.status_code, 200, adapters.text)
+        self.assertIn("schedule",
+                      [item["name"] for item in adapters.json()["items"]])
+
+        run = self.client.post("/simulations", headers=HEADERS, json={
+            "project_id": "api", "adapter": "schedule",
+            "parameters": {"tasks": [{"id": "a", "hours": 2},
+                                     {"id": "b", "hours": 3, "depends_on": ["a"]}]}})
+        self.assertEqual(run.status_code, 200, run.text)
+        body = run.json()
+        self.assertEqual(body["outputs"]["critical_path_hours"], 5.0)
+        self.assertIn("not the world", body["notice"])
+
+        replay = self.client.post(f"/simulations/{body['run_id']}/replay",
+                                  headers=HEADERS,
+                                  json={"project_id": "api", "adapter": "schedule",
+                                        "parameters": {}})
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertTrue(replay.json()["matches"])
+
+        refused = self.client.post("/simulations", headers=HEADERS, json={
+            "project_id": "api", "adapter": "schedule",
+            "parameters": {"tasks": [{"id": "a", "hours": 1,
+                                      "depends_on": ["a"]}]}})
+        self.assertEqual(refused.status_code, 400, refused.text)
+        listed = self.client.get("/simulations", headers=HEADERS,
+                                 params={"project_id": "api"})
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self.assertEqual(listed.json()["summary"]["runs"], 1)
+
     def test_unknown_project_and_missing_token_are_distinguished(self):
         self.assertEqual(self.client.get(
             "/tasks", headers=HEADERS,

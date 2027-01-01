@@ -33,6 +33,7 @@ from .memory import BrainMemory
 from .plan import Plan, Planner
 from .report import clarification_questions, progress_report
 from .research import ResearchDesk
+from .simulation_adapters import SimulationLab
 from .router import ModelRouter
 from .sandbox import CommandSandbox
 from .science import Claim, ClaimLedger
@@ -134,6 +135,7 @@ class BrainCore:
         self.claims.init()
         self.research = ResearchDesk(self.claims, self.store)
         self.research.init()
+        self.simlab = SimulationLab(self.store)
         self.sync = SyncStore(self.config.sqlite_path,
                               crypto_key=self.config.sync_key)
         self.sync.init()
@@ -899,6 +901,23 @@ class BrainCore:
     def research_report(self, project_id: str, brief_id: str) -> str:
         self.store.get_project(project_id)
         return self.research.report(project_id, brief_id)
+
+    def simulation_adapters(self) -> list[dict[str, Any]]:
+        return self.simlab.adapters()
+
+    def run_simulation(self, project_id: str, adapter: str,
+                       parameters: dict[str, Any]) -> dict[str, Any]:
+        """Run a model adapter and keep the run so it can be replayed."""
+        return self.simlab.run(project_id, adapter, parameters)
+
+    def replay_simulation(self, project_id: str, run_id: str) -> dict[str, Any]:
+        return self.simlab.replay(project_id, run_id)
+
+    def simulation_runs(self, project_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        return self.simlab.runs(project_id, limit=limit)
+
+    def simulation_summary(self, project_id: str) -> dict[str, Any]:
+        return self.simlab.summary(project_id)
 
     def list_claims(self, project_id: str, kind: str | None = None) -> list[dict[str, Any]]:
         self.store.get_project(project_id)

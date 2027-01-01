@@ -66,6 +66,9 @@ class ProjectIsolationTestCase(unittest.TestCase):
             kind="sourced", quote="рука достаёт 40 см",
             cite=[alpha_source["source_id"]])
         self.alpha_brief = alpha_brief["brief_id"]
+        alpha_run = brain.run_simulation("alpha", "schedule", {
+            "tasks": [{"id": "alpha-only", "hours": 3}]})
+        self.alpha_run = alpha_run["run_id"]
         self.alpha_source = alpha_source["source_id"]
         self.alpha_approval = brain.request_gated_action(
             "alpha", "deploy", {"target": "alpha-only"})["approval_id"]
@@ -111,6 +114,13 @@ class ProjectIsolationTestCase(unittest.TestCase):
                   "statement": "Чужой вывод", "kind": "hypothesis",
                   "basis": "потому что"})
         self.assertEqual(refused.status_code, 404, refused.text)
+
+    def test_beta_sees_no_alpha_simulation_runs(self):
+        self.assertEqual(self._get("/simulations")["items"], [])
+        replay = self.client.post(
+            f"/simulations/{self.alpha_run}/replay", headers=HEADERS,
+            json={"project_id": "beta", "adapter": "schedule", "parameters": {}})
+        self.assertEqual(replay.status_code, 404, replay.text)
 
     def test_beta_events_exclude_alpha_events(self):
         response = self.client.get("/events", headers=HEADERS,

@@ -1,0 +1,316 @@
+"""Pluggable simulation adapters behind one run/result contract.
+
+A simulation result here is a model output, not evidence about the world. Every
+result carries the parameters it was given, the assumptions it makes and the
+limitations it accepts, and every persisted run can be replayed: the same
+adapter and the same parameters must produce the same outputs, and a replay
+against a newer adapter version reports that it is no longer comparable instead
+of pretending the model did not change.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Protocol, Sequence
+
+from .science import UnitError, evaluate
+
+SCHEMA_VERSION = 1
+REALITY_NOTICE = (
+    "A simulation result describes a model, not the world. It does not"
+    " establish real-world safety, cost or performance, and no physical action"
+    " may be justified by a simulation alone."
+)
+
+
+class SimulationError(ValueError):
+    """A request the adapter cannot honour as asked."""
+
+
+@dataclass(frozen=True)
+class SimulationResult:
+    adapter: str
+    version: str
+    parameters: dict[str, Any]
+    outputs: dict[str, Any]
+    assumptions: tuple[str, ...] = ()
+    limitations: tuple[str, ...] = ()
+    evidence: tuple[dict[str, Any], ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "adapter": self.adapter,
+            "version": self.version,
+            "parameters": dict(self.parameters),
+            "outputs": dict(self.outputs),
+            "assumptions": list(self.assumptions),
+            "limitations": list(self.limitations),
+            "evidence": [dict(item) for item in self.evidence],
+            "notice": REALITY_NOTICE,
+        }
+
+
+class SimulationAdapter(Protocol):
+    name: str
+    version: str
+    required: Sequence[str]
+    optional: Sequence[str]
+
+    def run(self, parameters: dict[str, Any]) -> SimulationResult: ...
+
+
+def _check_parameters(name: str, parameters: dict[str, Any],
+                      required: Sequence[str],
+                      optional: Sequence[str]) -> dict[str, Any]:
+    """Refuse a parameter the model would silently ignore."""
+    if not isinstance(parameters, dict):
+        raise SimulationError(f"{name} needs a parameter object")
+    missing = [key for key in required if key not in parameters]
+    if missing:
+        raise SimulationError(f"{name} needs {', '.join(missing)}")
+    unknown = sorted(set(parameters) - set(required) - set(optional))
+    if unknown:
+        raise SimulationError(
+            f"{name} does not accept {', '.join(unknown)}; it would be ignored,"
+            " and an ignored parameter is a wrong answer")
+    return dict(parameters)
+
+
+class UnitsAdapter:
+    """Recompute an expression with dimensional checking."""
+
+    name = "units"
+    version = "1"
+    required = ("expression", "value")
+    optional = ()
+
+    def run(self, parameters: dict[str, Any]) -> SimulationResult:
+        params = _check_parameters(self.name, parameters, self.required, self.optional)
+        try:
+            computed = evaluate(str(params["expression"]))
+        except UnitError as exc:
+            raise SimulationError(str(exc)) from exc
+        return SimulationResult(
+            adapter=self.name, version=self.version, parameters=params,
+            outputs={"value": computed.value, "unit": computed.unit.symbol,
+                     "expression": str(params["expression"]).strip()},
+            assumptions=("arithmetic follows SI base units",),
+            limitations=("no physical effects, tolerances or measurement error",),
+            evidence=({"kind": "recomputation",
+                       "expression": str(params["expression"]).strip(),
+                       "result": f"{computed.value:g} {computed.unit.symbol}"},),
+        )
+
+
+class BudgetAdapter:
+    """A linear cost model over tokens, tasks and hours."""
+
+    name = "budget"
+    version = "1"
+    required = ("tasks", "tokens_per_task", "price_per_1k_tokens")
+    optional = ("hours_per_task", "hourly_rate")
+
+    def run(self, parameters: dict[str, Any]) -> SimulationResult:
+        params = _check_parameters(self.name, parameters, self.required, self.optional)
+        try:
+            tasks = int(params["tasks"])
+            tokens = float(params["tokens_per_task"])
+            price = float(params["price_per_1k_tokens"])
+            hours = float(params.get("hours_per_task", 0.0) or 0.0)
+            rate = float(params.get("hourly_rate", 0.0) or 0.0)
+        except (TypeError, ValueError) as exc:
+            raise SimulationError("budget parameters must be numbers") from exc
+        if tasks < 0 or tokens < 0 or price < 0 or hours < 0 or rate < 0:
+            raise SimulationError("budget parameters cannot be negative")
+        total_tokens = tasks * tokens
+        model_cost = total_tokens / 1000.0 * price
+        labour_cost = tasks * hours * rate
+        return SimulationResult(
+            adapter=self.name, version=self.version, parameters=params,
+            outputs={"total_tokens": total_tokens,
+                     "model_cost": round(model_cost, 6),
+                     "labour_cost": round(labour_cost, 6),
+                     "total_cost": round(model_cost + labour_cost, 6),
+                     "cost_per_task": round((model_cost + labour_cost) / tasks, 6)
+                     if tasks else 0.0},
+            assumptions=("cost scales linearly with tasks and tokens",
+                         "no retries, queueing or idle time are modelled"),
+            limitations=("provider prices change", "a real invoice includes taxes"
+                         " and minimum charges that this model does not"),
+            evidence=({"kind": "arithmetic",
+                       "inputs": {"tasks": tasks, "tokens_per_task": tokens,
+                                  "price_per_1k_tokens": price}},),
+        )
+
+
+class ScheduleAdapter:
+    """Critical-path duration of a task graph, with a parallel lane count."""
+
+    name = "schedule"
+    version = "1"
+    required = ("tasks",)
+    optional = ("parallel",)
+
+    def run(self, parameters: dict[str, Any]) -> SimulationResult:
+        params = _check_parameters(self.name, parameters, self.required, self.optional)
+        raw_tasks = params["tasks"]
+        if not isinstance(raw_tasks, list) or not raw_tasks:
+            raise SimulationError("schedule needs a non-empty list of tasks")
+        raw_lanes = params.get("parallel", 1)
+        try:
+            lanes = int(1 if raw_lanes is None else raw_lanes)
+        except (TypeError, ValueError) as exc:
+            raise SimulationError("parallel must be a number") from exc
+        if not 1 <= lanes <= 64:
+            raise SimulationError("parallel must be between 1 and 64")
+
+        tasks: dict[str, dict[str, Any]] = {}
+        for item in raw_tasks:
+            if not isinstance(item, dict) or "id" not in item:
+                raise SimulationError("every task needs an id")
+            task_id = str(item["id"])
+            if task_id in tasks:
+                raise SimulationError(f"duplicate task id: {task_id}")
+            try:
+                hours = float(item.get("hours", 1.0))
+            except (TypeError, ValueError) as exc:
+                raise SimulationError(f"hours must be a number: {task_id}") from exc
+            if hours < 0:
+                raise SimulationError(f"hours cannot be negative: {task_id}")
+            depends = item.get("depends_on", []) or []
+            if not isinstance(depends, list):
+                raise SimulationError(f"depends_on must be a list: {task_id}")
+            tasks[task_id] = {"hours": hours,
+                              "depends_on": [str(dep) for dep in depends]}
+        for task_id, task in tasks.items():
+            for dep in task["depends_on"]:
+                if dep not in tasks:
+                    raise SimulationError(f"{task_id} depends on unknown {dep}")
+                if dep == task_id:
+                    raise SimulationError(f"{task_id} depends on itself")
+
+        order = self._topological(tasks)
+        finish: dict[str, float] = {}
+        start: dict[str, float] = {}
+        for task_id in order:
+            ready = max((finish[dep] for dep in tasks[task_id]["depends_on"]),
+                        default=0.0)
+            start[task_id] = ready
+            finish[task_id] = ready + tasks[task_id]["hours"]
+        work = sum(task["hours"] for task in tasks.values())
+        critical = max(finish.values(), default=0.0)
+        # With N lanes the wall clock cannot be shorter than the longest chain
+        # and cannot be shorter than the total work spread over the lanes.
+        wall = max(critical, work / lanes)
+        return SimulationResult(
+            adapter=self.name, version=self.version, parameters=params,
+            outputs={"critical_path_hours": round(critical, 6),
+                     "total_work_hours": round(work, 6),
+                     "wall_clock_hours": round(wall, 6),
+                     "lanes": lanes,
+                     "start": {key: round(value, 6) for key, value in start.items()},
+                     "finish": {key: round(value, 6) for key, value in finish.items()},
+                     "order": order},
+            assumptions=("hours are estimates with no variance",
+                         "a task starts as soon as its dependencies finish",
+                         "lanes are interchangeable and never idle"),
+            limitations=("no calendar, people, review or rework is modelled",
+                         "the wall clock is a lower bound, not a promise"),
+            evidence=({"kind": "graph",
+                       "tasks": len(tasks),
+                       "edges": sum(len(task["depends_on"])
+                                    for task in tasks.values())},),
+        )
+
+    @staticmethod
+    def _topological(tasks: dict[str, dict[str, Any]]) -> list[str]:
+        remaining = {task_id: set(task["depends_on"])
+                     for task_id, task in tasks.items()}
+        order: list[str] = []
+        while remaining:
+            ready = sorted(key for key, deps in remaining.items() if not deps)
+            if not ready:
+                raise SimulationError("the schedule contains a dependency cycle")
+            for task_id in ready:
+                order.append(task_id)
+                remaining.pop(task_id)
+            for deps in remaining.values():
+                deps.difference_update(ready)
+        return order
+
+
+BUILTIN_ADAPTERS = (UnitsAdapter(), BudgetAdapter(), ScheduleAdapter())
+
+
+class SimulationLab:
+    """Run an adapter, persist the run, and replay it later."""
+
+    def __init__(self, store: Any,
+                 adapters: Sequence[SimulationAdapter] = BUILTIN_ADAPTERS) -> None:
+        self.store = store
+        self._adapters: dict[str, SimulationAdapter] = {
+            adapter.name: adapter for adapter in adapters}
+
+    def adapters(self) -> list[dict[str, Any]]:
+        return [{"name": adapter.name, "version": adapter.version,
+                 "required": list(adapter.required),
+                 "optional": list(adapter.optional)}
+                for adapter in sorted(self._adapters.values(),
+                                      key=lambda item: item.name)]
+
+    def adapter(self, name: str) -> SimulationAdapter:
+        adapter = self._adapters.get((name or "").strip())
+        if adapter is None:
+            raise SimulationError(f"unknown adapter {name!r};"
+                                  f" known: {', '.join(sorted(self._adapters))}")
+        return adapter
+
+    def run(self, project_id: str, name: str, parameters: dict[str, Any]) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        adapter = self.adapter(name)
+        result = adapter.run(parameters)
+        record = self.store.record_simulation_run(
+            project_id, adapter=result.adapter, version=result.version,
+            schema_version=SCHEMA_VERSION, parameters=result.parameters,
+            outputs=result.outputs, assumptions=result.assumptions,
+            limitations=result.limitations)
+        payload = result.to_dict()
+        payload["run_id"] = record["run_id"]
+        payload["project_id"] = project_id
+        payload["created"] = record["created"]
+        payload["schema_version"] = SCHEMA_VERSION
+        return payload
+
+    def replay(self, project_id: str, run_id: str) -> dict[str, Any]:
+        """Re-run a recorded run and say honestly whether it still matches."""
+        self.store.get_project(project_id)
+        stored = self.store.get_simulation_run(project_id, run_id)
+        adapter = self.adapter(stored["adapter"])
+        replay = adapter.run(stored["parameters"])
+        comparable = replay.version == stored["adapter_version"]
+        drift = sorted(key for key in set(replay.outputs) | set(stored["outputs"])
+                       if replay.outputs.get(key) != stored["outputs"].get(key))
+        return {
+            "run_id": run_id,
+            "project_id": project_id,
+            "adapter": stored["adapter"],
+            "recorded_version": stored["adapter_version"],
+            "current_version": replay.version,
+            "comparable": comparable,
+            "matches": comparable and not drift,
+            "drift": drift,
+            "outputs": replay.outputs,
+            "notice": REALITY_NOTICE,
+        }
+
+    def runs(self, project_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        self.store.get_project(project_id)
+        return self.store.list_simulation_runs(project_id, limit=limit)
+
+    def summary(self, project_id: str) -> dict[str, Any]:
+        runs = self.runs(project_id, limit=1000)
+        by_adapter: dict[str, int] = {}
+        for run in runs:
+            by_adapter[run["adapter"]] = by_adapter.get(run["adapter"], 0) + 1
+        return {"project_id": project_id, "runs": len(runs),
+                "by_adapter": by_adapter, "adapters": self.adapters(),
+                "notice": REALITY_NOTICE}

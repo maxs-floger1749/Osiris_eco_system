@@ -462,6 +462,12 @@ class FindingRequest(BaseModel):
     value: str = Field(default="", max_length=100)
 
 
+class SimulationRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    adapter: str = Field(..., min_length=1, max_length=64)
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
 class ClaimVerifyRequest(BaseModel):
     project_id: str = Field(..., min_length=1, max_length=128)
     claim_id: int = Field(..., ge=1)
@@ -860,6 +866,39 @@ def verify_claim(req: ClaimVerifyRequest,
     try:
         return brain.verify_claim(req.project_id, req.claim_id, by=req.by,
                                   evidence=req.evidence)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/simulations/adapters")
+def simulation_adapters(brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    return {"items": brain.simulation_adapters()}
+
+
+@app.get("/simulations")
+def simulation_runs(project_id: str = Query(..., min_length=1),
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"items": brain.simulation_runs(project_id),
+                "summary": brain.simulation_summary(project_id)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/simulations")
+def run_simulation(req: SimulationRequest,
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.run_simulation(req.project_id, req.adapter, req.parameters)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/simulations/{run_id}/replay")
+def replay_simulation(run_id: str, req: SimulationRequest,
+                      brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.replay_simulation(req.project_id, run_id)
     except Exception as exc:
         raise _translate(exc) from exc
 

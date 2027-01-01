@@ -12,6 +12,7 @@ import hashlib
 import json
 import sqlite3
 import time
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Sequence
@@ -222,6 +223,18 @@ class BrainStore:
                     value TEXT NOT NULL,
                     updated TEXT NOT NULL,
                     PRIMARY KEY (project_id, key)
+                );
+                CREATE TABLE IF NOT EXISTS brain_simulation_runs (
+                    run_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    adapter TEXT NOT NULL,
+                    adapter_version TEXT NOT NULL,
+                    schema_version INTEGER NOT NULL,
+                    parameters TEXT NOT NULL,
+                    outputs TEXT NOT NULL,
+                    assumptions TEXT NOT NULL DEFAULT '[]',
+                    limitations TEXT NOT NULL DEFAULT '[]',
+                    created TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS brain_approval_votes (
                     approval_id TEXT NOT NULL,
@@ -702,6 +715,71 @@ class BrainStore:
             if cur.rowcount:
                 self._append_event(db, project_id, "context_deleted", {"key": key})
             return cur.rowcount == 1
+
+    def record_simulation_run(self, project_id: str, *, adapter: str, version: str,
+                              schema_version: int, parameters: dict[str, Any],
+                              outputs: dict[str, Any],
+                              assumptions: Sequence[str] = (),
+                              limitations: Sequence[str] = ()) -> dict[str, Any]:
+        """Persist one model run so it can be replayed and compared later."""
+        project_id = _require_id(project_id, "project_id")
+        adapter = _require_id(adapter, "adapter")
+        version = _require_id(version, "version")
+        payloads = {}
+        for label, value in (("parameters", parameters), ("outputs", outputs),
+                             ("assumptions", list(assumptions)),
+                             ("limitations", list(limitations))):
+            try:
+                payloads[label] = json.dumps(value, ensure_ascii=False, sort_keys=True)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"simulation {label} must be JSON-serialisable") from exc
+        if len(payloads["outputs"].encode("utf-8")) > 256 * 1024:
+            raise ValueError("simulation outputs are limited to 256 KiB")
+        run_id = "run-" + uuid.uuid4().hex[:12]
+        created = _iso(time.time())
+        with self._tx() as db:
+            self._assert_project(db, project_id)
+            db.execute(
+                "INSERT INTO brain_simulation_runs(run_id, project_id, adapter,"
+                " adapter_version, schema_version, parameters, outputs, assumptions,"
+                " limitations, created) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (run_id, project_id, adapter, version, int(schema_version),
+                 payloads["parameters"], payloads["outputs"],
+                 payloads["assumptions"], payloads["limitations"], created))
+            self._append_event(db, project_id, "simulation_run_recorded", {
+                "run_id": run_id, "adapter": adapter, "version": version})
+        return {"run_id": run_id, "project_id": project_id, "adapter": adapter,
+                "version": version, "schema_version": int(schema_version),
+                "created": created}
+
+    def _simulation_row(self, row: Any) -> dict[str, Any]:
+        item = dict(row)
+        for key in ("parameters", "outputs", "assumptions", "limitations"):
+            item[key] = json.loads(item[key])
+        return item
+
+    def get_simulation_run(self, project_id: str, run_id: str) -> dict[str, Any]:
+        project_id = _require_id(project_id, "project_id")
+        run_id = _require_id(run_id, "run_id")
+        with self._ro() as db:
+            self._assert_project(db, project_id)
+            row = db.execute(
+                "SELECT * FROM brain_simulation_runs WHERE project_id=? AND run_id=?",
+                (project_id, run_id)).fetchone()
+        if row is None:
+            raise KeyError(run_id)
+        return self._simulation_row(row)
+
+    def list_simulation_runs(self, project_id: str,
+                             limit: int = 50) -> list[dict[str, Any]]:
+        project_id = _require_id(project_id, "project_id")
+        limit = max(1, min(int(limit), 1000))
+        with self._ro() as db:
+            self._assert_project(db, project_id)
+            rows = db.execute(
+                "SELECT * FROM brain_simulation_runs WHERE project_id=?"
+                " ORDER BY created DESC, run_id LIMIT ?", (project_id, limit)).fetchall()
+        return [self._simulation_row(row) for row in rows]
 
     def record_usage(self, project_id: str, provider: str, tokens: int, cost: float,
                      task_id: str | None = None) -> None:

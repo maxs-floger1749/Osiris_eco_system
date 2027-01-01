@@ -29,7 +29,7 @@ python -m pyflakes implementations/brain
 python -m implementations.brain --offline simulate
 ```
 
-Expected: `Ran 817 tests ... OK`, no pyflakes output, and a simulation report with 33
+Expected: `Ran 837 tests ... OK`, no pyflakes output, and a simulation report with 33
 scenarios, `ok: true` and 289 checks, exit code 0. The simulation builds real git
 repositories in a temporary directory, queues work, kills and restarts a worker, pushes
 branches to bare remotes, opens pull requests against a fake transport, and verifies the
@@ -55,6 +55,12 @@ python -m implementations.brain work osiris --interval 5 --cycles 10
 # a task graph across projects: dependencies may cross projects as "beta:t2"
 python -m implementations.brain graph --file nodes.json --run
 python -m implementations.brain graph --status
+
+# a simulation model run (persisted; replay it later to check the model did not move)
+python -m implementations.brain sim --project osiris --adapters
+python -m implementations.brain sim --project osiris --adapter budget \
+    --param tasks=10 --param tokens_per_task=2000 --param price_per_1k_tokens=0.5
+python -m implementations.brain sim --project osiris --replay run-...
 
 # source-grounded research: a quote is checked against the stored source
 python -m implementations.brain source --project osiris --url https://example.org/arm \

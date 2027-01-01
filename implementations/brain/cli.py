@@ -52,6 +52,34 @@ def _brain(args: argparse.Namespace) -> BrainCore:
     return BrainCore(config=replace(config, **changes))
 
 
+def _params(pairs: Sequence[str]) -> dict[str, Any]:
+    """Turn repeated key=value flags into a parameter object."""
+    params: dict[str, Any] = {}
+    for pair in pairs:
+        key, sep, raw = pair.partition("=")
+        key = key.strip()
+        if not sep or not key:
+            raise ValueError(f"expected key=value, got {pair!r}")
+        if key in params:
+            raise ValueError(f"parameter {key!r} was given twice")
+        if raw.startswith("@"):
+            params[key] = json.loads(Path(raw[1:]).read_text(encoding="utf-8"))
+        elif raw[:1] in "[{":
+            params[key] = json.loads(raw)
+        else:
+            params[key] = _scalar(raw)
+    return params
+
+
+def _scalar(raw: str) -> Any:
+    for cast in (int, float):
+        try:
+            return cast(raw)
+        except ValueError:
+            continue
+    return raw
+
+
 def _csv(value: str, default: str = "") -> tuple[str, ...]:
     parts = tuple(part.strip() for part in (value or "").split(",") if part.strip())
     return parts or ((default,) if default else ())
@@ -542,6 +570,16 @@ def build_parser() -> argparse.ArgumentParser:
                    help="enqueue a domain_change task instead of running it now")
     p.add_argument("--run", action="store_true",
                    help="with --queue, run the project queue afterwards")
+
+    p = sub.add_parser("sim", help="run, list or replay a simulation model")
+    p.add_argument("--project", required=True)
+    p.add_argument("--adapter", default="")
+    p.add_argument("--param", action="append", default=[],
+                   help="key=value, or key=@file.json for a JSON value")
+    p.add_argument("--list", action="store_true")
+    p.add_argument("--adapters", action="store_true")
+    p.add_argument("--replay", default="")
+    p.add_argument("--summary", action="store_true")
 
     p = sub.add_parser("source", help="keep a source's text for quote checking")
     p.add_argument("--project", required=True)
@@ -1054,6 +1092,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             _workspace_command(brain, args)
         elif args.command == "deliver":
             _deliver_command(brain, args)
+        elif args.command == "sim":
+            if args.adapters:
+                _emit({"adapters": brain.simulation_adapters()})
+            elif args.summary:
+                _emit(brain.simulation_summary(args.project))
+            elif args.replay:
+                _emit(brain.replay_simulation(args.project, args.replay))
+            elif args.list:
+                _emit({"runs": brain.simulation_runs(args.project)})
+            elif args.adapter:
+                _emit(brain.run_simulation(args.project, args.adapter,
+                                           _params(args.param)))
+            else:
+                raise ValueError("sim needs --adapter, --list, --adapters,"
+                                 " --summary or --replay")
         elif args.command == "source":
             _emit(brain.research_source(
                 args.project, args.url, title=args.title, kind=args.kind,
