@@ -5,6 +5,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 
@@ -15,6 +16,7 @@ from implementations.brain.resources import (  # noqa: E402
     ResourceBlocked,
     ResourceSnapshot,
     _memory_from_proc,
+    _probe_load,
     preflight,
     snapshot,
 )
@@ -96,6 +98,31 @@ class SnapshotTestCase(unittest.TestCase):
     def test_snapshot_of_a_missing_database_reports_zero_bytes(self):
         current = snapshot(pathlib.Path(self.tmp.name) / "absent.db", **_probes())
         self.assertEqual(current.db_bytes, 0)
+
+
+class MissingLoadAverageTestCase(unittest.TestCase):
+    """Android and Windows do not expose ``os.getloadavg``; the Brain must still run."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = pathlib.Path(self.tmp.name) / "brain.db"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_probe_refuses_clearly_when_the_platform_has_no_load_average(self):
+        with mock.patch.object(sys.modules["os"], "getloadavg", None, create=True):
+            with self.assertRaises(OSError):
+                _probe_load()
+
+    def test_snapshot_without_load_average_reports_zero_load(self):
+        probes = _probes(load=0.0)
+        probes.pop("load_probe")
+        with mock.patch.object(sys.modules["os"], "getloadavg", None, create=True):
+            current = snapshot(self.db, **probes)
+        self.assertEqual(current.status, "ok")
+        self.assertEqual(current.load_1m, 0.0)
+        self.assertEqual(current.load_per_cpu, 0.0)
 
 
 class RuntimePreflightTestCase(unittest.TestCase):

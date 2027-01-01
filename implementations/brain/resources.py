@@ -104,12 +104,27 @@ def _memory_from_proc(path: str = "/proc/meminfo") -> tuple[int, int]:
     return fields.get("MemTotal", 0), fields.get("MemAvailable", 0)
 
 
+def _probe_load() -> tuple[float, float, float]:
+    """Read the load average, or refuse on platforms that do not expose it.
+
+    ``os.getloadavg`` is missing on Android (Termux) and Windows, so it must be
+    looked up at call time: as a default argument it aborted the import of this
+    module and, with it, the whole Brain.
+    """
+    probe = getattr(os, "getloadavg", None)
+    if probe is None:
+        raise OSError("load average is unavailable on this platform")
+    return probe()
+
+
 def snapshot(db_path: Path | str, *,
              disk_usage: Callable[[str], tuple[int, int, int]] = shutil.disk_usage,
              memory_probe: Callable[[], tuple[int, int]] = _memory_from_proc,
-             load_probe: Callable[[], tuple[float, float, float]] = os.getloadavg,
+             load_probe: Callable[[], tuple[float, float, float]] | None = None,
              cpu_count: Callable[[], int] = os.cpu_count) -> ResourceSnapshot:
     """Collect one resource snapshot; every probe is replaceable in tests."""
+    if load_probe is None:
+        load_probe = _probe_load
     path = Path(db_path)
     directory = path.parent if path.parent.exists() else Path.cwd()
     total, _used, free = disk_usage(str(directory))
