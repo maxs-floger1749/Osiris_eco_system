@@ -125,7 +125,8 @@ A remote clone needs `OSIRIS_WORKSPACE_ALLOW_REMOTE=1` and an `https://`
 repository. Nothing pushes: a workspace cannot reach a remote, so delivery (a
 branch push, a PR) stays a human decision.
 
-The same work can be queued like any other task: kind `domain_change` with a
+The same work can be queued like any other task, from the CLI
+(`workspace ... --queue [--run]`) or by inserting kind `domain_change` with a
 payload of `domain`, `patch`, `message` and `source`. It then goes through the
 normal lease, retry and verification path, and the task result carries the
 branch, both commits and the test verdict. A plan cannot request that kind — a

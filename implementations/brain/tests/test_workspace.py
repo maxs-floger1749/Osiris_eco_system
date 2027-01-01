@@ -679,6 +679,32 @@ class WorkspaceCliTestCase(unittest.TestCase):
             self.run_cli("workspace", "--domain", "demo", "--task", "t1",
                          "--source", str(self.repo), "--patch", str(patch_file))
 
+    def test_the_workspace_command_can_queue_and_run_the_task(self):
+        patch_file = self.root / "ok.diff"
+        patch_file.write_text("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n"
+                              "-VALUE = 1\n+VALUE = 8\n", encoding="utf-8")
+        self.run_cli("ecosystem", "--register", str(self.manifest))
+        code, queued, err = self.run_cli(
+            "workspace", "--domain", "demo", "--task", "q1",
+            "--source", str(self.repo), "--patch", str(patch_file),
+            "--message", "value 8", "--queue")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((queued["kind"], queued["status"]), ("domain_change", "queued"))
+        code, queued, err = self.run_cli(
+            "workspace", "--domain", "demo", "--task", "q2",
+            "--source", str(self.repo), "--patch", str(patch_file),
+            "--message", "value 8", "--queue", "--run")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(queued["run"]["completed"], 2, queued)
+        self.assertEqual(queued["task"]["status"], "completed")
+        self.assertIn("osiris/demo/q2", queued["task"]["result"]["output"])
+
+    def test_queueing_without_a_patch_is_refused(self):
+        self.run_cli("ecosystem", "--register", str(self.manifest))
+        with self.assertRaises(SystemExit):
+            self.run_cli("workspace", "--domain", "demo", "--task", "q3",
+                         "--source", str(self.repo), "--queue")
+
     def test_a_domain_error_is_a_clean_cli_failure(self):
         self.run_cli("ecosystem", "--register", str(self.manifest))
         code, _, err = self.run_cli("workspace", "--domain", "unknown", "--task", "t1",

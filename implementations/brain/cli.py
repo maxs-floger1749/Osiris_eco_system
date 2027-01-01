@@ -536,6 +536,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="skip the manifest's test commands")
     p.add_argument("--keep", action="store_true",
                    help="keep the checkout instead of removing it")
+    p.add_argument("--queue", action="store_true",
+                   help="enqueue a domain_change task instead of running it now")
+    p.add_argument("--run", action="store_true",
+                   help="with --queue, run the project queue afterwards")
 
     p = sub.add_parser("simulate",
                        help="run end-to-end Brain simulations on temporary databases")
@@ -594,12 +598,35 @@ def _workspace_command(brain: Any, args: Any) -> None:
     project = args.project or f"domain-{args.domain}"
     if project not in {row["project_id"] for row in brain.store.list_projects()}:
         brain.store.create_project(project, f"{args.domain} domain work")
+    if args.queue:
+        _emit(_queue_domain_change(brain, project, args, patch))
+        return
     evidence = brain.run_domain_task(
         project, args.domain, args.task,
         source=args.source or None, patch=patch or None,
         message=args.message or None, run_tests=not args.no_tests,
         keep=args.keep)
     _emit(evidence)
+
+
+def _queue_domain_change(brain: Any, project: str, args: Any, patch: str) -> dict:
+    """Put the same work on the queue, where leases, retries and verification live."""
+    if not patch:
+        raise SystemExit("error: --queue needs --patch to know what to change")
+    payload = {"domain": args.domain, "patch": patch,
+               "message": args.message, "run_tests": not args.no_tests,
+               "keep": args.keep}
+    if args.source:
+        payload["source"] = args.source
+    task = brain.store.add_task(project, args.task, "domain_change",
+                                f"change {args.domain} in a bounded workspace",
+                                payload)
+    queued = {"task_id": task["task_id"], "status": task["status"],
+              "kind": task["kind"], "project_id": project}
+    if args.run:
+        queued["run"] = brain.run(project)
+        queued["task"] = brain.store.get_task(project, args.task)
+    return queued
 
 
 def main(argv: Sequence[str] | None = None) -> int:
