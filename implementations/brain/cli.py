@@ -571,6 +571,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run", action="store_true",
                    help="with --queue, run the project queue afterwards")
 
+    p = sub.add_parser("scenario",
+                       help="run, list or replay an owner-authored scenario file")
+    p.add_argument("--project", required=True)
+    p.add_argument("--file", default=None, help="the scenario JSON file")
+    p.add_argument("--example", action="store_true",
+                   help="write a working example scenario to stdout")
+    p.add_argument("--list", action="store_true")
+    p.add_argument("--replay", default="")
+
     p = sub.add_parser("sim", help="run, list or replay a simulation model")
     p.add_argument("--project", required=True)
     p.add_argument("--adapter", default="")
@@ -1092,6 +1101,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             _workspace_command(brain, args)
         elif args.command == "deliver":
             _deliver_command(brain, args)
+        elif args.command == "scenario":
+            if args.example:
+                from .sim_scenarios import EXAMPLE_SCENARIO
+
+                print(json.dumps(EXAMPLE_SCENARIO, ensure_ascii=False, indent=2))
+            elif args.replay:
+                _emit(brain.replay_scenario(args.project, args.replay))
+            elif args.list:
+                _emit({"runs": brain.scenario_runs(args.project)})
+            elif args.file:
+                _emit(brain.run_scenario(args.project, Path(args.file)))
+            else:
+                raise ValueError("scenario needs --file, --list, --replay or --example")
         elif args.command == "sim":
             if args.adapters:
                 _emit({"adapters": brain.simulation_adapters()})

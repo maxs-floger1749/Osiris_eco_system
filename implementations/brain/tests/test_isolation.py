@@ -69,6 +69,12 @@ class ProjectIsolationTestCase(unittest.TestCase):
         alpha_run = brain.run_simulation("alpha", "schedule", {
             "tasks": [{"id": "alpha-only", "hours": 3}]})
         self.alpha_run = alpha_run["run_id"]
+        alpha_scenario = brain.run_scenario("alpha", {
+            "name": "alpha-only",
+            "steps": [{"id": "a", "adapter": "units",
+                       "parameters": {"expression": "1 m + 1 m", "value": "2 m"}}],
+            "expect": [{"step": "a", "output": "value", "equals": 2.0}]})
+        self.alpha_scenario = alpha_scenario["scenario_run_id"]
         self.alpha_source = alpha_source["source_id"]
         self.alpha_approval = brain.request_gated_action(
             "alpha", "deploy", {"target": "alpha-only"})["approval_id"]
@@ -120,6 +126,13 @@ class ProjectIsolationTestCase(unittest.TestCase):
         replay = self.client.post(
             f"/simulations/{self.alpha_run}/replay", headers=HEADERS,
             json={"project_id": "beta", "adapter": "schedule", "parameters": {}})
+        self.assertEqual(replay.status_code, 404, replay.text)
+
+    def test_beta_sees_no_alpha_scenario_runs(self):
+        self.assertEqual(self._get("/scenarios")["items"], [])
+        replay = self.client.post(
+            f"/scenarios/{self.alpha_scenario}/replay", headers=HEADERS,
+            json={"project_id": "beta", "scenario": {}})
         self.assertEqual(replay.status_code, 404, replay.text)
 
     def test_beta_events_exclude_alpha_events(self):

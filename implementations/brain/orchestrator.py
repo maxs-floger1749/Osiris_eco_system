@@ -33,6 +33,7 @@ from .memory import BrainMemory
 from .plan import Plan, Planner
 from .report import clarification_questions, progress_report
 from .research import ResearchDesk
+from .sim_scenarios import ScenarioRunner
 from .simulation_adapters import SimulationLab
 from .router import ModelRouter
 from .sandbox import CommandSandbox
@@ -136,6 +137,7 @@ class BrainCore:
         self.research = ResearchDesk(self.claims, self.store)
         self.research.init()
         self.simlab = SimulationLab(self.store)
+        self.scenarios = ScenarioRunner(self.store, self.simlab)
         self.sync = SyncStore(self.config.sqlite_path,
                               crypto_key=self.config.sync_key)
         self.sync.init()
@@ -915,6 +917,17 @@ class BrainCore:
 
     def simulation_runs(self, project_id: str, limit: int = 50) -> list[dict[str, Any]]:
         return self.simlab.runs(project_id, limit=limit)
+
+    def run_scenario(self, project_id: str,
+                     source: Any) -> dict[str, Any]:
+        """Run an owner-authored scenario file: steps, then its assertions."""
+        return self.scenarios.run(project_id, source)
+
+    def replay_scenario(self, project_id: str, run_id: str) -> dict[str, Any]:
+        return self.scenarios.replay(project_id, run_id)
+
+    def scenario_runs(self, project_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        return self.scenarios.runs(project_id, limit=limit)
 
     def simulation_summary(self, project_id: str) -> dict[str, Any]:
         return self.simlab.summary(project_id)

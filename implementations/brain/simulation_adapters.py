@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol, Sequence
 
-from .science import UnitError, evaluate
+from .science import UnitError, evaluate, parse_quantity
 
 SCHEMA_VERSION = 1
 REALITY_NOTICE = (
@@ -87,8 +87,17 @@ class UnitsAdapter:
         params = _check_parameters(self.name, parameters, self.required, self.optional)
         try:
             computed = evaluate(str(params["expression"]))
+            declared = parse_quantity(str(params["value"])).canonical()
         except UnitError as exc:
             raise SimulationError(str(exc)) from exc
+        if declared.unit != computed.unit:
+            raise SimulationError(
+                f"the declared value is in {declared.unit.symbol} but the"
+                f" expression gives {computed.unit.symbol}")
+        if abs(declared.value - computed.value) > 1e-9 * max(abs(computed.value), 1e-12):
+            raise SimulationError(
+                f"the declared value {declared.value:g} does not match the"
+                f" recomputed {computed.value:g}")
         return SimulationResult(
             adapter=self.name, version=self.version, parameters=params,
             outputs={"value": computed.value, "unit": computed.unit.symbol,

@@ -384,6 +384,34 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(listed.status_code, 200, listed.text)
         self.assertEqual(listed.json()["summary"]["runs"], 1)
 
+    def test_a_scenario_runs_and_replays_over_http(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "api", "name": "Api"})
+        definition = {
+            "name": "http-demo",
+            "steps": [{"id": "reach", "adapter": "units",
+                       "parameters": {"expression": "40 cm + 5 cm", "value": "45 cm"}}],
+            "expect": [{"step": "reach", "output": "value", "close_to": 0.45}],
+        }
+        run = self.client.post("/scenarios", headers=HEADERS,
+                               json={"project_id": "api", "scenario": definition})
+        self.assertEqual(run.status_code, 200, run.text)
+        body = run.json()
+        self.assertTrue(body["ok"], body["checks"])
+        replay = self.client.post(f"/scenarios/{body['scenario_run_id']}/replay",
+                                  headers=HEADERS,
+                                  json={"project_id": "api", "scenario": {}})
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertTrue(replay.json()["matches"])
+        broken = dict(definition, name="broken", steps=[])
+        refused = self.client.post("/scenarios", headers=HEADERS,
+                                   json={"project_id": "api", "scenario": broken})
+        self.assertEqual(refused.status_code, 400, refused.text)
+        listed = self.client.get("/scenarios", headers=HEADERS,
+                                 params={"project_id": "api"})
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self.assertGreaterEqual(len(listed.json()["items"]), 2)
+
     def test_unknown_project_and_missing_token_are_distinguished(self):
         self.assertEqual(self.client.get(
             "/tasks", headers=HEADERS,

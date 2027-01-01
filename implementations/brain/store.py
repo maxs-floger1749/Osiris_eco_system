@@ -236,6 +236,15 @@ class BrainStore:
                     limitations TEXT NOT NULL DEFAULT '[]',
                     created TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS brain_scenario_runs (
+                    run_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    ok INTEGER NOT NULL,
+                    definition TEXT NOT NULL,
+                    result TEXT NOT NULL,
+                    created TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS brain_approval_votes (
                     approval_id TEXT NOT NULL,
                     voter TEXT NOT NULL,
@@ -780,6 +789,64 @@ class BrainStore:
                 "SELECT * FROM brain_simulation_runs WHERE project_id=?"
                 " ORDER BY created DESC, run_id LIMIT ?", (project_id, limit)).fetchall()
         return [self._simulation_row(row) for row in rows]
+
+    def record_scenario_run(self, project_id: str, *, name: str, ok: bool,
+                            definition: dict[str, Any],
+                            result: dict[str, Any]) -> dict[str, Any]:
+        """Persist a scenario run with the definition, so it can be replayed."""
+        project_id = _require_id(project_id, "project_id")
+        name = _require_id(name, "name")
+        try:
+            definition_json = json.dumps(definition, ensure_ascii=False, sort_keys=True)
+            result_json = json.dumps(result, ensure_ascii=False, sort_keys=True)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("a scenario run must be JSON-serialisable") from exc
+        if len(result_json.encode("utf-8")) > 512 * 1024:
+            raise ValueError("scenario results are limited to 512 KiB")
+        run_id = "scn-" + uuid.uuid4().hex[:12]
+        created = _iso(time.time())
+        with self._tx() as db:
+            self._assert_project(db, project_id)
+            db.execute(
+                "INSERT INTO brain_scenario_runs(run_id, project_id, name, ok,"
+                " definition, result, created) VALUES(?,?,?,?,?,?,?)",
+                (run_id, project_id, name, 1 if ok else 0, definition_json,
+                 result_json, created))
+            self._append_event(db, project_id, "scenario_run_recorded", {
+                "run_id": run_id, "name": name, "ok": bool(ok)})
+        return {"run_id": run_id, "project_id": project_id, "name": name,
+                "ok": bool(ok), "created": created}
+
+    def _scenario_row(self, row: Any) -> dict[str, Any]:
+        item = dict(row)
+        item["ok"] = bool(item["ok"])
+        item["definition"] = json.loads(item["definition"])
+        item["result"] = json.loads(item["result"])
+        return item
+
+    def get_scenario_run(self, project_id: str, run_id: str) -> dict[str, Any]:
+        project_id = _require_id(project_id, "project_id")
+        run_id = _require_id(run_id, "run_id")
+        with self._ro() as db:
+            self._assert_project(db, project_id)
+            row = db.execute(
+                "SELECT * FROM brain_scenario_runs WHERE project_id=? AND run_id=?",
+                (project_id, run_id)).fetchone()
+        if row is None:
+            raise KeyError(run_id)
+        return self._scenario_row(row)
+
+    def list_scenario_runs(self, project_id: str,
+                           limit: int = 50) -> list[dict[str, Any]]:
+        project_id = _require_id(project_id, "project_id")
+        limit = max(1, min(int(limit), 1000))
+        with self._ro() as db:
+            self._assert_project(db, project_id)
+            rows = db.execute(
+                "SELECT run_id, project_id, name, ok, created FROM brain_scenario_runs"
+                " WHERE project_id=? ORDER BY created DESC, run_id LIMIT ?",
+                (project_id, limit)).fetchall()
+        return [dict(row) | {"ok": bool(row["ok"])} for row in rows]
 
     def record_usage(self, project_id: str, provider: str, tokens: int, cost: float,
                      task_id: str | None = None) -> None:
