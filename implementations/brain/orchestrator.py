@@ -33,9 +33,10 @@ from .sandbox import CommandSandbox
 from .science import Claim, ClaimLedger
 from .resources import ResourceSnapshot, preflight, snapshot
 from .vault import OPEN_ACTION, SEAL_ACTION, VaultClient, VaultError
+from .workspace import BRANCH_PREFIX, DomainWorkspace
 from .store import ApprovalRequired, BrainStore, approval_scope
 from .tools import ToolError, ToolRegistry, ToolSpec, verify_argv
-from .ecosystem import (DomainDenied, EcosystemRegistry, ManifestError,
+from .ecosystem import (DomainDenied, EcosystemRegistry,
                         ProjectManifest, load_manifest)
 from .entity_sync import EntitySync
 from .sync import OutboxQueue, SyncStore
@@ -876,6 +877,62 @@ class BrainCore:
 
     def domain_report(self) -> dict[str, Any]:
         return self.ecosystem.report()
+
+    def domain_workspace(self, domain: str, task_id: str, *,
+                         source: str | Path | None = None,
+                         allow_remote: bool | None = None,
+                         branch_prefix: str = BRANCH_PREFIX) -> DomainWorkspace:
+        """A bounded checkout of one domain on a feature branch, or a refusal."""
+        manifest = self.ecosystem.get(domain)
+        allow = (self.config.workspace_allow_remote
+                 if allow_remote is None else bool(allow_remote))
+        allowlist = manifest.test_command_executables() or self.config.sandbox_allowlist
+        sandbox = CommandSandbox(
+            self.config.workspace_dir, allowlist=allowlist,
+            timeout_sec=max(self.config.sandbox_timeout_sec, 60.0),
+            max_output_bytes=self.config.sandbox_max_output_bytes)
+        return DomainWorkspace.prepare(
+            manifest, self.config.workspace_dir, task_id, source=source,
+            branch_prefix=branch_prefix, sandbox=sandbox, allow_remote=allow,
+            timeout_sec=max(self.config.sandbox_timeout_sec, 60.0))
+
+    def run_domain_task(self, project_id: str, domain: str, task_id: str, *,
+                        source: str | Path | None = None, patch: str | None = None,
+                        message: str | None = None, run_tests: bool = True,
+                        keep: bool = False,
+                        allow_remote: bool | None = None) -> dict[str, Any]:
+        """Do one bounded piece of domain work and record the evidence.
+
+        Prepare a checkout, apply a patch the domain policy accepts, commit it on
+        the feature branch, run the declared test commands in the sandbox, and
+        write the evidence to memory and the audit chain. Nothing is pushed: a
+        workspace cannot reach a remote, so delivery stays a human decision.
+        """
+        self.store.get_project(project_id)
+        workspace = self.domain_workspace(domain, task_id, source=source,
+                                          allow_remote=allow_remote)
+        try:
+            applied = workspace.apply_patch(patch) if patch else None
+            if applied and message:
+                applied["head_commit"] = workspace.commit(message)
+            tests = workspace.run_tests() if run_tests else []
+            evidence = workspace.evidence(tests=tests, task_id=task_id)
+            evidence["project_id"] = project_id
+            evidence["patch_applied"] = bool(applied)
+            evidence["kept"] = bool(keep)
+            self.memory.record_artifact(project_id, task_id, evidence,
+                                        kind="domain_evidence")
+            self.store.log_event(project_id, "domain_evidence", {
+                "domain": domain, "task_id": task_id,
+                "branch": evidence["branch"], "ok": evidence["ok"],
+                "changed_paths": evidence["changed_paths"],
+                "tests": len(evidence["tests"]),
+                "head_commit": evidence["head_commit"],
+            })
+            return evidence
+        finally:
+            if not keep:
+                workspace.cleanup()
 
     def check_domain_task(self, domain: str, kind: str,
                           payload: dict[str, Any] | None = None,

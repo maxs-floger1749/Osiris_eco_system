@@ -43,6 +43,8 @@ RECIPROCAL_LICENSES = frozenset({
     "AGPL-3.0", "GPL-2.0", "GPL-3.0", "LGPL-2.1", "LGPL-3.0",
 })
 
+_EXECUTABLE = re.compile(r"^[A-Za-z0-9_.+-]+$")
+
 
 class ManifestError(ValueError):
     """A manifest is malformed or asks for something the roadmap forbids."""
@@ -239,6 +241,25 @@ class ProjectManifest:
             "notes": self.notes,
             "registered_at": self.registered_at,
         }
+
+    def test_command_executables(self) -> tuple[str, ...]:
+        """The bare executables the declared test commands need, and nothing more.
+
+        A workspace builds its sandbox allowlist from this, so a manifest cannot
+        smuggle an interpreter it never declared into a test run.
+        """
+        names: list[str] = []
+        for command in self.test_commands:
+            parts = command.split()
+            if not parts:
+                continue
+            name = parts[0]
+            if any(sep in name for sep in ("/", "\\")) or not _EXECUTABLE.match(name):
+                raise ManifestError(
+                    f"{self.domain}: a test command must start with a bare "
+                    f"executable name, got {command!r}")
+            names.append(name)
+        return tuple(dict.fromkeys(names))
 
     def path_allowed(self, path: str) -> bool:
         candidate = str(path).replace("\\", "/").lstrip("./")

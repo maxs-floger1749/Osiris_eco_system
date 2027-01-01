@@ -200,15 +200,41 @@ class CommandSandbox:
     # ---------------------------------------------------------------- execute
     def run(self, argv: Sequence[str], timeout_sec: float | None = None,
             cwd_subdir: str | None = None) -> CommandResult:
+        """Run in a fresh directory under the workspace, as task commands do."""
+        root = self._resolve_cwd(cwd_subdir)
+        run_dir = root / f"run-{uuid.uuid4().hex[:12]}"
+        run_dir.mkdir(parents=True, exist_ok=False)
+        return self._execute(argv, cwd=run_dir, timeout_sec=timeout_sec, log_dir=run_dir)
+
+    def run_in(self, argv: Sequence[str], cwd: Path,
+               timeout_sec: float | None = None) -> CommandResult:
+        """Run inside an existing directory of the workspace.
+
+        A domain checkout needs its tests to see the repository root, so this
+        variant keeps every other guarantee -- allowlist, scrubbed environment,
+        resource limits, timeout with process-group kill, output cap -- but does
+        not invent a working directory. Logs live outside the checkout so a test
+        run cannot dirty the tree it is testing.
+        """
+        target = Path(cwd).resolve()
+        if target != self.workspace and self.workspace not in target.parents:
+            raise SandboxError("cwd escapes the sandbox workspace")
+        if not target.is_dir():
+            raise SandboxError("cwd must be an existing directory")
+        log_dir = self.workspace / ".sandbox-logs" / f"run-{uuid.uuid4().hex[:12]}"
+        log_dir.mkdir(parents=True, exist_ok=False)
+        return self._execute(argv, cwd=target, timeout_sec=timeout_sec, log_dir=log_dir)
+
+    def _execute(self, argv: Sequence[str], *, cwd: Path,
+                 timeout_sec: float | None, log_dir: Path) -> CommandResult:
         args = self.validate(argv)
         timeout = self.timeout_sec if timeout_sec is None else float(timeout_sec)
         if not 0.1 <= timeout <= 600:
             raise SandboxError("timeout_sec out of range")
-        root = self._resolve_cwd(cwd_subdir)
-        run_dir = root / f"run-{uuid.uuid4().hex[:12]}"
-        run_dir.mkdir(parents=True, exist_ok=False)
-        stdout_path = run_dir / "stdout.txt"
-        stderr_path = run_dir / "stderr.txt"
+        if not log_dir.is_dir():
+            raise SandboxError("log directory must exist")
+        stdout_path = log_dir / "stdout.txt"
+        stderr_path = log_dir / "stderr.txt"
         started = time.monotonic()
         timed_out = False
         exit_code: int | None = None
@@ -216,7 +242,7 @@ class CommandSandbox:
             try:
                 process = subprocess.Popen(
                     args,
-                    cwd=str(run_dir),
+                    cwd=str(cwd),
                     env=self._environment(),
                     stdin=subprocess.DEVNULL,
                     stdout=out,
@@ -243,7 +269,7 @@ class CommandSandbox:
             duration_sec=duration,
             timed_out=timed_out,
             truncated=stdout_truncated or stderr_truncated,
-            cwd=str(run_dir),
+            cwd=str(cwd),
             limits=applied,
         )
 

@@ -1,6 +1,5 @@
 """HTTPS on the API: the material is validated, and a real handshake works."""
 import http.client
-import importlib.util
 import json
 import os
 import shutil

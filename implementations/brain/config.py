@@ -75,6 +75,11 @@ def _token_list_env(name: str) -> tuple[str, ...]:
     return tuple(seen)
 
 
+def _path_env(name: str) -> "Path | None":
+    raw = (os.getenv(name) or "").strip()
+    return Path(raw).expanduser() if raw else None
+
+
 def _allowlist_env(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
     raw = os.getenv(name)
     if raw is None:
@@ -133,6 +138,8 @@ class BrainConfig:
     sandbox_timeout_sec: float = 10.0
     sandbox_max_output_bytes: int = 20_000
     sandbox_root: Path | None = None
+    workspace_root: Path | None = None
+    workspace_allow_remote: bool = False
     offline: bool = False
     max_cost_per_project: float = 0.0
     db_busy_timeout_ms: int = 30000
@@ -218,11 +225,17 @@ class BrainConfig:
             sandbox_timeout_sec=_float_env("OSIRIS_BRAIN_SANDBOX_TIMEOUT", 10.0, 0.1, 600.0),
             sandbox_max_output_bytes=_int_env("OSIRIS_BRAIN_SANDBOX_MAX_OUTPUT",
                                               20_000, 1, 1_000_000),
+            workspace_root=_path_env("OSIRIS_WORKSPACE_ROOT"),
+            workspace_allow_remote=_bool_env("OSIRIS_WORKSPACE_ALLOW_REMOTE", False),
         )
 
     @property
     def sandbox_dir(self) -> Path:
         return Path(self.sandbox_root or (self.sqlite_path.parent / "sandbox"))
+
+    @property
+    def workspace_dir(self) -> Path:
+        return Path(self.workspace_root or (self.sqlite_path.parent / "workspaces"))
 
 def https_files(cert: str | None, key: str | None) -> tuple[str, str] | None:
     """Validate the TLS material for ``server``; None means plain HTTP.

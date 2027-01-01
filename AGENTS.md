@@ -33,6 +33,7 @@ Before making changes, read:
 - Operator entry points that need no server and no network: `python -m implementations.brain --db <path> --offline init|goal|run|work|status|metrics|spec ...`. Command tasks always run inside `implementations/brain/sandbox.py` and only after the `run_command` approval is granted.
 - When adding a Brain feature, extend the existing module and add a test in `implementations/brain/tests/`; do not create parallel stores, routers, or queues.
 - End-to-end proof of Brain behaviour lives in `implementations/brain/simulation.py`: `python -m implementations.brain --offline simulate` must print `"ok": true`. Extend a scenario when you change orchestration behaviour, and keep the negative controls in `tests/test_simulation.py`.
+- Domain work runs in a bounded workspace (`implementations/brain/workspace.py`): `python -m implementations.brain workspace --domain D --task T --source PATH` clones, patches, tests and records evidence. Its tests use real git repositories (`tests/test_workspace.py`); `git` must be installed for them to run.
 
 ## Collaboration rules
 

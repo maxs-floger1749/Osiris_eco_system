@@ -21,6 +21,7 @@ from .deploy import validate_units
 from .release import ReleaseError, release, verify_release
 from .replay import reconcile, reconcile_all
 from .vault import VaultError
+from .workspace import WorkspaceError
 from .config import BrainConfig
 from .benchmark import run_benchmark
 from .catalog import Capability
@@ -520,6 +521,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--envelope", default="", help="envelope JSON file to open")
     p.add_argument("--out", default="", help="write the result to this file")
 
+    p = sub.add_parser("workspace",
+                       help="domain work: a bounded checkout, a patch, tests, evidence")
+    p.add_argument("--domain", required=True, metavar="DOMAIN")
+    p.add_argument("--task", required=True, metavar="TASK_ID")
+    p.add_argument("--project", default="", help="project that receives the evidence")
+    p.add_argument("--source", default="",
+                   help="local checkout to clone; a remote needs "
+                        "OSIRIS_WORKSPACE_ALLOW_REMOTE=1")
+    p.add_argument("--patch", default="", metavar="FILE",
+                   help="unified diff to apply inside the domain policy")
+    p.add_argument("--message", default="", help="commit message for the patch")
+    p.add_argument("--no-tests", action="store_true",
+                   help="skip the manifest's test commands")
+    p.add_argument("--keep", action="store_true",
+                   help="keep the checkout instead of removing it")
+
     p = sub.add_parser("simulate",
                        help="run end-to-end Brain simulations on temporary databases")
     p.add_argument("--scenario", action="append", default=[],
@@ -565,6 +582,24 @@ def _vault_command(brain: Any, args: Any) -> None:
                "plaintext_b64": base64.b64encode(opened["plaintext"]).decode()})
         return
     raise SystemExit("error: pass --status, --request, --in FILE or --envelope FILE")
+
+
+def _workspace_command(brain: Any, args: Any) -> None:
+    """Run one bounded piece of domain work and print its evidence."""
+    patch = ""
+    if args.patch:
+        patch = Path(args.patch).read_text(encoding="utf-8")
+        if not args.message:
+            raise SystemExit("error: --patch needs a --message for the commit")
+    project = args.project or f"domain-{args.domain}"
+    if project not in {row["project_id"] for row in brain.store.list_projects()}:
+        brain.store.create_project(project, f"{args.domain} domain work")
+    evidence = brain.run_domain_task(
+        project, args.domain, args.task,
+        source=args.source or None, patch=patch or None,
+        message=args.message or None, run_tests=not args.no_tests,
+        keep=args.keep)
+    _emit(evidence)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -850,6 +885,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit(brain.sync.register_device(args.device, args.project))
         elif args.command == "vault":
             _vault_command(brain, args)
+        elif args.command == "workspace":
+            _workspace_command(brain, args)
         elif args.command == "ecosystem":
             if args.register:
                 target = Path(args.register)
@@ -981,7 +1018,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:  # pragma: no cover - argparse enforces the command list
             parser.error("unknown command")
     except (ValueError, KeyError, PermissionError, RouterError,
-            BackupError, VaultError) as exc:
+            BackupError, VaultError, WorkspaceError) as exc:
         detail = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
         print(f"error: {detail}", file=sys.stderr)
         return 2

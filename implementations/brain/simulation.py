@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import platform
+import shutil
+import subprocess
 import sqlite3
 import tempfile
 import threading
@@ -1968,6 +1971,89 @@ def _counts(db: Path) -> dict[str, int]:
     return counts
 
 
+def scenario_domain_executor(tmp: Path) -> ScenarioResult:
+    """The Brain edits another project only in a bounded workspace, with evidence.
+
+    A real git repository, a real patch, a real test that fails before the patch
+    and passes after it: this is the executor the ecosystem needs, proven on a
+    fixture instead of on somebody else's source.
+    """
+    result = ScenarioResult("domain_executor")
+    if not shutil.which("git"):
+        result.facts["skipped"] = "git is not installed"
+        return result
+    repo = tmp / "repos" / "demo"
+    repo.mkdir(parents=True)
+    env = dict(os.environ, GIT_AUTHOR_NAME="Sim", GIT_AUTHOR_EMAIL="sim@sim.invalid",
+               GIT_COMMITTER_NAME="Sim", GIT_COMMITTER_EMAIL="sim@sim.invalid")
+    (repo / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo / "check.py").write_text(
+        "import app\nassert app.VALUE == 2, app.VALUE\nprint('ok')\n",
+        encoding="utf-8")
+    for argv in (("init", "--quiet", "-b", "main"), ("add", "--all"),
+                 ("commit", "--quiet", "-m", "initial")):
+        subprocess.run(["git", *argv], cwd=repo, env=env, check=True,
+                       capture_output=True)
+
+    manifest = tmp / "demo.json"
+    manifest.write_text(json.dumps({
+        "contract_version": 1, "name": "Demo", "domain": "demo",
+        "repository": "https://example.invalid/demo", "default_branch": "main",
+        "owner": "sim", "license": "", "integration": "adapter",
+        "permission_profile": "branch_write",
+        "allowed_paths": ["app.py"],
+        "test_commands": ["python check.py"],
+    }), encoding="utf-8")
+    brain = _brain(tmp / "domain.db")
+    brain.register_domain(manifest)
+    brain.ensure_project("alpha", "Alpha")
+
+    def patch(value: int) -> str:
+        return ("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n"
+                f"-VALUE = 1\n+VALUE = {value}\n")
+
+    good = brain.run_domain_task("alpha", "demo", "t1", source=repo,
+                                 patch=patch(2), message="value 2")
+    bad = brain.run_domain_task("alpha", "demo", "t2", source=repo,
+                                patch=patch(3), message="value 3")
+    refused = None
+    try:
+        brain.run_domain_task("alpha", "demo", "t3", source=repo,
+                              patch=("--- a/check.py\n+++ b/check.py\n@@ -1,3 +1,3 @@\n"
+                                     " import app\n-assert app.VALUE == 2, app.VALUE\n"
+                                     "+assert True\n print('ok')\n"),
+                              message="weaken the check")
+    except Exception as exc:  # noqa: BLE001 - the refusal type is asserted below
+        refused = f"{type(exc).__name__}: {exc}"
+
+    events = [e["event_type"] for e in brain.store.audit_events("alpha")]
+    # hidden entries are the sandbox logs, which must outlive the checkout
+    leftovers = sorted(p.name for p in (tmp / "workspaces").glob("*")
+                       if not p.name.startswith(".")) \
+        if (tmp / "workspaces").is_dir() else []
+    artifacts = brain.memory.recall(project_id="alpha", kind="domain_evidence")
+
+    result.facts.update({"good": good, "bad": {k: bad[k] for k in
+                                              ("ok", "tests_ok", "branch")},
+                         "refused": refused, "leftovers": leftovers,
+                         "artifacts": len(artifacts)})
+    result.add("a_workspace_gets_its_own_feature_branch",
+               good["branch"] == "osiris/demo/t1" and good["default_branch"] == "main")
+    result.add("the_patch_is_committed_on_that_branch",
+               good["patch_applied"] and good["head_commit"] != good["base_commit"]
+               and good["changed_paths"] == ["app.py"])
+    result.add("the_declared_test_passes_after_the_patch", good["tests_ok"] is True)
+    result.add("a_wrong_patch_fails_the_test_and_the_evidence_says_so",
+               bad["tests_ok"] is False and bad["ok"] is False)
+    result.add("a_patch_outside_the_manifest_is_refused",
+               refused is not None and "paths outside" in refused)
+    result.add("evidence_is_in_memory_and_the_audit_chain",
+               len(artifacts) == 2 and "domain_evidence" in events
+               and brain.store.verify_audit_chain())
+    result.add("the_checkout_is_cleaned_up", leftovers == [])
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -2000,6 +2086,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "github_governance": scenario_github_governance,
     "worker_pool": scenario_worker_pool,
     "approval_quorum": scenario_approval_quorum,
+    "domain_executor": scenario_domain_executor,
 }
 
 

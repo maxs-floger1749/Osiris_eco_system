@@ -68,7 +68,7 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 ### E. Simulation Engine
 - [~] IN PROGRESS — Define a pluggable simulation interface and reproducible run format. Partial: `implementations/brain/simulation.py` defines `ScenarioResult`/`Check` plus `run_scenario`/`run_all` and a JSON report with `ok`, per-check evidence and facts; scenarios are deterministic and use temporary SQLite databases. Evidence: `tests/test_simulation.py`. Remaining: a persisted, versioned run manifest and replay of recorded runs.
 - [x] COMPLETE (2026-12-31) — Add software/code sandbox simulation and test workflows. Evidence: the `approval_gate` scenario proves nothing executes before approval, that denial executes nothing, and that an approved command runs once inside `sandbox.CommandSandbox` with captured output; the `verification_rejects` scenario proves stub output never reaches memory; `tests/test_simulation.py` includes a negative control that fails the parallel check when the dispatcher is forced to serial.
-- [~] IN PROGRESS — Add project/scenario simulation. Partial: 31 scenarios (`greenfield`, `diamond_parallel`, `provider_outage`, `approval_gate`, `crash_recovery`, `multi_project`, `quota`, `verification_rejects`, `restart_continuity`, `stress_mixed`, `collaboration`, `model_benchmark`, `economics`, `science_claims`, `secret_scan`, `device_sync`, `fitness_journal`, `capability_trial`, `backup_restore`, `sync_outbox`, `capability_discovery`, `tool_registry`, `resource_gate`, `github_governance`, `worker_pool`, `approval_quorum`, `repair_loop`, `audit_reconcile`, `runtime_controls`, `unattended_scope`) assert 259 invariants over the real Brain. Remaining: user-authored scenario definitions and domain (non-Brain) project simulation.
+- [~] IN PROGRESS — Add project/scenario simulation. Partial: 32 scenarios (`greenfield`, `diamond_parallel`, `provider_outage`, `approval_gate`, `crash_recovery`, `multi_project`, `quota`, `verification_rejects`, `restart_continuity`, `stress_mixed`, `collaboration`, `model_benchmark`, `economics`, `science_claims`, `secret_scan`, `device_sync`, `fitness_journal`, `capability_trial`, `backup_restore`, `sync_outbox`, `capability_discovery`, `tool_registry`, `resource_gate`, `github_governance`, `worker_pool`, `approval_quorum`, `repair_loop`, `audit_reconcile`, `runtime_controls`, `unattended_scope`, `domain_executor`) assert 272 invariants over the real Brain, and `domain_executor` simulates a non-Brain project: a real git repository, a real patch and a real test that fails before it and passes after. Remaining: user-authored scenario definitions.
 - [ ] NOT STARTED — Integrate physics and engineering solvers where appropriate.
 - [ ] NOT STARTED — Add robotics kinematics, dynamics, collision, and navigation simulation.
 - [ ] NOT STARTED — Explore material/thermal/fluid simulation adapters.
@@ -433,7 +433,7 @@ The owner clarified that TITAN and RSLN are to be brought under the overall OSIR
 #### New workstream — TITAN project coordination and integration
 - [x] COMPLETE (2027-01-01) — Read-only inventory of `maxs-floger1749/TitanOS`: default branch, active branches, open PRs, README, architecture, modules, tests, license and dependency state. Evidence: [TITAN-INVENTORY.md](projects/TITAN-INVENTORY.md) — JavaScript, single `rsl-v6/` app, branches `main` and `improvements/baseline-2026`, one open PR, **no licence declared**, no test suite. Read through the GitHub API only; no clone, no write.
 - [ ] NOT STARTED — Confirm the owner's intended TITAN scope and explicitly document permitted OSINT sources, collection limits, privacy constraints and prohibited capabilities.
-- [~] IN PROGRESS — Define a stable project interface for Brain coordination: project manifest, task intake, status/evidence reporting and artifact references. **Partial:** manifest schema, registry and task intake are implemented and enforced (`implementations/brain/ecosystem.py`, `projects/titan/osiris.project.json`, [docs/projects/README.md](projects/README.md)); status and evidence reporting reuse the existing per-project audit trail and have no domain dimension yet, and artifact references are not domain-scoped.
+- [~] IN PROGRESS — Define a stable project interface for Brain coordination: project manifest, task intake, status/evidence reporting and artifact references. **Partial:** manifest schema, registry and task intake are implemented and enforced (`implementations/brain/ecosystem.py`, `projects/titan/osiris.project.json`, [docs/projects/README.md](projects/README.md)); evidence now carries the domain: `BrainCore.run_domain_task` writes a `domain_evidence` memory artifact and a `domain_evidence` audit event naming the domain, branch, base/head commit, changed paths and the result of every declared test command (`implementations/brain/workspace.py`). Remaining: a task's own result record still has no `domain` column, so the report cannot group all evidence by domain, and artifact references are not domain-scoped.
 - [ ] NOT STARTED — Define a safe OSIRIS↔TITAN integration contract (API/events/data schema/authentication) without coupling Brain to TITAN internals.
 - [ ] NOT STARTED — Create a branch/PR operating protocol for TITAN agents; protect `main` and require CI plus review before merge.
 - [ ] NOT STARTED — Build and validate one bounded, non-sensitive OSINT workflow with provenance, source timestamps, confidence and reproducible output.
@@ -452,8 +452,8 @@ The owner clarified that TITAN and RSLN are to be brought under the overall OSIR
 
 #### New workstream — Brain-led multi-repository development
 - [x] COMPLETE (2027-01-01) — Define a project registry for OSIRIS, TITAN and RSLN with repository URL, default branch, allowed paths, owner, build/test commands and permission profile. Evidence: `implementations/brain/ecosystem.py` (`ProjectManifest`, `DomainPolicy`, `EcosystemRegistry`), manifests `projects/{osiris,titan,rsln}/osiris.project.json`, CLI `ecosystem`, routes `GET/POST /ecosystem/domains` and `POST /ecosystem/check`, `goal --domain`. Loader rules are enforced, not advisory: an unlicensed tree cannot be vendored, `full` needs the owner's approval, allowed paths must stay inside the repository, and `contract_version` must match. Tests: `tests/test_ecosystem.py` (48).
-- [ ] NOT STARTED — Define provider-neutral executor adapter(s), initially including OpenHands, with explicit per-task repository and branch scope.
-- [~] IN PROGRESS — Require isolated feature branches, bounded workspaces, no direct agent writes to `main`, and PR-based delivery. **Partial:** the domain policy refuses `branch: <default>` and `writes_to_main` for every task, and the dispatcher blocks a task that tries anyway; bounded workspaces and PR-based delivery are not enforced because there is no executor that clones a domain yet.
+- [~] IN PROGRESS — Define provider-neutral executor adapter(s), initially including OpenHands, with explicit per-task repository and branch scope. **Partial:** `implementations/brain/workspace.py` is the executor's bounded primitive, independent of any provider: `DomainWorkspace.prepare` clones a local checkout (a remote needs `OSIRIS_WORKSPACE_ALLOW_REMOTE=1` and an `https://` URL), creates exactly one `osiris/<domain>/<task>` branch, `apply_patch` refuses any path outside the manifest policy and reverts, `commit` writes on the feature branch, `run_tests` runs the manifest's `test_commands` through the sandbox (no shell, allowlist built from the declared executables) inside the checkout, and `evidence` reports domain, branch, commits, changed paths and per-command output hashes. `BrainCore.run_domain_task` composes it end to end and records the evidence. CLI `workspace --domain/--task/--source/--patch/--message/--no-tests/--keep`. Tests: `tests/test_workspace.py` (27, real git repositories) and scenario `domain_executor` (7 checks). Remaining: no OpenHands adapter, no push, no PR creation — delivery is still manual.
+- [~] IN PROGRESS — Require isolated feature branches, bounded workspaces, no direct agent writes to `main`, and PR-based delivery. **Partial:** the domain policy refuses `branch: <default>` and `writes_to_main` for every task, and the dispatcher blocks a task that tries anyway. Bounded workspaces are now enforced in code: a workspace is a throwaway clone, the branch is generated as `osiris/<domain>/<task>` with both parts validated against `^[a-z0-9][a-z0-9._-]{0,63}$`, preparing it fails if the generated branch equals the manifest default branch or if the profile is `read_only`, `apply_patch` reverts anything outside `allowed_paths` or larger than 4 MiB / 500 files, and the checkout is deleted unless `--keep`. Remaining: nothing pushes a branch or opens a PR, so PR-based delivery is still a human step.
 - [ ] NOT STARTED — Add cross-repository task graph, dependency tracking, shared decision log and project-specific persistent context.
 - [ ] NOT STARTED — Add PR/diff/CI evidence collection, overlap detection, conflict reporting and human approval gates for merges.
 - [ ] NOT STARTED — Add resumable long-running task orchestration, budget/time limits, cancellation, retries and audit logs.
@@ -554,7 +554,7 @@ Evidence (commands actually run on 2026-12-31, Python 3.13):
   → `Ran 504 tests ... OK`.
 - `python -m pyflakes implementations/brain` → no findings.
 - `python -m implementations.brain --offline simulate` → `ok: true`,
-  31 scenarios, 265 checks passed, exit 0.
+  32 scenarios, 272 checks passed, exit 0.
 - `python -m implementations.brain --offline verify-run <report-dir>` → `ok: true`.
 - `python -m implementations.brain --offline scan-secrets .` → `ok: true`,
   439 files scanned, 0 findings.
@@ -688,7 +688,7 @@ Fourteenth round, standard library only (plus the optional fastapi/uvicorn extra
   spellings are accepted now and nonsense is still refused (`test_config.py`).
 
 Verification for this round: `unittest discover` → **535 tests, OK**; `pyflakes
-implementations/brain` clean; `simulate` → 31 scenarios, 265 checks, exit 0;
+implementations/brain` clean; `simulate` → 32 scenarios, 272 checks, exit 0;
 `verify-run`, `scan-secrets`, `deploy-check` → exit 0; `build` → bundle verified,
 39 files.
 
@@ -1019,7 +1019,7 @@ Evidence (commands actually run on 2026-12-31, Python 3.13):
 - `python -m pytest implementations/brain/tests -q` → 381 passed, 1 warning, 11 subtests
   (also run with `env -u GITHUB_TOKEN` to prove the suite needs no ambient secrets).
 - `python -m pyflakes implementations/brain` → no findings.
-- `python -m implementations.brain --offline simulate` → `ok: true`, 31 scenarios, 265 checks.
+- `python -m implementations.brain --offline simulate` → `ok: true`, 32 scenarios, 272 checks.
 - `python -m implementations.brain --offline worker --project demo --workers 3`
   on a planned goal → `completed: 2`, `stop_reason: no_ready_tasks`.
 

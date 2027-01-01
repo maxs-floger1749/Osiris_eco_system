@@ -20,7 +20,7 @@ Two rules keep the two directions safe:
 from __future__ import annotations
 
 import json
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable
 
 from .memory import BrainMemory
 from .store import BrainStore

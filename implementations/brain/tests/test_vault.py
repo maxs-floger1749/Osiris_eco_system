@@ -10,12 +10,8 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
-import io
-import unittest.mock as mock
-import json
-import os
-import unittest.mock as mock
 import hmac
+import io
 import json
 import os
 import pathlib
@@ -23,6 +19,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock as mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
