@@ -15,6 +15,7 @@ from fastapi.responses import (JSONResponse, PlainTextResponse,
 from pydantic import BaseModel, Field
 
 from .catalog import Capability, CatalogStateError
+from .companion import ConsentError, MedicalBoundaryError
 from .ecosystem import ProjectManifest
 from .vault import VaultDenied, VaultError, VaultUnavailable
 from .tools import ToolError, ToolSpec
@@ -100,6 +101,10 @@ def _translate(exc: Exception) -> HTTPException:
         return HTTPException(status_code=403, detail=str(exc))
     if isinstance(exc, CatalogStateError):
         return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, ConsentError):
+        return HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, MedicalBoundaryError):
+        return HTTPException(status_code=422, detail=str(exc))
     if isinstance(exc, GitHubDenied):
         return HTTPException(status_code=403, detail=str(exc))
     if isinstance(exc, GitHubTransportError):
@@ -851,6 +856,142 @@ def sync_reliability(provider: str = Query(default=""),
                      brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
     try:
         return brain.sync_model_reliability(provider or None)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+class EvaProfileRequest(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+    language: str | None = Field(default=None, max_length=16)
+    voice: str | None = Field(default=None, max_length=120)
+    warmth: float | None = Field(default=None, ge=0.0, le=1.0)
+    initiative: float | None = Field(default=None, ge=0.0, le=1.0)
+    memory_preference: str | None = Field(default=None, max_length=16)
+
+
+class EvaConsentRequest(BaseModel):
+    purpose: str = Field(..., min_length=1, max_length=64)
+    granted: bool = True
+    scope: str = Field(default="", max_length=200)
+
+
+class EvaObservationRequest(BaseModel):
+    kind: str = Field(..., min_length=1, max_length=64)
+    value: float
+    unit: str = Field(..., min_length=1, max_length=32)
+    measured_at: str = Field(..., min_length=4, max_length=40)
+    source: str = Field(default="device", max_length=16)
+    quality: str = Field(default="", max_length=120)
+    note: str = Field(default="", max_length=500)
+
+
+class EvaAskRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=2000)
+
+
+class EvaDeleteRequest(BaseModel):
+    confirm: bool = False
+
+
+@app.get("/eva/profile")
+def eva_profile(project_id: str = Query(...),
+                brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.eva_profile(project_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/eva/profile")
+def eva_configure(req: EvaProfileRequest, project_id: str = Query(...),
+                  brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.configure_eva(project_id, **req.model_dump(exclude_none=True))
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/eva/consent")
+def eva_consent_list(project_id: str = Query(...),
+                     brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.eva_consent(project_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/eva/consent")
+def eva_consent_change(req: EvaConsentRequest, project_id: str = Query(...),
+                       brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.eva_consent(project_id, req.purpose, grant=req.granted,
+                                 revoke=not req.granted, scope=req.scope)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/eva/observations")
+def eva_observation(req: EvaObservationRequest,
+                    project_id: str = Query(...),
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.record_health_observation(project_id, req.model_dump())
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/eva/timeline")
+def eva_timeline(project_id: str = Query(...), kind: str = Query(default=""),
+                 limit: int = Query(default=100, ge=1, le=1000),
+                 brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.health_timeline(project_id, kind=kind or None, limit=limit)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/eva/summary")
+def eva_summary(project_id: str = Query(...), kind: str = Query(...),
+                brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.health_summary(project_id, kind)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/eva/ask")
+def eva_ask(req: EvaAskRequest, project_id: str = Query(...),
+            brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.ask_eva(project_id, req.question)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/eva/export")
+def eva_export(project_id: str = Query(...),
+               brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.eva_export(project_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/eva/delete")
+def eva_delete(req: EvaDeleteRequest, project_id: str = Query(...),
+               brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.eva_delete(project_id, confirm=req.confirm)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/eva/audit")
+def eva_audit(project_id: str = Query(...),
+              limit: int = Query(default=100, ge=1, le=1000),
+              brain: BrainCore = Depends(require_token)) -> list[dict[str, Any]]:
+    try:
+        return brain.eva_audit(project_id, limit=limit)
     except Exception as exc:
         raise _translate(exc) from exc
 

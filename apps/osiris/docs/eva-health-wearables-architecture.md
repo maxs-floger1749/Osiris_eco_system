@@ -55,6 +55,16 @@ Consent is purpose-specific: health reading, health reminders, microphone sessio
 6. Notifications, reminders and opt-in emergency contact workflow.
 7. Device-specific integrations after permission, lifecycle, security and data-quality testing.
 
+## Where the foundation lives
+
+Step 1 of the delivery sequence is implemented in the Brain, not in this app:
+`implementations/brain/companion.py` carries the typed contracts, the per-purpose
+consent checks, the provenance-preserving timeline, the non-clinical summaries and
+the audit rules; `implementations/brain/tests/test_companion.py` covers them, and the
+CLI (`eva`) and the `/eva/...` routes expose the same operations. See
+`docs/architecture/BRAIN.md` §7 for the routes and the enforced boundaries. Steps 2-7
+below remain unimplemented.
+
 ## Current implementation boundary
 
 This foundation adds contracts, deterministic consent helpers and documentation only.

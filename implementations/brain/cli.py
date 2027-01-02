@@ -13,6 +13,7 @@ import signal
 import sys
 import threading
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -407,6 +408,36 @@ def build_parser() -> argparse.ArgumentParser:
                    help="comma-separated key=value parameter values")
     p.add_argument("--run", default=None, metavar="APPROVAL_ID")
     p.add_argument("--delete", default=None, metavar="NAME")
+
+    p = sub.add_parser("eva", help="companion persona: consent, health timeline")
+    p.add_argument("--project", default="")
+    p.add_argument("--name", default=None)
+    p.add_argument("--language", default=None)
+    p.add_argument("--voice", default=None)
+    p.add_argument("--warmth", type=float, default=None)
+    p.add_argument("--initiative", type=float, default=None)
+    p.add_argument("--memory", dest="memory_preference", default=None,
+                   choices=["project", "session", "minimal"])
+    p.add_argument("--grant", default=None, metavar="PURPOSE")
+    p.add_argument("--revoke", default=None, metavar="PURPOSE")
+    p.add_argument("--scope", default="")
+    p.add_argument("--consent", action="store_true",
+                   help="list every purpose and whether it is granted")
+    p.add_argument("--log", nargs=3, default=None,
+                   metavar=("KIND", "VALUE", "UNIT"))
+    p.add_argument("--at", default="", metavar="ISO8601")
+    p.add_argument("--source", default="device",
+                   choices=["device", "user", "estimated"])
+    p.add_argument("--quality", default="")
+    p.add_argument("--note", default="")
+    p.add_argument("--timeline", nargs="?", const="", default=None,
+                   metavar="KIND")
+    p.add_argument("--summary", default=None, metavar="KIND")
+    p.add_argument("--ask", default=None, metavar="QUESTION")
+    p.add_argument("--audit", action="store_true")
+    p.add_argument("--export", action="store_true")
+    p.add_argument("--delete", action="store_true")
+    p.add_argument("--confirm", action="store_true")
 
     p = sub.add_parser("fitness", help="training journal")
     p.add_argument("--athlete", required=True)
@@ -1230,6 +1261,47 @@ def main(argv: Sequence[str] | None = None) -> int:
                        "scope": scope.to_dict() if scope else None})
         elif args.command == "resources":
             _emit(brain.resources().to_dict())
+        elif args.command == "eva":
+            if not args.project:
+                raise ValueError("--project is required for eva")
+            if args.grant:
+                _emit(brain.eva_consent(args.project, args.grant, grant=True,
+                                        scope=args.scope))
+            elif args.revoke:
+                _emit(brain.eva_consent(args.project, args.revoke, revoke=True))
+            elif args.consent:
+                _emit(brain.eva_consent(args.project))
+            elif args.log:
+                kind, value, unit = args.log
+                _emit(brain.record_health_observation(args.project, {
+                    "kind": kind, "value": float(value), "unit": unit,
+                    "measured_at": args.at or datetime.now(timezone.utc).isoformat(),
+                    "source": args.source, "quality": args.quality,
+                    "note": args.note}))
+            elif args.timeline is not None:
+                _emit(brain.health_timeline(args.project,
+                                            kind=args.timeline or None))
+            elif args.summary:
+                _emit(brain.health_summary(args.project, args.summary))
+            elif args.ask:
+                _emit(brain.ask_eva(args.project, args.ask))
+            elif args.audit:
+                _emit({"project_id": args.project,
+                       "audit": brain.eva_audit(args.project)})
+            elif args.export:
+                _emit(brain.eva_export(args.project))
+            elif args.delete:
+                _emit(brain.eva_delete(args.project, confirm=args.confirm))
+            elif any(value is not None for value in (
+                    args.name, args.language, args.voice, args.warmth,
+                    args.initiative, args.memory_preference)):
+                _emit(brain.configure_eva(
+                    args.project, name=args.name, language=args.language,
+                    voice=args.voice, warmth=args.warmth,
+                    initiative=args.initiative,
+                    memory_preference=args.memory_preference))
+            else:
+                _emit(brain.eva_profile(args.project))
         elif args.command == "fitness":
             if args.chart:
                 print(brain.training_chart(args.athlete, metric=args.chart,

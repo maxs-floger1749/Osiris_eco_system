@@ -132,6 +132,24 @@ def redact_mapping(payload: object) -> object:
     return payload
 
 
+PERSONAS = {
+    "analytical": "сдержанный инженерный тон, числа и ссылки вместо оценок",
+    "analyst": "аналитик: каждое утверждение опирается на источник с датой,"
+               " непроверенное помечается как гипотеза, конфликт источников"
+               " показывается, а не сглаживается",
+    "eva": "компаньон: тёплый и внимательный тон, ИИ раскрывается прямо,"
+           " здоровье описывается измерениями, диагнозы и лечение не обсуждаются",
+}
+
+
+def persona_hint(name: str) -> str:
+    """Resolve a persona name to its instruction; unknown names are refused."""
+    key = str(name or "").strip().lower()
+    if key not in PERSONAS:
+        raise ValueError(f"unknown persona {name!r}; known: {', '.join(sorted(PERSONAS))}")
+    return PERSONAS[key]
+
+
 def build_system_prompt(domain: str = "general", persona_hint: str = "") -> str:
     parts = [BASE_SYSTEM_RULES, f"Активный домен: {domain}."]
     if persona_hint:

@@ -93,6 +93,7 @@ OSIRIS is a modular intelligence ecosystem that collaborates with a human to und
 - [ ] NOT STARTED — Select an original, appropriately licensed voice; do not imitate a specific actor or protected character.
 - [ ] NOT STARTED — Support interruption, turn-taking, streaming responses, and text fallback.
 - [ ] NOT STARTED — Support voice-driven project discussion and context-aware follow-up questions.
+- [~] IN PROGRESS (2027-01-02) — Give the ecosystem named conversational identities (EVA the companion, the analyst) inside the one Brain. Implemented: `implementations/brain/companion.py` holds EVA's foundation exactly as `apps/osiris/docs/eva-health-wearables-architecture.md` sequences it — typed contracts, consent checks, tests. Consent is per purpose (`health_reading`, `health_reminders`, `microphone_session`, `notifications`, `personalization`, `emergency_contact`, `cloud_processing`), checked before a read or a write rather than requested in a prompt, and revocation stops future access. Every observation keeps its value, unit, timestamp, quality and provenance (`device` / `user` / `estimated`), so a device reading never merges with a typed or estimated one; a summary reports counts, its source mix, staleness and gaps, carries `diagnosis: null` and a fixed disclaimer, and refuses to average observations recorded in different units. Clinical questions are refused before a model is called (`ask_eva` reports `model_called: false`), an emergency-shaped question points at emergency services, and the AI disclosure cannot be switched off - a profile that tries to disable it is rejected. Audit rows record the action and the purpose, never the measured value. Personas are now named in one registry (`guard.PERSONAS`: `analytical`, `analyst`, `eva`) and an unknown name is refused, so the analyst identity and the companion identity are the same Brain under different instructions. CLI `eva` (`--grant/--revoke/--log/--timeline/--summary/--ask/--export/--delete/--audit`), routes `GET|POST /eva/profile`, `GET|POST /eva/consent`, `POST /eva/observations`, `GET /eva/timeline`, `GET /eva/summary`, `POST /eva/ask`, `GET /eva/export`, `POST /eva/delete`, `GET /eva/audit`; a read without the grant is 403 and a clinical question is 422. Health-adjacent units (`bpm`, `count`, `step`) were added to the dimensional engine. Tests: `tests/test_companion.py` (30), three HTTP round trips, a restart. **Partial:** no wearable adapter, no microphone, no notifications, no emergency-contact workflow, no voice identity (workstream G items below), and no health data is collected. Remaining: read-only Health Connect / HealthKit adapters, encrypted local timeline, a native companion app for audio routing.
 - [x] COMPLETE (2026-12-31) — Ensure voice engine failure does not disable text interaction. Evidence: `platform/rsln/assistant/facade.py` reports capability up front through `voice_status()` (`available: false` with the reason, so a UI can disable the microphone instead of discovering the failure at call time) and converts every backend error — including an unexpected `RuntimeError` from a future speech backend — into the single typed `AssistantUnavailable`. The text path (`handle_command` → `BrainCore.think`) shares no state with voice. Tests: `platform/rsln/tests/test_facade.py` — capability reported before use, one typed error on a voice attempt, text command answered after a voice failure, and a broken backend that cannot crash the facade (`16 passed`).
 
 ### H. Cross-device platform and synchronization
@@ -193,6 +194,17 @@ When finishing:
 5. Request human review for consequential or ambiguous decisions.
 
 ## 6. Decision log
+
+### 2027-01-02 — EVA is a persona of the one Brain, not a second assistant
+
+EVA (companion, health) and the analyst reuse `BrainCore`, its store, its memory and
+its approval gate; they add contracts, consent and tone, not another runtime. Any
+future EVA work goes into `implementations/brain/companion.py` or a new module that
+`BrainCore` composes - never into a parallel brain, memory or queue. Health data stays
+in the module's own tables: it is not written to the audit log, to Git, to public
+artifacts or to analytics, and the audit records only the action and the purpose.
+Clinical authority is out of scope by construction: no diagnosis, no medication
+advice, no emergency triage, and the AI disclosure is not configurable.
 
 ### 2026-12-30 — Collaborative Autonomy selected
 The owner selected the collaborative operating model: OSIRIS should independently research, propose, plan, and execute agreed routine work while discussing meaningful design decisions with the human. The human remains the authority for strategic and consequential actions.

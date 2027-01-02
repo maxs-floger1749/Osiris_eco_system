@@ -74,6 +74,10 @@ _UNITS: dict[str, Unit] = {
     "degC": Unit("degC", _dim(K=1), 1.0, 273.15),
     # dimensionless
     "1": Unit("1", _dim()),
+    # counted and health-adjacent quantities: a rate per minute, a count, a step
+    "bpm": Unit("bpm", _dim(s=-1), 1.0 / 60.0),
+    "count": Unit("count", _dim()),
+    "step": Unit("step", _dim()),
 }
 
 

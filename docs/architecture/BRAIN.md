@@ -219,6 +219,9 @@ Token-protected: `POST /think`, `POST /projects`,
 `POST /runtime/pause`, `GET /export`, `POST /memory/delete`,
 `POST /decisions`, `GET /projects/{id}/decisions`, `POST /decisions/outcome`, `POST /spec`, `GET /spec`, `POST /spec/status`,
 `GET /metrics`, `POST /sync/devices`, `GET /sync/documents`, `POST /sync/apply`,
+`GET|POST /eva/profile`, `GET|POST /eva/consent`, `POST /eva/observations`,
+`GET /eva/timeline`, `GET /eva/summary`, `POST /eva/ask`, `GET /eva/export`,
+`POST /eva/delete`, `GET /eva/audit`,
 `POST /sync/resolve`, `GET /providers/{name}/models`,
 `POST /providers/{name}/discover`, `POST /catalog/reliability`,
 `POST /catalog/refresh`. A stale `base_revision` on `/sync/apply` returns 409 with
@@ -254,6 +257,39 @@ WantedBy=timers.target
 A provider that is down is reported under `unreachable` and does not stop the
 pass. On a host with no local model server every provider is unreachable, which
 is a correct result, not an error: the exit code is still 0.
+
+### EVA, the companion persona
+
+`companion.py` is EVA. It is not a second assistant: it shares the Brain's store,
+memory, router and approval gate, and adds the parts a companion must not improvise -
+consent, provenance and limits.
+
+- **Consent** is per purpose (`health_reading`, `health_reminders`,
+  `microphone_session`, `notifications`, `personalization`, `emergency_contact`,
+  `cloud_processing`). Reading or recording health data without `health_reading`
+  raises `ConsentError` (HTTP 403) instead of fetching it; revocation stops future
+  access, and the refusal is recorded as an audit event.
+- **Provenance.** `HealthObservation(kind, value, unit, measured_at, source, quality)`
+  keeps the unit as given (58 `bpm` stays `bpm`), accepts only `device`, `user` or
+  `estimated` as `source`, refuses a unit the dimensional engine does not know and
+  refuses a timestamp in the future. Two observations in different units are never
+  averaged - the summary refuses by naming the units it saw.
+- **Summaries** report the count, the source mix, the latest value with its age,
+  the range and explicit gaps (stale, fewer than three device readings, manual or
+  estimated values present). They carry `diagnosis: null` and a fixed disclaimer;
+  `render_summary` prints the same facts as text.
+- **Clinical boundary.** `medical_boundary(question)` refuses diagnosis, dosage and
+  medication questions (HTTP 422) and points an emergency-shaped question at local
+  emergency services; `BrainCore.ask_eva` therefore answers with `model_called: false`.
+- **Disclosure.** A profile whose `ai_disclosure` is false is rejected, and the
+  persona prompt states that EVA is an AI system, not a person.
+- **Data control.** `eva_export` returns the profile, the consent list and every
+  observation; `eva_delete` removes observations and consent and needs `confirm: true`.
+  Audit rows keep the action, the purpose and `kind/source` - never the measured value.
+
+Health-adjacent units `bpm` (as a per-minute rate), `count` and `step` were added to
+`science`'s unit table; `%`, `mol/L` and other clinical units are deliberately absent,
+so a value in an unsupported unit is refused rather than stored with a guess.
 
 ## 8. Running and testing
 

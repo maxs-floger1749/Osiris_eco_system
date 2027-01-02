@@ -505,6 +505,80 @@ class ServerTestCase(unittest.TestCase):
                                           params={"project_id": "api"})
         self.assertEqual(unauthenticated.status_code, 401)
 
+    def test_eva_refuses_a_health_read_until_consent_is_given(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "me", "name": "Me"})
+        refused = self.client.get("/eva/timeline", headers=HEADERS,
+                                  params={"project_id": "me"})
+        self.assertEqual(refused.status_code, 403, refused.text)
+
+        granted = self.client.post("/eva/consent", headers=HEADERS,
+                                   params={"project_id": "me"},
+                                   json={"purpose": "health_reading"})
+        self.assertEqual(granted.status_code, 200, granted.text)
+        self.assertTrue(granted.json()["granted"])
+
+        stored = self.client.post("/eva/observations", headers=HEADERS,
+                                  params={"project_id": "me"},
+                                  json={"kind": "resting_hr", "value": 58,
+                                        "unit": "bpm",
+                                        "measured_at": "2026-12-30T08:00:00Z",
+                                        "source": "device"})
+        self.assertEqual(stored.status_code, 200, stored.text)
+        self.assertEqual(stored.json()["unit"], "bpm")
+
+        summary = self.client.get("/eva/summary", headers=HEADERS,
+                                  params={"project_id": "me",
+                                          "kind": "resting_hr"})
+        self.assertEqual(summary.status_code, 200, summary.text)
+        self.assertEqual(summary.json()["count"], 1)
+        self.assertIsNone(summary.json()["diagnosis"])
+
+        revoked = self.client.post("/eva/consent", headers=HEADERS,
+                                   params={"project_id": "me"},
+                                   json={"purpose": "health_reading",
+                                         "granted": False})
+        self.assertFalse(revoked.json()["granted"])
+        again = self.client.get("/eva/timeline", headers=HEADERS,
+                                params={"project_id": "me"})
+        self.assertEqual(again.status_code, 403, again.text)
+
+    def test_eva_declines_a_clinical_question_with_422(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "me", "name": "Me"})
+        refused = self.client.post("/eva/ask", headers=HEADERS,
+                                   params={"project_id": "me"},
+                                   json={"question": "какую дозу принимать?"})
+        self.assertEqual(refused.status_code, 422, refused.text)
+        allowed = self.client.post("/eva/ask", headers=HEADERS,
+                                   params={"project_id": "me"},
+                                   json={"question": "Напомни мой пульс"})
+        self.assertEqual(allowed.status_code, 200, allowed.text)
+        self.assertIn("EVA", allowed.json()["persona"])
+        self.assertFalse(allowed.json()["model_called"])
+
+    def test_eva_deletion_needs_an_explicit_confirmation(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "me", "name": "Me"})
+        self.client.post("/eva/consent", headers=HEADERS,
+                         params={"project_id": "me"},
+                         json={"purpose": "health_reading"})
+        self.client.post("/eva/observations", headers=HEADERS,
+                         params={"project_id": "me"},
+                         json={"kind": "weight", "value": 80, "unit": "kg",
+                               "measured_at": "2026-12-30T08:00:00Z"})
+        refused = self.client.post("/eva/delete", headers=HEADERS,
+                                   params={"project_id": "me"}, json={})
+        self.assertEqual(refused.status_code, 400, refused.text)
+        done = self.client.post("/eva/delete", headers=HEADERS,
+                                params={"project_id": "me"},
+                                json={"confirm": True})
+        self.assertEqual(done.status_code, 200, done.text)
+        self.assertEqual(done.json()["observations_removed"], 1)
+        exported = self.client.get("/eva/export", headers=HEADERS,
+                                   params={"project_id": "me"})
+        self.assertEqual(exported.json()["observations"], [])
+
     def test_models_are_discovered_from_the_configured_provider(self):
         from implementations.brain.config import ProviderSpec
         from implementations.brain.router import ModelRouter

@@ -25,6 +25,9 @@ from .catalog import Capability, Catalog
 from .config import BrainConfig
 from .dispatch import Dispatcher, RunReport
 from .dialogue import Dialogue
+from .companion import (CompanionDesk, CompanionProfile, HealthObservation,
+                        companion_system_prompt, medical_boundary,
+                        render_summary)
 from .discovery import ProviderDiscovery
 from .knowledge import Knowledge
 from .notebook import Notebook
@@ -162,6 +165,8 @@ class BrainCore:
         self.outbox.init()
         self.journal = TrainingJournal(self.config.sqlite_path)
         self.journal.init()
+        self.companion = CompanionDesk(self.config.sqlite_path, store=self.store)
+        self.companion.init()
         self.catalog = Catalog(self.config.sqlite_path)
         self.catalog.init()
         self.tools = ToolRegistry(self.config.sqlite_path)
@@ -816,6 +821,107 @@ class BrainCore:
             license_name=license_name, providers=providers,
             price_model=price_model, monthly_cost_usd=monthly_cost_usd,
             quota_note=quota_note)
+
+    # --- EVA, the companion persona -------------------------------------
+    def eva_profile(self, project_id: str) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        return self.companion.profile(project_id)
+
+    def configure_eva(self, project_id: str, **changes: Any) -> dict[str, Any]:
+        """Set the companion profile; the AI disclosure cannot be turned off."""
+        self.store.get_project(project_id)
+        current = self.companion.profile(project_id)
+        # An omitted flag means "keep what is there", not "reset to default".
+        changes = {key: value for key, value in changes.items()
+                   if value is not None}
+        profile = CompanionProfile(
+            name=changes.get("name") or current["name"],
+            language=changes.get("language") or current["language"],
+            voice=changes.get("voice", current["voice"]) or "",
+            warmth=float(changes.get("warmth", current["warmth"])),
+            initiative=float(changes.get("initiative", current["initiative"])),
+            memory_preference=(changes.get("memory_preference")
+                               or current["memory_preference"]),
+            ai_disclosure=bool(changes.get("ai_disclosure",
+                                           current["ai_disclosure"])),
+        )
+        saved = self.companion.set_profile(project_id, profile)
+        self.store.log_event(project_id, "eva_profile_configured",
+                             {"name": saved["name"],
+                              "memory_preference": saved["memory_preference"]})
+        return saved
+
+    def eva_consent(self, project_id: str, purpose: str | None = None,
+                    *, grant: bool = False, revoke: bool = False,
+                    scope: str = "") -> dict[str, Any]:
+        """Grant or revoke one purpose; listing needs no reason."""
+        self.store.get_project(project_id)
+        if not purpose:
+            return {"project_id": project_id, "grants": self.companion.grants(project_id)}
+        if grant and revoke:
+            raise ValueError("one call cannot both grant and revoke")
+        if grant:
+            return self.companion.grant(project_id, purpose, scope=scope)
+        if revoke:
+            return self.companion.revoke(project_id, purpose)
+        return self.companion.consent(project_id, purpose)
+
+    def record_health_observation(self, project_id: str,
+                                  observation: Any) -> dict[str, Any]:
+        """Store one observation with its unit, time, quality and provenance."""
+        self.store.get_project(project_id)
+        if not isinstance(observation, HealthObservation):
+            if not isinstance(observation, dict):
+                raise ValueError("observation must be an object or a mapping")
+            observation = HealthObservation(
+                kind=str(observation.get("kind") or ""),
+                value=observation.get("value"),
+                unit=str(observation.get("unit") or ""),
+                measured_at=observation.get("measured_at"),
+                source=str(observation.get("source") or "device"),
+                quality=str(observation.get("quality") or ""),
+                note=str(observation.get("note") or ""))
+        return self.companion.record_observation(project_id, observation)
+
+    def health_timeline(self, project_id: str, kind: str | None = None,
+                        limit: int = 100) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        return {"project_id": project_id, "kinds": self.companion.kinds(project_id),
+                "observations": self.companion.timeline(project_id, kind=kind,
+                                                       limit=limit)}
+
+    def health_summary(self, project_id: str, kind: str) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        summary = self.companion.summary(project_id, kind)
+        summary["text"] = render_summary(summary)
+        return summary
+
+    def ask_eva(self, project_id: str, question: str) -> dict[str, Any]:
+        """Answer as EVA, refusing clinical advice before a model is called."""
+        self.store.get_project(project_id)
+        medical_boundary(question)
+        profile = self.companion.profile(project_id)
+        return {"project_id": project_id, "question": question,
+                "persona": companion_system_prompt(CompanionProfile(
+                    name=profile["name"], language=profile["language"],
+                    voice=profile["voice"], warmth=profile["warmth"],
+                    initiative=profile["initiative"],
+                    memory_preference=profile["memory_preference"])),
+                "answer": "", "model_called": False,
+                "note": "ответ формулируется диалогом Brain; клинические вопросы "
+                        "отклоняются до обращения к модели"}
+
+    def eva_export(self, project_id: str) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        return self.companion.export(project_id)
+
+    def eva_delete(self, project_id: str, *, confirm: bool = False) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        return self.companion.delete(project_id, confirm=confirm)
+
+    def eva_audit(self, project_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        self.store.get_project(project_id)
+        return self.companion.audit(project_id, limit=limit)
 
     def sync_model_reliability(self, provider: str | None = None) -> dict[str, Any]:
         """Score discovered model entries from the router's own record."""
