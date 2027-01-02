@@ -179,6 +179,83 @@ def alerts(brain: Any, projects: Iterable[str] | None = None,
     }
 
 
+def overview(brain: Any, project_id: str, *, budget: float | None = None,
+             currency: str = "RUB", days: int = 365,
+             now: float | None = None) -> dict[str, Any]:
+    """One project's whole state, assembled from what already exists.
+
+    This is a view, not a second source of truth: every number comes from the
+    module that owns it (metrics, the money ledger, the ontology, retention,
+    consent), and personal data stays withheld unless its purpose was granted.
+    """
+    moment = time.time() if now is None else float(now)
+    metrics = brain.metrics(project_id)
+    found = alerts(brain, [project_id], now=moment)
+    approvals = brain.store.list_approvals(project_id, status="pending",
+                                          limit=500)
+    ages = [moment - float(row["requested_at"]) for row in approvals
+            if row.get("requested_at")]
+    statement = brain.money_statement(project_id)
+    plan = brain.retention_plan(project_id, days)
+    grants = brain.companion.grants(project_id)
+    granted = [item["purpose"] for item in grants if item["granted"]]
+    withheld = [item["purpose"] for item in grants if not item["granted"]]
+
+    def _consented(purpose: str) -> bool:
+        return purpose in granted
+
+    eva: dict[str, Any]
+    if _consented("health_reading"):
+        timeline = brain.companion.timeline(project_id, limit=500)
+        eva = {"observations": len(timeline),
+               "kinds": sorted({item["kind"] for item in timeline})}
+    else:
+        eva = {"withheld": True,
+               "reason": "нет согласия health_reading: показания не читаются"}
+    fitness: dict[str, Any]
+    if _consented("fitness_reading"):
+        fitness = {"available": True, "opt_in": "fitness_reading",
+                   "note": "детали тренировок отдаёт training_summary по"
+                           " конкретному спортсмену"}
+    else:
+        fitness = {"withheld": True,
+                   "reason": "нет согласия fitness_reading: тренировки не читаются"}
+    budget_view = brain.budget(project_id, budget, currency=currency)["ledger"]
+    attention = list(found["alerts"])
+    if budget_view.get("over_budget"):
+        attention.append(_alert(
+            "budget_exceeded", "warning", abs(budget_view["remaining"]), 0.0,
+            f"бюджет {budget_view['budget']} {budget_view['currency']}"
+            f" превышен на {abs(budget_view['remaining'])}", project_id))
+    return {
+        "project_id": project_id,
+        "generated_at": moment,
+        "paused": metrics["paused"],
+        "queue": {"counts": metrics["tasks"],
+                  "total": metrics["total_tasks"],
+                  "oldest_queued_sec": metrics["oldest_queued_sec"],
+                  "retried_tasks": metrics["retried_tasks"]},
+        "approvals": {"pending": len(approvals),
+                      "oldest_pending_sec": round(max(ages), 3) if ages else 0.0},
+        "audit": {"events": metrics["audit_events"],
+                  "chain_valid": metrics["audit_chain_valid"]},
+        "money": {"entries": statement["entries"],
+                  "currencies": statement["currencies"],
+                  "notice": statement["notice"]},
+        "budget": budget_view,
+        "ontology": brain.ontology_summary(project_id),
+        "retention": {"days": int(days),
+                      "purgeable_rows": plan["total_purgeable"],
+                      "protected_domains": [item["domain"]
+                                            for item in plan["protected"]]},
+        "consent": {"granted": granted, "withheld": withheld},
+        "eva": eva,
+        "fitness": fitness,
+        "providers": metrics["provider_health"],
+        "attention": attention,
+    }
+
+
 def _label(value: str) -> str:
     escaped = str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
     return escaped

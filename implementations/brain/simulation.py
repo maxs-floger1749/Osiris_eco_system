@@ -31,6 +31,7 @@ from .backup import BackupError, create_backup, restore_backup, verify_backup
 from .benchmark import DEFAULT_TASKS, run_benchmark
 from .catalog import ASSESSMENT_WEIGHTS, Capability
 from .companion import CompanionError, MedicalBoundaryError
+from .monitoring import overview
 from .config import BrainConfig, ProviderSpec
 from .economics import affordable_tasks, compare_providers, estimate_plan, project_budget
 from .orchestrator import BrainCore
@@ -2684,6 +2685,31 @@ def scenario_retention_archive(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_system_overview(tmp: Path) -> ScenarioResult:
+    """The operator view agrees with the modules that own each number."""
+    result = ScenarioResult("system_overview")
+    brain = _brain(tmp / "overview.db")
+    brain.ensure_project("lab", "Lab")
+    brain.record_money("lab", "expense", 120)
+    view = overview(brain, "lab", budget=100)
+    result.facts["view"] = view
+    result.add("the_view_names_the_project_and_its_queue",
+               view["project_id"] == "lab" and view["queue"]["total"] == 0)
+    result.add("booked_money_comes_from_the_ledger",
+               view["budget"]["booked_spend"] == 120.0)
+    result.add("an_overrun_is_an_attention_item",
+               view["budget"]["over_budget"]
+               and "budget_exceeded" in [item["name"]
+                                         for item in view["attention"]])
+    result.add("personal_data_is_withheld_without_consent",
+               view["eva"].get("withheld") is True
+               and view["fitness"].get("withheld") is True)
+    result.add("evidence_domains_are_named_as_protected",
+               "events" in view["retention"]["protected_domains"])
+    result.add("the_audit_chain_still_verifies", view["audit"]["chain_valid"])
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -2723,6 +2749,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "money_ledger": scenario_money_ledger,
     "ontology_governance": scenario_ontology_governance,
     "retention_archive": scenario_retention_archive,
+    "system_overview": scenario_system_overview,
 }
 
 

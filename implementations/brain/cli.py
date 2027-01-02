@@ -678,6 +678,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--by", default="operator")
     p.add_argument("--evidence", default="")
 
+    p = sub.add_parser("overview",
+                       help="one project's queue, approvals, money, ontology,"
+                            " retention and consent in a single view")
+    p.add_argument("project")
+    p.add_argument("--budget", type=float, default=None)
+    p.add_argument("--currency", default="RUB")
+    p.add_argument("--days", type=int, default=365)
     p = sub.add_parser("budget",
                        help="recorded spend, booked costs and remaining budget")
     p.add_argument("project")
@@ -1796,6 +1803,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit({"claims": brain.list_claims(args.project, kind=args.kind
                                                    if args.kind else None),
                        "summary": brain.claim_summary(args.project)})
+        elif args.command == "overview":
+            _emit(monitoring.overview(brain, args.project, budget=args.budget,
+                                      currency=args.currency, days=args.days))
         elif args.command == "budget":
             result = brain.budget(args.project, args.budget,
                                   currency=args.currency)

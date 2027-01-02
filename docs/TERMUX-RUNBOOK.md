@@ -29,8 +29,8 @@ python -m pyflakes implementations/brain
 python -m implementations.brain --offline simulate
 ```
 
-Expected: `Ran 1190 tests ... OK`, no pyflakes output, and a simulation report with 38
-scenarios, `ok: true` and 341 checks, exit code 0. The simulation builds real git
+Expected: `Ran 1201 tests ... OK`, no pyflakes output, and a simulation report with 39
+scenarios, `ok: true` and 347 checks, exit code 0. The simulation builds real git
 repositories in a temporary directory, queues work, kills and restarts a worker, pushes
 branches to bare remotes, opens pull requests against a fake transport, and verifies the
 hash-chained audit log.

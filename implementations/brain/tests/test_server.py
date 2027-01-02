@@ -552,6 +552,28 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(body["archive"]["total"], 1)
         self.assertTrue(Path(body["archive"]["file"]).exists())
 
+    def test_overview_returns_one_view_of_the_project(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "lab", "name": "Lab"})
+        self.client.post("/money/entries", headers=HEADERS,
+                         json={"project_id": "lab", "kind": "expense",
+                               "amount": 120})
+        response = self.client.get("/overview", headers=HEADERS,
+                                   params={"project_id": "lab", "budget": 100})
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["project_id"], "lab")
+        self.assertTrue(body["budget"]["over_budget"])
+        self.assertIn("budget_exceeded",
+                      [item["name"] for item in body["attention"]])
+        self.assertTrue(body["eva"]["withheld"])
+        self.assertIn("events", body["retention"]["protected_domains"])
+
+    def test_overview_for_an_unknown_project_is_404(self):
+        response = self.client.get("/overview", headers=HEADERS,
+                                   params={"project_id": "ghost"})
+        self.assertEqual(response.status_code, 404, response.text)
+
     def test_budget_compares_booked_costs_over_http(self):
         self.client.post("/projects", headers=HEADERS,
                          json={"project_id": "shop", "name": "Shop"})
