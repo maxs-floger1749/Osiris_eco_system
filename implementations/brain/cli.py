@@ -623,6 +623,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="token of the device performing the write")
     p.add_argument("--encrypt-at-rest", action="store_true",
                    help="encrypt stored documents with OSIRIS_SYNC_KEY")
+    p.add_argument("--rotate-key", action="store_true",
+                   help="re-encrypt every stored payload from OSIRIS_SYNC_KEY_OLD"
+                        " to OSIRIS_SYNC_KEY")
+    p.add_argument("--dry-run", action="store_true",
+                   help="with --rotate-key: report what would change")
 
     p = sub.add_parser("ecosystem",
                        help="project domains: manifests, registry and task policy")
@@ -1653,6 +1658,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     _emit(brain.sync.device_status(args.device))
             elif args.encrypt_at_rest:
                 _emit(brain.sync.encrypt_at_rest())
+            elif args.rotate_key:
+                _emit(brain.sync_rotate_key(dry_run=args.dry_run))
             elif args.outbox:
                 _emit({"pending": brain.outbox.pending(args.device or None)})
             elif args.flush:

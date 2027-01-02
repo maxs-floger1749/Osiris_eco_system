@@ -2054,6 +2054,26 @@ class BrainCore:
                              {"device_id": device_id})
         return result
 
+    def sync_rotate_key(self, *, old_secret: str | bytes | None = None,
+                        dry_run: bool = False) -> dict[str, Any]:
+        """Re-key the sync store; the old secret comes from the environment.
+
+        Passing a key on the command line would put it in shell history and in
+        the process list, so the CLI reads ``OSIRIS_SYNC_KEY_OLD`` instead and
+        this method defaults to the same variable.
+        """
+        secret = (old_secret if old_secret is not None
+                  else os.getenv("OSIRIS_SYNC_KEY_OLD", ""))
+        if not secret:
+            raise ValueError("set OSIRIS_SYNC_KEY_OLD to the previous key")
+        result = self.sync.rotate_key(secret, dry_run=dry_run)
+        if not dry_run:
+            self.store.log_event(None, "sync_key_rotated",
+                                 {"documents": result["documents"],
+                                  "operations": result["operations"],
+                                  "plaintext_left": result["plaintext_left"]})
+        return result
+
     def device_status(self, device_id: str) -> dict[str, Any]:
         return self.sync.device_status(device_id)
 

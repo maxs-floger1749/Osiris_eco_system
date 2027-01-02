@@ -2899,6 +2899,60 @@ def scenario_fleet_trend(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_sync_key_rotation(tmp: Path) -> ScenarioResult:
+    """Re-keying the sync store: nothing half-rotated, the old key dies."""
+    result = ScenarioResult("sync_key_rotation")
+    from .sync import SyncStore
+    from .sync_crypto import InvalidTag, master_key_from_secret
+    old_key = master_key_from_secret("c" * 64)
+    new_key = master_key_from_secret("d" * 64)
+    path = tmp / "rotation.db"
+    before = SyncStore(path, crypto_key=old_key)
+    before.init()
+    before.register_device("phone", "plant")
+    before.apply("plant", "task:1", "phone", base_revision=0,
+                 payload={"title": "Inspect pump"}, op_id="op-1")
+
+    after = SyncStore(path, crypto_key=new_key)
+    new_key_reads_first = False
+    try:
+        after.get("plant", "task:1")
+        new_key_reads_first = True
+    except InvalidTag:
+        pass
+    dry = after.rotate_key(old_key, dry_run=True)
+    still_old = before.get("plant", "task:1")["payload"]["title"]
+    rotated = after.rotate_key(old_key)
+    readable = after.get("plant", "task:1")["payload"]["title"]
+    old_refused = ""
+    try:
+        before.get("plant", "task:1")
+    except InvalidTag as exc:
+        old_refused = str(exc)
+    second_attempt = ""
+    try:
+        after.rotate_key(old_key)
+    except InvalidTag as exc:
+        second_attempt = str(exc)
+
+    result.add("the_new_key_cannot_read_before_the_rotation",
+               not new_key_reads_first)
+    result.add("a_dry_run_reports_work_but_writes_nothing",
+               dry["documents"] == 1 and not dry["rotated"]
+               and still_old == "Inspect pump")
+    result.add("the_rotation_re_encrypts_every_payload",
+               rotated["documents"] == 1 and rotated["operations"] == 1)
+    result.add("the_new_key_reads_the_document_afterwards",
+               readable == "Inspect pump")
+    result.add("the_old_key_is_refused_afterwards",
+               "authentication" in old_refused)
+    result.add("rotating_again_with_a_dead_key_changes_nothing",
+               bool(second_attempt)
+               and after.get("plant", "task:1")["payload"]["title"]
+               == "Inspect pump")
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -2943,6 +2997,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "fleet_dashboard": scenario_fleet_dashboard,
     "ontology_functions": scenario_ontology_functions,
     "fleet_trend": scenario_fleet_trend,
+    "sync_key_rotation": scenario_sync_key_rotation,
 }
 
 

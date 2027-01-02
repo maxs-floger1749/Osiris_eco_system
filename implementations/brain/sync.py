@@ -19,8 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
-from .sync_crypto import (InvalidTag, decrypt, document_aad, encrypt,
-                          is_encrypted, project_key)
+from .sync_crypto import (KEY_BYTES, InvalidTag, decrypt, document_aad,
+                          encrypt, is_encrypted, master_key_from_secret,
+                          project_key)
 
 MAX_PAYLOAD_BYTES = 256_000
 RESOLUTIONS = ("server", "client")
@@ -135,6 +136,76 @@ class SyncStore:
                             row["op_id"]))
                 encrypted += 1
         return {"encrypted": encrypted, "already_encrypted": already}
+
+    def rotate_key(self, old_key: bytes | str | None, *,
+                   dry_run: bool = False) -> dict[str, Any]:
+        """Re-encrypt every stored payload from ``old_key`` to the current key.
+
+        The new key is the one this store was opened with. Nothing is written
+        unless every row decrypts with the old key and re-decrypts with the new
+        one, and the whole rewrite happens in one transaction, so a half-rotated
+        database is not a reachable state. Plaintext rows are counted, never
+        touched: starting encryption is `encrypt_at_rest`, not rotation.
+        """
+        if self.crypto_key is None:
+            raise ValueError("no new sync key configured; set OSIRIS_SYNC_KEY"
+                             " to the new key before rotating")
+        if old_key is None or (isinstance(old_key, str) and not old_key.strip()):
+            raise ValueError("the old sync key is required to rotate")
+        old_master = (master_key_from_secret(old_key) if isinstance(old_key, str)
+                      else bytes(old_key))
+        if len(old_master) != KEY_BYTES:
+            raise ValueError(f"old key must be {KEY_BYTES} bytes")
+        if old_master == self.crypto_key:
+            raise ValueError("the new key is the same as the old one")
+        self.init()
+
+        documents: list[tuple[str, str, str]] = []
+        operations: list[tuple[str, str]] = []
+        plaintext_left = 0
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for row in db.execute("SELECT project_id, doc_id, payload_json"
+                                  " FROM sync_documents").fetchall():
+                if not is_encrypted(row["payload_json"]):
+                    plaintext_left += 1
+                    continue
+                documents.append((
+                    row["project_id"], row["doc_id"],
+                    self._rekey(row["project_id"], row["doc_id"],
+                                row["payload_json"], old_master)))
+            for row in db.execute("SELECT op_id, project_id, doc_id, payload_json"
+                                  " FROM sync_ops").fetchall():
+                if not is_encrypted(row["payload_json"]):
+                    plaintext_left += 1
+                    continue
+                operations.append((
+                    row["op_id"],
+                    self._rekey(row["project_id"], row["doc_id"],
+                                row["payload_json"], old_master)))
+            if not dry_run:
+                for project_id, doc_id, blob in documents:
+                    db.execute("UPDATE sync_documents SET payload_json=?"
+                               " WHERE project_id=? AND doc_id=?",
+                               (blob, project_id, doc_id))
+                for op_id, blob in operations:
+                    db.execute("UPDATE sync_ops SET payload_json=? WHERE op_id=?",
+                               (blob, op_id))
+            db.execute("COMMIT")
+        return {"documents": len(documents), "operations": len(operations),
+                "plaintext_left": plaintext_left, "dry_run": bool(dry_run),
+                "rotated": not dry_run}
+
+    def _rekey(self, project_id: str, doc_id: str, blob: str,
+               old_master: bytes) -> str:
+        """Decrypt with the old key, prove the new one reads it back, return it."""
+        aad = document_aad(project_id, doc_id)
+        plain = decrypt(project_key(old_master, project_id), blob, aad=aad)
+        fresh = encrypt(project_key(self.crypto_key, project_id), plain, aad=aad)
+        if decrypt(project_key(self.crypto_key, project_id), fresh, aad=aad) != plain:
+            raise InvalidTag(f"re-encryption of {project_id}/{doc_id} did not"
+                             " round-trip; nothing was written")
+        return fresh
 
     def init(self) -> None:
         if self._initialized:

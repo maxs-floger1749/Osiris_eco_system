@@ -83,9 +83,11 @@ residual risk, not an assumption.
    encrypted at rest only when `OSIRIS_SYNC_KEY` is set, and the container is a
    documented stdlib construction (SHAKE-256 keystream + HMAC-SHA256), not a
    reviewed AES-GCM implementation. `brain_memory`, `brain_decisions`, the audit
-   chain and the outbox are still plaintext in the same file, there is no key
-   rotation, and transport is plain HTTP behind the operator's network — TLS
-   termination stays the deployer's responsibility.
+   chain and the outbox are still plaintext in the same file. The sync key can
+   be rotated (`sync --rotate-key`, old secret from `OSIRIS_SYNC_KEY_OLD`, one
+   transaction, all-or-nothing), but nothing forces a rotation on a schedule and
+   the audit chain itself is not re-encrypted. Transport is plain HTTP behind the
+   operator's network — TLS termination stays the deployer's responsibility.
 4. **In-process parallelism.** A single host compromise reaches all projects.
 5. **Estimated cost.** Spend is estimated from character counts, so a quota can
    be exceeded by a provider that reports different token counts.
