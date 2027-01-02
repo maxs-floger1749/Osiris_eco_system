@@ -1099,21 +1099,29 @@ def scenario_fitness_journal(tmp: Path) -> ScenarioResult:
     """The journal aggregates, ranks and warns without inventing medical advice."""
     result = ScenarioResult("fitness_journal")
     brain = _brain(tmp / "fitness.db")
+    brain.ensure_project("sport", "Sport")
     today = date.today()
-    brain.log_training("anna", (today - timedelta(days=1)).isoformat(), "cardio",
-                       45, distance_km=8.0, load=120.0)
-    brain.log_training("anna", (today - timedelta(days=8)).isoformat(), "cardio",
-                       60, distance_km=12.0, load=150.0)
-    brain.log_training("anna", (today - timedelta(days=15)).isoformat(), "strength",
-                       50, load=200.0)
-    brain.log_training("boris", today.isoformat(), "mobility", 20, load=30.0)
+    without_consent = ""
+    try:
+        brain.log_training("sport", "anna", today.isoformat(), "cardio", 30)
+    except Exception as exc:
+        without_consent = str(exc)
+    brain.eva_consent("sport", "fitness_reading", grant=True)
+    brain.log_training("sport", "anna", (today - timedelta(days=1)).isoformat(),
+                       "cardio", 45, distance_km=8.0, load=120.0)
+    brain.log_training("sport", "anna", (today - timedelta(days=8)).isoformat(),
+                       "cardio", 60, distance_km=12.0, load=150.0)
+    brain.log_training("sport", "anna", (today - timedelta(days=15)).isoformat(),
+                       "strength", 50, load=200.0)
+    brain.log_training("sport", "boris", today.isoformat(), "mobility", 20,
+                       load=30.0)
     rejected = ""
     try:
-        brain.log_training("anna", today.isoformat(), "yoga", 30)
+        brain.log_training("sport", "anna", today.isoformat(), "yoga", 30)
     except ValueError as exc:
         rejected = str(exc)
 
-    summary = brain.training_summary("anna", weeks=4)
+    summary = brain.training_summary("sport", "anna", weeks=4)
     result.facts.update({
         "weekly": summary["weekly"],
         "bests": summary["personal_bests"],
@@ -1121,7 +1129,9 @@ def scenario_fitness_journal(tmp: Path) -> ScenarioResult:
         "trend": summary["trend"],
         "rejected": rejected,
         "csv_head": brain.journal.export_csv("anna").splitlines()[0],
-        "boris_week": brain.training_summary("boris", weeks=1)["weekly"][-1],
+        "boris_week": brain.training_summary("sport", "boris",
+                                             weeks=1)["weekly"][-1],
+        "without_consent": without_consent,
     })
     result.add("sessions_are_aggregated",
                sum(item["sessions"] for item in summary["weekly"]) == 3,
@@ -1131,6 +1141,8 @@ def scenario_fitness_journal(tmp: Path) -> ScenarioResult:
     result.add("strength_has_no_distance_best",
                "distance_km" not in summary["personal_bests"]["strength"])
     result.add("unknown_kind_is_rejected", "kind must be one of" in rejected)
+    result.add("training_data_needs_an_opt_in",
+               "fitness_reading" in without_consent, without_consent)
     result.add("trend_direction_is_reported",
                summary["trend"]["direction"] in {"растёт", "падает", "стабильно"})
     result.add("load_band_is_explained",
@@ -1146,12 +1158,15 @@ def scenario_fitness_journal(tmp: Path) -> ScenarioResult:
                result.facts["csv_head"] == "day,kind,duration_min,distance_km,load,notes")
     unconfirmed = ""
     try:
-        brain.delete_training("anna")
+        brain.delete_training("sport", "anna")
     except ValueError as exc:
         unconfirmed = str(exc)
-    removed = brain.delete_training("anna", confirm=True)
+    brain.eva_consent("sport", "fitness_reading", revoke=True)
+    removed = brain.delete_training("sport", "anna", confirm=True)
     result.facts["deletion"] = {"unconfirmed_error": unconfirmed, "removed": removed}
     result.add("deletion_requires_confirmation", "confirm=True" in unconfirmed)
+    result.add("erasure_works_without_consent",
+               removed["deleted"] == 3 and brain.journal.sessions("anna") == [])
     result.add("deletion_removes_only_that_athlete",
                removed["deleted"] == 3
                and brain.journal.sessions("anna") == []

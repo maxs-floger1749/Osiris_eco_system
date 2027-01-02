@@ -461,7 +461,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--confirm", action="store_true")
     p.add_argument("--policies", action="store_true")
 
-    p = sub.add_parser("fitness", help="training journal")
+    p = sub.add_parser("fitness",
+                       help="training journal (opt-in private module)")
+    p.add_argument("--project", default="",
+                   help="project whose consent covers this training data")
     p.add_argument("--athlete", required=True)
     p.add_argument("--date", default="")
     p.add_argument("--kind", default="cardio")
@@ -1343,19 +1346,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             else:
                 _emit(brain.eva_profile(args.project))
         elif args.command == "fitness":
+            if not args.project:
+                raise ValueError("--project is required for fitness: the module"
+                                 " is opt-in and needs a consent scope")
             if args.chart:
-                print(brain.training_chart(args.athlete, metric=args.chart,
+                print(brain.training_chart(args.project, args.athlete,
+                                           metric=args.chart,
                                            weeks=args.weeks))
             elif args.delete:
-                _emit(brain.delete_training(args.athlete, confirm=args.confirm))
+                _emit(brain.delete_training(args.project, args.athlete,
+                                            confirm=args.confirm))
             elif args.date:
                 _emit({"session_id": brain.log_training(
-                    args.athlete, args.date, args.kind, args.minutes,
-                    distance_km=args.distance, load=args.load, notes=args.notes)})
+                    args.project, args.athlete, args.date, args.kind,
+                    args.minutes, distance_km=args.distance, load=args.load,
+                    notes=args.notes)})
             elif args.export:
+                brain.companion.require(args.project, "fitness_reading")
                 print(brain.journal.export_csv(args.athlete), end="")
             else:
-                _emit(brain.training_summary(args.athlete, weeks=args.weeks))
+                _emit(brain.training_summary(args.project, args.athlete,
+                                             weeks=args.weeks))
         elif args.command == "sync":
             device_token = args.device_token or None
             if args.device_status or args.issue_token or args.revoke_token:

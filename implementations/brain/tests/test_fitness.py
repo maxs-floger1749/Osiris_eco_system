@@ -7,6 +7,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+import support  # noqa: E402
+from implementations.brain.companion import ConsentError  # noqa: E402
 from implementations.brain.fitness import (  # noqa: E402
     DISCLAIMER,
     Session,
@@ -15,6 +17,70 @@ from implementations.brain.fitness import (  # noqa: E402
 )
 
 TODAY = date(2026, 12, 31)
+
+
+class OptInGateTestCase(unittest.TestCase):
+    """Training data is personal: the module stays closed until a project opts in."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.brain = support.make_brain(Path(self.temp.name) / "brain.db")
+        self.brain.ensure_project("sport", "Sport")
+        self.brain.ensure_project("work", "Work")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_logging_is_refused_until_the_project_opts_in(self):
+        with self.assertRaises(ConsentError) as caught:
+            self.brain.log_training("sport", "anna", "2026-12-30", "cardio", 30)
+        self.assertIn("fitness_reading", str(caught.exception))
+        self.assertEqual(self.brain.journal.sessions("anna"), [])
+
+    def test_reading_a_summary_is_refused_until_the_project_opts_in(self):
+        with self.assertRaises(ConsentError):
+            self.brain.training_summary("sport", "anna")
+        with self.assertRaises(ConsentError):
+            self.brain.training_chart("sport", "anna")
+
+    def test_consent_for_one_project_does_not_open_another(self):
+        self.brain.eva_consent("sport", "fitness_reading", grant=True)
+        self.brain.log_training("sport", "anna", "2026-12-30", "cardio", 30)
+        with self.assertRaises(ConsentError):
+            self.brain.log_training("work", "anna", "2026-12-30", "cardio", 30)
+
+    def test_after_opt_in_the_journal_works_and_names_the_purpose(self):
+        self.brain.eva_consent("sport", "fitness_reading", grant=True)
+        self.brain.log_training("sport", "anna", "2026-12-30", "cardio", 30,
+                                distance_km=5.0)
+        summary = self.brain.training_summary("sport", "anna", weeks=2)
+        self.assertEqual(summary["opt_in"], "fitness_reading")
+        self.assertEqual(summary["project_id"], "sport")
+        self.assertEqual(sum(item["sessions"] for item in summary["weekly"]), 1)
+
+    def test_revoking_consent_closes_the_module_again(self):
+        self.brain.eva_consent("sport", "fitness_reading", grant=True)
+        self.brain.log_training("sport", "anna", "2026-12-30", "cardio", 30)
+        self.brain.eva_consent("sport", "fitness_reading", revoke=True)
+        with self.assertRaises(ConsentError):
+            self.brain.training_summary("sport", "anna")
+
+    def test_erasure_works_after_consent_is_revoked(self):
+        self.brain.eva_consent("sport", "fitness_reading", grant=True)
+        self.brain.log_training("sport", "anna", "2026-12-30", "cardio", 30)
+        self.brain.eva_consent("sport", "fitness_reading", revoke=True)
+        with self.assertRaises(ValueError):
+            self.brain.delete_training("sport", "anna")
+        report = self.brain.delete_training("sport", "anna", confirm=True)
+        self.assertEqual(report["deleted"], 1)
+        self.assertEqual(self.brain.journal.sessions("anna"), [])
+        events = [event["event_type"] for event
+                  in self.brain.store.audit_events("sport")]
+        self.assertIn("training_deleted", events)
+
+    def test_an_unknown_project_is_refused(self):
+        with self.assertRaises(Exception):
+            self.brain.training_summary("nobody", "anna")
 
 
 class SessionValidationTestCase(unittest.TestCase):

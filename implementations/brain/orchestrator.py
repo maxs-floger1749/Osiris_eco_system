@@ -763,31 +763,49 @@ class BrainCore:
                 "questions": clarification_questions(self.store, self.memory,
                                                      project_id)}
 
-    def log_training(self, athlete: str, day: str, kind: str,
+    def log_training(self, project_id: str, athlete: str, day: str, kind: str,
                      duration_min: float, *, distance_km: float | None = None,
                      load: float | None = None, notes: str = "") -> int:
         from datetime import date as _date
 
+        self._require_fitness(project_id)
         return self.journal.log(TrainingSession(
             athlete=athlete, day=_date.fromisoformat(day), kind=kind,
             duration_min=duration_min, distance_km=distance_km, load=load,
             notes=notes))
 
-    def training_chart(self, athlete: str, *, metric: str = "load",
-                       weeks: int = 8) -> str:
+    def training_chart(self, project_id: str, athlete: str, *,
+                       metric: str = "load", weeks: int = 8) -> str:
+        self._require_fitness(project_id)
         return self.journal.chart(athlete, metric=metric, weeks=weeks)
 
-    def delete_training(self, athlete: str, *, confirm: bool = False) -> dict[str, Any]:
-        return self.journal.delete_athlete(athlete, confirm=confirm)
+    def delete_training(self, project_id: str, athlete: str, *,
+                        confirm: bool = False) -> dict[str, Any]:
+        """Erasure stays possible without consent: consent governs reading."""
+        self.store.get_project(project_id)
+        removed = self.journal.delete_athlete(athlete, confirm=confirm)
+        if confirm:
+            self.store.log_event(project_id, "training_deleted",
+                                 {"athlete": athlete,
+                                  "deleted": removed.get("deleted")})
+        return removed
 
-    def training_summary(self, athlete: str, *, weeks: int = 8) -> dict[str, Any]:
+    def training_summary(self, project_id: str, athlete: str, *,
+                         weeks: int = 8) -> dict[str, Any]:
+        self._require_fitness(project_id)
         return {
+            "project_id": project_id,
             "athlete": athlete,
+            "opt_in": "fitness_reading",
             "weekly": self.journal.weekly(athlete, weeks=weeks),
             "personal_bests": self.journal.personal_bests(athlete),
             "load": self.journal.load_summary(athlete),
             "trend": self.journal.trend(athlete, "load", weeks=weeks),
         }
+
+    def _require_fitness(self, project_id: str) -> None:
+        self.store.get_project(project_id)
+        self.companion.require(project_id, "fitness_reading")
 
     # ----------------------------------------------------------- capabilities
     def register_capability(self, capability: Capability) -> dict[str, Any]:

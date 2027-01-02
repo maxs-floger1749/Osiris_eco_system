@@ -31,6 +31,7 @@ from .science import UnitError, parse_unit
 
 PURPOSES = (
     "health_reading",
+    "fitness_reading",
     "health_reminders",
     "microphone_session",
     "notifications",
@@ -493,6 +494,10 @@ class CompanionDesk:
                  "source": row["source"], "quality": row["quality"],
                  "measured_at": row["measured_at"], "note": row["note"]}
                 for row in rows]
+
+    def require(self, project_id: str, purpose: str) -> None:
+        """Refuse loudly when a purpose was never granted for this project."""
+        self._require(project_id, purpose)
 
     def count_observations_before(self, project_id: str, cutoff: str) -> int:
         self.init()
