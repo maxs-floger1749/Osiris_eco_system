@@ -541,6 +541,32 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(scored.status_code, 200, scored.text)
         self.assertEqual(scored.json()["capability"]["status"], "screened")
 
+    def test_a_catalogue_refresh_passes_over_http_without_activating(self):
+        from implementations.brain.config import ProviderSpec
+        from implementations.brain.router import ModelRouter
+
+        spec = ProviderSpec(name="local", kind="openai_compatible", model="m",
+                            base_url="http://127.0.0.1:11434/v1",
+                            capabilities=("reasoning",))
+        router = ModelRouter((spec,), transport=support.static_transport("ok"))
+        brain = support.make_brain(self.db, router=router, auth_token=TOKEN)
+        brain.discovery._get = lambda url, headers, timeout, max_bytes: {
+            "data": [{"id": "qwen2.5:7b"}]}
+        server.set_brain(brain)
+
+        response = self.client.post("/catalog/refresh", headers=HEADERS,
+                                    json={"license_name": "apache-2.0",
+                                          "price_model": "free"})
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["discovered"][0]["new"], ["local-qwen2.5-7b"])
+        self.assertEqual(payload["activated"], [])
+        self.assertEqual(payload["unreachable"], [])
+        self.assertEqual(payload["providers"], ["local"])
+
+        unauthorised = self.client.post("/catalog/refresh", json={})
+        self.assertEqual(unauthorised.status_code, 401, unauthorised.text)
+
     def test_a_formula_pack_becomes_a_notebook_over_http(self):
         self.client.post("/projects", headers=HEADERS,
                          json={"project_id": "packs", "name": "Packs"})
