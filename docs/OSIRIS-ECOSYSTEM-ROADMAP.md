@@ -1,7 +1,7 @@
 # OSIRIS Ecosystems — Master Roadmap
 
 **Status:** Living roadmap / canonical cross-agent work queue  
-**Last updated:** 2026-12-30  
+**Last updated:** 2027-01-01  
 **Product principle:** Collaborative Autonomy  
 **Target repository:** https://github.com/maxs-floger1749/Osiris_eco_system
 
@@ -397,3 +397,64 @@ The GitHub search is a rolling discovery process, not a literal exhaustive scan 
 4. [ ] NOT STARTED — Decide canonical architecture and integration boundaries, explicitly excluding Titan.
 5. [ ] NOT STARTED — Implement the smallest end-to-end collaborative OSIRIS slice using selected existing components rather than unnecessary rewrites.
 6. [ ] NOT STARTED — Expand the remaining ecosystem workstreams using the same evidence and reuse process.
+
+
+### 2027-01-01 — Reconciliation with owner concept document OSIRIS v0.2
+
+**Source reviewed:** `OSIRIS_concept_roadmap_v0.2.docx` (four pages; sections 1–6).  
+**Repository baseline:** `feat/brain-deploy-android-sync`, tree at commit `cc6a7b65728fb3c241a106cb5254c17e9620e25c`.  
+**Canonical destination:** this file, `docs/OSIRIS-ECOSYSTEM-ROADMAP.md`.  
+**Review scope:** repository tree plus the canonical roadmap, product charter, agent instructions, migration/source maps, OSIRIS master/robotics roadmaps, Android/PC voice architecture, Device Lab, EVA wearable architecture, and the roadmap comparison/integration notes. This was a documentation and repository-structure reconciliation, not a line-by-line audit or test of every source file.
+
+The concept document is treated as an input describing the owner's intended direction, not as evidence that its components exist or are approved to override the current product charter. The existing workstreams A–M already cover most of its broad capability goals. The following mapping makes the relationship and unresolved gaps explicit.
+
+| Concept v0.2 item | Existing roadmap / repository location | Reconciliation and remaining work |
+|---|---|---|
+| OSIRIS Core, local + cloud-assisted models, RAG | A, B; `core/brain/`; `apps/osiris/src/assistant/`; model-router docs | Covered at ecosystem level. Add explicit small-model resource benchmarks, retrieval evaluation, offline degradation, and one canonical Brain/memory decision. Cloud API is an optional provider, not a training dependency. |
+| Offline Russian voice, wake word, STT, TTS | G; `apps/osiris/docs/ARCHITECTURE_ANDROID_PC_VOICE.md` | Covered but not sufficiently acceptance-tested. Add Russian-language offline benchmark, wake-word false-accept/false-reject tests, latency/RAM/CPU targets, microphone privacy indicator, push-to-talk fallback, and text fallback. The current Android/PC architecture also describes remote STT providers; it must not be represented as offline until a local provider is tested. |
+| Board/component vision and soldering instructions | F, E, G; OSIRIS Build / Workshop references | Missing as a distinct acceptance-tested capability. Add a camera-to-guidance vertical slice: a small labelled component dataset, confidence/unknown handling, board/component detection, step-by-step sourced instructions, and human confirmation. Do not claim AR glasses support before a real device prototype is validated. |
+| Persistent personal/project memory and local vector search | A, D | Covered in intent; canonical store, embedding/index lifecycle, retention, deletion, export, access boundaries, and recovery remain unresolved. Avoid creating a second memory system before comparing existing stores. |
+| Planning, code execution sandbox, document search | A, D, L; autonomous-developer and Brain modules | Covered broadly. Add explicit sandbox isolation, resource/network limits, artifact provenance, cancellation, reproducible test reports, and permission tests before any agent can execute code. |
+| Watch telemetry, training and recovery context | I; `apps/osiris/docs/eva-health-wearables-architecture.md` | Covered by Fitness Intelligence and EVA. Add data provenance, freshness, units, missing-data behavior, consent scopes, and a scheduling policy that treats recovery suggestions as optional context rather than overriding user priorities. No diagnosis or medication guidance. |
+| Device-to-device communication and reliable messaging | H, J; `platform/osiris-bridge/` and Device Lab | Covered in part. Add a versioned message envelope, authenticated peer identity, replay protection, monotonic sequence/epoch handling, delivery acknowledgement, bounded retry, expiry, offline queue, key rotation, and revocation tests. Do not assume radio transport is secure merely because the payload is encrypted. |
+| RSLN cryptography: HKDF, AES-GCM, Shamir, key epochs | L, M; `platform/rsln/` | Existing RSLN is a partial imported module, not evidence that the proposed end-to-end protocol is implemented or reviewed. Audit primitives and threat model before adoption; use maintained libraries and standard constructions. Add nonce uniqueness, key separation, authenticated metadata, recovery/rotation tests, and independent review. Shamir shares are for recovery/escrow design, not a substitute for authentication or access control. |
+| Radio link / GNU Radio / signal measurements | E, F, J | Not a general ecosystem blocker. A narrowly scoped, lawful communications research track may measure link quality, throughput, error rate and resilience using simulated or controlled benign test signals. Do not add interception, jamming, electronic-warfare, targeting or operational military capabilities. |
+| TITAN OS / OSINT package | C and existing `apps/osiris/` | **Not adopted.** The current Charter and AGENTS.md explicitly exclude TitanOS/Titan from OSIRIS. Existing OSIRIS is a separate OSINT dashboard; retain its own provenance and boundaries. Do not reintroduce Titan names, code, dependencies or platform architecture. |
+| ARES = TITAN OS + OSIRIS Core | Product charter and platform boundaries | **Not adopted as written.** It depends on the explicitly excluded Titan platform and conflates distinct modules. Any future umbrella name or packaging decision requires a separate owner decision and must preserve the Charter's exclusions. |
+| Drone swarm, radio payloads, REB/RTR and signal interception | J; `apps/osiris/docs/robotics-platform-roadmap.md` | The current robotics roadmap is limited to lawful civilian/research platforms and safety-supervised operation. Keep robotics work to simulation, inspection, mapping, education, safe telemetry and authenticated non-harmful control. Do not add electronic-warfare, signal interception, weapon payload, targeting, pursuit or harmful interception functions. |
+| Glasses, watches, phone, earbuds, rings and other wearables | G, H, I; EVA and Android/PC architecture | Broadly represented, but device-specific adapters, compatibility matrix, consent, background lifecycle, offline behavior and end-to-end tests remain. Prioritize phone/PC vertical slice, then one supported wearable; glasses/ring remain exploratory until hardware/API access is verified. |
+| Smart-home interfaces | H, L | Missing as an explicit integration target. Add an opt-in adapter with device allowlist, read/write scopes, local-first operation, audit, safe defaults and fresh approval for locks, heating, alarms or other consequential controls. |
+| Offline operation without Python on target devices | B, G, H, M | Add packaging/runtime acceptance criteria per platform: supported OS/CPU, model and asset sizes, memory budget, install/upgrade/rollback, signed artifacts, and operation when the server/network is unavailable. A Python-free client does not mean the whole ecosystem has no Python services. |
+| Kill switch / ARES deactivation | L, J | Add a deterministic, independently enforced emergency-stop and agent-disable design. A language model or ordinary agent must not be able to invoke, suppress, reset or override the safety stop. Define separate authenticated operator authority, physical stop where applicable, audit, safe-state behavior and recovery procedure. |
+| Steganography / hidden RSLN container | L | Not a foundational security milestone. Defer until core encryption, authentication, key lifecycle, threat model and independent review are complete. Steganography does not provide confidentiality or integrity and must not be used to conceal harmful activity or evade monitoring. |
+| Long-horizon speculative topics (new-physics reactor, cognitive effects of music, accelerated thinking) | F, E | Keep as research questions only, with testable hypotheses, evidence standards, ethics and safety review. Do not place speculative outcomes on the critical implementation path or present them as established capabilities. |
+
+#### Additional acceptance criteria added to the existing workstreams
+
+- **A / D — Brain and project memory:** define a single canonical memory API; store project state and provenance; test retrieval quality, conflict resolution, retention, export/deletion, authorization and crash recovery.
+- **B / G — Offline model and voice:** publish a reproducible device benchmark (model, quantization, hardware, RAM, cold-start, tokens/second, Russian task quality, STT/TTS latency); define a tested offline mode and a clear online-provider boundary.
+- **F / E — Visual technical assistance:** evaluate component recognition on held-out board images; expose confidence and abstain when uncertain; link instructions to reviewed source material; require user confirmation before consequential physical work.
+- **H / L — Messaging and device security:** test replay, duplicate, reorder, stale epoch, revoked device, clock drift, reconnect and key-rotation cases; use authenticated encryption with unique nonces and explicit peer authorization.
+- **I — Health-aware scheduling:** use opt-in, quality-labelled wearable observations; allow the user to set work/deadline priority; provide explainable, non-diagnostic suggestions and never silently reschedule critical tasks based on a single sensor value.
+- **L / J — Emergency and physical safety:** keep emergency stop outside the agent permission graph; require independent deterministic enforcement, fail-safe behavior and human-controlled reset; do not permit remote or model-driven bypass.
+- **H — Smart-home integration:** add scoped adapters and per-device approval policies; default to read-only until write actions are separately reviewed and authorized.
+- **M — Build and deployment:** document target-specific runtime requirements, signed packages, update/rollback and offline installation; verify on actual target hardware before marking platform compatibility complete.
+
+#### Dependency-aware ordering refinement
+
+The concept's six stages are retained as historical source context, not copied as the delivery sequence: they put cryptography, radio, OSINT and steganography ahead of the shared platform contracts and safety foundation. The canonical dependency-aware phases in section 9 remain authoritative. Refine execution within those phases as follows:
+
+1. Complete Phase 0 inventory, source provenance, build/test baselines and canonical Brain/memory comparison.
+2. Establish Phase 1 identity, task/event contracts, authenticated APIs, approval ledger, audit and sandbox boundaries.
+3. Deliver one text-first project vertical slice with durable memory, provider-neutral routing and resumable bounded tasks.
+4. Add Android/PC synchronization and a tested local Russian voice path, keeping text available.
+5. Add RAG/document search and visual component-assistance prototype with confidence/abstention.
+6. Add opt-in wearable/fitness timeline and health-aware scheduling after privacy and data-quality controls.
+7. Add controlled communications research and robotics digital twins; hardware actuation remains separately gated.
+8. Add smart-home and further wearable/device adapters only after the same authentication, consent, audit and rollback contracts are proven.
+9. Defer steganography and speculative research from the critical path.
+
+No status in workstreams A–M is changed to COMPLETE by this reconciliation. Existing code presence, documentation, a prior commit, or tests for unrelated contracts do not establish end-to-end capability. The current branch's recent Brain/Android work should be recorded against the exact modules and tests it verifies in a separate evidence-based status update after the relevant files and CI results are reviewed.
+
+### 2027-01-01 — Concept v0.2 reconciliation recorded
+The concept's safe, compatible capabilities are mapped to existing workstreams and acceptance criteria above. Charter-level exclusions (TitanOS/Titan and harmful electronic-warfare or weaponized robotics scope) remain in force. This entry records planning alignment only; it is not an implementation or test-completion claim.

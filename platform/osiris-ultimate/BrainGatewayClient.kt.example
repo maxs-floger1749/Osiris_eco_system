@@ -1,0 +1,28 @@
+package com.osiris.ultimate.gateway
+
+data class ClientSyncEnvelope(
+    val clientId: String,
+    val platform: String = "android",
+    val project: String,
+    val lastEventId: String = "",
+    val voiceAvailable: Boolean = false,
+    val transportMode: String = if (voiceAvailable) "voice" else "text-fallback",
+)
+
+data class GatewayConfig(
+    val baseUrl: String,
+    val tokenEnv: String = "OSIRIS_BRAIN_TOKEN",
+    val requestTimeoutSec: Int = 20,
+    val requireApprovalBeforeRun: Boolean = true,
+)
+
+data class ApprovalDecisionRequest(
+    val approvalId: String,
+    val approved: Boolean,
+    val actor: String = "android-client",
+)
+
+data class TaskSubmitHeaders(
+    val authorizationBearer: String,
+    val idempotencyKey: String,
+)
