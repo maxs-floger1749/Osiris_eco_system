@@ -18,9 +18,15 @@ existing store so nothing here is a second Brain:
   were none;
 - sources give lineage: which system produced an object.
 
-What is deliberately absent: functions, interfaces, the OSDK, writeback to
-external systems, and dataset transforms. Those are named as remaining work in
-the roadmap rather than faked here.
+Functions are declarative: a small expression tree over an object's own
+properties and over aggregates of its links, validated when it is defined and
+evaluated without eval(), I/O or side effects. A function that reads a marked
+property reports the value as withheld rather than leaking it through
+arithmetic.
+
+What is deliberately absent: interfaces, the OSDK, writeback to external
+systems, and dataset transforms. Those are named as remaining work in the
+roadmap rather than faked here.
 """
 from __future__ import annotations
 
@@ -32,12 +38,17 @@ from datetime import datetime
 from typing import Any, Iterable, Mapping, Sequence
 
 PROPERTY_TYPES = ("string", "number", "boolean", "datetime")
+COMPARISONS = ("eq", "ne", "gt", "ge", "lt", "le")
+AGGREGATES = ("link_count", "link_sum", "link_avg", "link_min", "link_max")
 SOURCE_KINDS = ("human", "dataset", "model", "import", "external")
 MAX_PROPERTY_TEXT = 2000
 MAX_PROPERTIES = 40
 MAX_MARKINGS = 8
 MAX_DEPTH = 4
 MAX_NODES = 200
+MAX_FUNCTIONS = 50
+MAX_EXPRESSION_DEPTH = 12
+MAX_EXPRESSION_NODES = 200
 DEFAULT_PURPOSE = "ontology_write"
 
 _SCHEMA = """
@@ -89,6 +100,15 @@ CREATE TABLE IF NOT EXISTS ontology_actions (
     created REAL NOT NULL,
     PRIMARY KEY (project_id, action_name)
 );
+CREATE TABLE IF NOT EXISTS ontology_functions (
+    project_id TEXT NOT NULL,
+    function_name TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    expression_json TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    created REAL NOT NULL,
+    PRIMARY KEY (project_id, function_name)
+);
 CREATE TABLE IF NOT EXISTS ontology_sources (
     project_id TEXT NOT NULL,
     source_id TEXT NOT NULL,
@@ -110,6 +130,14 @@ CREATE INDEX IF NOT EXISTS idx_ontology_links_from
 CREATE INDEX IF NOT EXISTS idx_ontology_links_to
     ON ontology_links(project_id, to_object);
 """
+
+
+class _Withheld(Exception):
+    """Raised when an expression reads a value the project may not see."""
+
+    def __init__(self, marking: str) -> None:
+        super().__init__(marking)
+        self.marking = marking
 
 
 class OntologyError(ValueError):
@@ -542,7 +570,25 @@ class Ontology:
         if not self._visible(clearances, json.loads(row["markings_json"])):
             raise OntologyError(
                 f"object {object_id!r} скрыт: нет допуска к его меткам")
-        return self._render(row, specs[row["type_name"]], clearances)
+        rendered = self._render(row, specs[row["type_name"]], clearances)
+        computed: dict[str, Any] = {}
+        computed_withheld: list[str] = []
+        computed_errors: dict[str, str] = {}
+        for definition in self.functions(project_id):
+            if definition["target_type"] != row["type_name"]:
+                continue
+            outcome = self._evaluate_function(project_id, definition, row)
+            name = definition["function_name"]
+            if outcome["withheld"]:
+                computed_withheld.append(name)
+            elif "error" in outcome:
+                computed_errors[name] = outcome["error"]
+            else:
+                computed[name] = outcome["value"]
+        rendered["computed"] = computed
+        rendered["computed_withheld"] = sorted(computed_withheld)
+        rendered["computed_errors"] = computed_errors
+        return rendered
 
     def search(self, project_id: str, text: str, *, type_name: str | None = None,
                limit: int = 50) -> dict[str, Any]:
@@ -732,6 +778,340 @@ class Ontology:
                 "properties": sorted(validated), "approval_id": approval_id,
                 "updated": now}
 
+    # ------------------------------------------------------------ functions
+    def define_function(self, project_id: str, function_name: str,
+                        target_type: str, expression: Mapping[str, Any], *,
+                        description: str = "") -> dict[str, Any]:
+        """Declare a computed property. Nothing is executed; the tree is data."""
+        project_id = self._project(project_id)
+        function_name = _name(function_name, "function_name")
+        if target_type not in {item["type_name"]
+                               for item in self.object_types(project_id)}:
+            raise OntologyError("target_type must be a defined object type")
+        existing = {item["function_name"] for item in self.functions(project_id)}
+        if function_name not in existing and len(existing) >= MAX_FUNCTIONS:
+            raise OntologyError(f"functions exceeds {MAX_FUNCTIONS} entries")
+        spec = self._type_spec(project_id, target_type)
+        links = {item["link_name"]: item for item in self.link_types(project_id)}
+        specs = {item["type_name"]: item["properties"]
+                 for item in self.object_types(project_id)}
+        counter = [0]
+        markings = self._validate_expression(project_id, target_type, spec,
+                                             links, specs, expression, counter)
+        with self.store._tx() as db:
+            db.execute(
+                "INSERT INTO ontology_functions(project_id, function_name,"
+                " target_type, expression_json, description, created)"
+                " VALUES(?,?,?,?,?,?) ON CONFLICT(project_id, function_name)"
+                " DO UPDATE SET target_type=excluded.target_type,"
+                " expression_json=excluded.expression_json,"
+                " description=excluded.description",
+                (project_id, function_name, target_type, _canonical(expression),
+                 str(description).strip(), time.time()))
+            self.store._append_event(
+                db, project_id, "ontology_function_defined",
+                {"function_name": function_name, "target_type": target_type,
+                 "expression": expression, "read_markings": sorted(markings)})
+        return {"project_id": project_id, "function_name": function_name,
+                "target_type": target_type, "expression": dict(expression),
+                "read_markings": sorted(markings),
+                "note": "вычисляемое свойство; ничего не исполняется"}
+
+    def functions(self, project_id: str) -> list[dict[str, Any]]:
+        project_id = self._project(project_id)
+        with self.store._ro() as db:
+            rows = db.execute(
+                "SELECT * FROM ontology_functions WHERE project_id=?"
+                " ORDER BY function_name", (project_id,)).fetchall()
+        return [{"function_name": row["function_name"],
+                 "target_type": row["target_type"],
+                 "expression": json.loads(row["expression_json"]),
+                 "description": row["description"]}
+                for row in rows]
+
+    def delete_function(self, project_id: str, function_name: str) -> dict[str, Any]:
+        project_id = self._project(project_id)
+        function_name = _name(function_name, "function_name")
+        with self.store._tx() as db:
+            row = db.execute(
+                "SELECT function_name FROM ontology_functions"
+                " WHERE project_id=? AND function_name=?",
+                (project_id, function_name)).fetchone()
+            if row is None:
+                raise OntologyError(f"function {function_name!r} is not defined")
+            db.execute("DELETE FROM ontology_functions WHERE project_id=?"
+                       " AND function_name=?", (project_id, function_name))
+            self.store._append_event(db, project_id,
+                                     "ontology_function_deleted",
+                                     {"function_name": function_name})
+        return {"project_id": project_id, "function_name": function_name,
+                "deleted": True}
+
+    def _validate_expression(self, project_id: str, target_type: str,
+                             spec: Mapping[str, Any],
+                             links: Mapping[str, Mapping[str, Any]],
+                             specs: Mapping[str, Mapping[str, Any]],
+                             expression: Any, counter: list[int],
+                             depth: int = 0) -> set[str]:
+        """Reject anything the evaluator could not answer, at define time."""
+        if depth > MAX_EXPRESSION_DEPTH:
+            raise OntologyError(
+                f"выражение вложено глубже {MAX_EXPRESSION_DEPTH} уровней")
+        counter[0] += 1
+        if counter[0] > MAX_EXPRESSION_NODES:
+            raise OntologyError(f"выражение больше {MAX_EXPRESSION_NODES} узлов")
+        if not isinstance(expression, Mapping):
+            raise OntologyError("узел выражения должен быть объектом с op")
+        op = expression.get("op")
+        allowed_keys = {
+            "prop": {"op", "name"},
+            "const": {"op", "value"},
+            "add": {"op", "args"}, "sub": {"op", "args"},
+            "mul": {"op", "args"}, "div": {"op", "args"},
+            "cmp": {"op", "cmp", "args"},
+            "and": {"op", "args"}, "or": {"op", "args"},
+            "not": {"op", "args"},
+            "if": {"op", "cond", "then", "else"},
+            "coalesce": {"op", "args"},
+        }
+        for aggregate in AGGREGATES:
+            allowed_keys[aggregate] = {"op", "link", "property"}
+        if op not in allowed_keys:
+            raise OntologyError(f"неизвестная операция {op!r}")
+        extra = set(expression) - allowed_keys[op]
+        if extra:
+            raise OntologyError(
+                f"{op} не принимает поля: {', '.join(sorted(extra))}")
+        if op == "prop":
+            name = expression.get("name")
+            if name not in spec:
+                raise OntologyError(f"{name!r} не свойство типа {target_type}")
+            marking = (spec[name] or {}).get("marking")
+            return {marking} if marking else set()
+        if op == "const":
+            value = expression.get("value")
+            if isinstance(value, str) and len(value) > MAX_PROPERTY_TEXT:
+                raise OntologyError("строковая константа слишком длинная")
+            if not (value is None or isinstance(value, (bool, int, float, str))):
+                raise OntologyError("константа может быть числом, строкой,"
+                                    " true/false или null")
+            return set()
+        if op in AGGREGATES:
+            link = expression.get("link")
+            definition = links.get(link)
+            if definition is None:
+                raise OntologyError(f"тип связи {link!r} не определён")
+            if definition["from_type"] != target_type:
+                raise OntologyError(
+                    f"связь {link!r} начинается не с {target_type}")
+            property_name = expression.get("property")
+            if op == "link_count":
+                if property_name not in (None, ""):
+                    raise OntologyError("link_count не принимает property")
+                return set()
+            if property_name not in specs[definition["to_type"]]:
+                raise OntologyError(
+                    f"{property_name!r} не свойство типа {definition['to_type']}")
+            marking = specs[definition["to_type"]][property_name].get("marking")
+            return {marking} if marking else set()
+        if op == "cmp":
+            if expression.get("cmp") not in COMPARISONS:
+                raise OntologyError(f"сравнение должно быть из {COMPARISONS}")
+        if op == "if":
+            return (self._validate_expression(project_id, target_type, spec,
+                                              links, specs, expression["cond"],
+                                              counter, depth + 1)
+                    | self._validate_expression(project_id, target_type, spec,
+                                                links, specs, expression["then"],
+                                                counter, depth + 1)
+                    | self._validate_expression(project_id, target_type, spec,
+                                                links, specs, expression["else"],
+                                                counter, depth + 1))
+        args = expression.get("args")
+        if not isinstance(args, (list, tuple)) or not args:
+            raise OntologyError(f"{op} требует непустой список args")
+        if op in ("add", "sub", "mul", "div", "cmp") and len(args) != 2:
+            raise OntologyError(f"{op} требует ровно два аргумента")
+        if op == "not" and len(args) != 1:
+            raise OntologyError("not требует один аргумент")
+        markings: set[str] = set()
+        for argument in args:
+            markings |= self._validate_expression(
+                project_id, target_type, spec, links, specs, argument,
+                counter, depth + 1)
+        return markings
+
+    def _eval_expression(self, context: dict[str, Any],
+                         expression: Mapping[str, Any]) -> Any:
+        op = expression["op"]
+        if op == "prop":
+            name = expression["name"]
+            marking = (context["spec"].get(name) or {}).get("marking")
+            if marking and marking not in context["clearances"]:
+                raise _Withheld(marking)
+            return context["properties"].get(name)
+        if op == "const":
+            return expression.get("value")
+        if op in AGGREGATES:
+            return self._aggregate(context, expression)
+        if op in ("add", "sub", "mul", "div"):
+            left = self._eval_expression(context, expression["args"][0])
+            right = self._eval_expression(context, expression["args"][1])
+            if left is None or right is None:
+                return None
+            for value in (left, right):
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise OntologyError(f"{op} требует чисел")
+            if op == "div":
+                if float(right) == 0.0:
+                    raise OntologyError("деление на ноль")
+                return float(left) / float(right)
+            result = {"add": left + right, "sub": left - right,
+                      "mul": left * right}[op]
+            return float(result)
+        if op == "cmp":
+            left = self._eval_expression(context, expression["args"][0])
+            right = self._eval_expression(context, expression["args"][1])
+            if left is None or right is None:
+                return None
+            how = expression["cmp"]
+            if how in ("eq", "ne"):
+                equal = left == right
+                return equal if how == "eq" else not equal
+            for value in (left, right):
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise OntologyError(f"{how} требует чисел")
+            return {"gt": left > right, "ge": left >= right,
+                    "lt": left < right, "le": left <= right}[how]
+        if op in ("and", "or"):
+            values = [self._eval_expression(context, argument)
+                      for argument in expression["args"]]
+            if any(value is None for value in values):
+                return None
+            if any(not isinstance(value, bool) for value in values):
+                raise OntologyError(f"{op} требует true/false")
+            return all(values) if op == "and" else any(values)
+        if op == "not":
+            value = self._eval_expression(context, expression["args"][0])
+            if value is None:
+                return None
+            if not isinstance(value, bool):
+                raise OntologyError("not требует true/false")
+            return not value
+        if op == "if":
+            condition = self._eval_expression(context, expression["cond"])
+            if condition is None:
+                return None
+            if not isinstance(condition, bool):
+                raise OntologyError("условие if требует true/false")
+            branch = "then" if condition else "else"
+            return self._eval_expression(context, expression[branch])
+        if op == "coalesce":
+            for argument in expression["args"]:
+                value = self._eval_expression(context, argument)
+                if value is not None:
+                    return value
+            return None
+        raise OntologyError(f"неизвестная операция {op!r}")
+
+    def _aggregate(self, context: dict[str, Any],
+                   expression: Mapping[str, Any]) -> Any:
+        op = expression["op"]
+        link = expression["link"]
+        targets = context["targets"](link)
+        if op == "link_count":
+            return len(targets)
+        property_name = expression["property"]
+        values: list[float] = []
+        for target in targets:
+            marking = (context["specs"][target["type_name"]]
+                       .get(property_name) or {}).get("marking")
+            if marking and marking not in context["clearances"]:
+                raise _Withheld(marking)
+            value = target["properties"].get(property_name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise OntologyError(
+                    f"{property_name} не число, агрегат невозможен")
+            values.append(float(value))
+        if not values:
+            return None
+        if op == "link_sum":
+            return float(sum(values))
+        if op == "link_avg":
+            return float(sum(values) / len(values))
+        if op == "link_min":
+            return float(min(values))
+        return float(max(values))
+
+    def _evaluate_function(self, project_id: str, definition: Mapping[str, Any],
+                           row: Mapping[str, Any]) -> dict[str, Any]:
+        specs = {item["type_name"]: item["properties"]
+                 for item in self.object_types(project_id)}
+        clearances = self._clearances(project_id)
+        cache: dict[str, list[dict[str, Any]]] = {}
+
+        def targets(link_name: str) -> list[dict[str, Any]]:
+            if link_name in cache:
+                return cache[link_name]
+            with self.store._ro() as db:
+                found = db.execute(
+                    "SELECT o.object_id, o.type_name, o.properties_json,"
+                    " o.markings_json FROM ontology_links l"
+                    " JOIN ontology_objects o ON o.project_id = l.project_id"
+                    " AND o.object_id = l.to_object"
+                    " WHERE l.project_id=? AND l.from_object=? AND l.link_name=?"
+                    " ORDER BY o.object_id",
+                    (project_id, row["object_id"], link_name)).fetchall()
+            items = []
+            for item in found:
+                markings = json.loads(item["markings_json"])
+                if not self._visible(clearances, markings):
+                    raise _Withheld(",".join(markings))
+                items.append({"object_id": item["object_id"],
+                              "type_name": item["type_name"],
+                              "properties": json.loads(item["properties_json"])})
+            cache[link_name] = items
+            return items
+
+        context = {"properties": json.loads(row["properties_json"]),
+                   "spec": specs[row["type_name"]], "specs": specs,
+                   "clearances": clearances, "targets": targets}
+        try:
+            return {"value": self._eval_expression(
+                context, definition["expression"]), "withheld": False}
+        except _Withheld as withheld:
+            return {"value": None, "withheld": True,
+                    "reason": f"нет допуска к метке {withheld.marking}"}
+        except OntologyError as error:
+            return {"value": None, "withheld": False, "error": str(error)}
+
+    def compute(self, project_id: str, function_name: str,
+                object_id: str) -> dict[str, Any]:
+        """Evaluate one declared function for one object."""
+        project_id = self._project(project_id)
+        function_name = _name(function_name, "function_name")
+        definition = {item["function_name"]: item
+                      for item in self.functions(project_id)}.get(function_name)
+        if definition is None:
+            raise OntologyError(f"function {function_name!r} is not defined")
+        object_id = _text(object_id, "object_id", limit=300)
+        with self.store._ro() as db:
+            row = db.execute(
+                "SELECT * FROM ontology_objects WHERE project_id=?"
+                " AND object_id=?", (project_id, object_id)).fetchone()
+        if row is None:
+            raise OntologyError(f"object {object_id!r} does not exist")
+        if row["type_name"] != definition["target_type"]:
+            raise OntologyError(
+                f"{function_name} считается для {definition['target_type']},"
+                f" не для {row['type_name']}")
+        outcome = self._evaluate_function(project_id, definition, row)
+        return {"project_id": project_id, "function_name": function_name,
+                "object_id": object_id, "target_type": definition["target_type"],
+                **outcome}
+
     # -------------------------------------------------------------- summary
     def summary(self, project_id: str) -> dict[str, Any]:
         project_id = self._project(project_id)
@@ -752,6 +1132,7 @@ class Ontology:
                 "object_types": len(self.object_types(project_id)),
                 "link_types": len(self.link_types(project_id)),
                 "actions": len(self.actions(project_id)),
+                "functions": len(self.functions(project_id)),
                 "objects": sum(int(row["rows"]) for row in per_type),
                 "by_type": {row["type_name"]: int(row["rows"])
                             for row in per_type},

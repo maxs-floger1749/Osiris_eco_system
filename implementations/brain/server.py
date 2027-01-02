@@ -1190,6 +1190,54 @@ def ontology_marking(request: OntologyMarkingRequest,
         raise _translate(exc) from exc
 
 
+class OntologyFunctionRequest(BaseModel):
+    project_id: str
+    function_name: str
+    target_type: str
+    expression: dict[str, Any]
+    description: str = ""
+
+
+@app.post("/ontology/functions")
+def ontology_function(request: OntologyFunctionRequest,
+                      brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.ontology_define_function(
+            request.project_id, request.function_name, request.target_type,
+            request.expression, description=request.description)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/ontology/functions")
+def ontology_functions(project_id: str = Query(...),
+                       brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"functions": brain.ontology_functions(project_id)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.delete("/ontology/functions/{function_name}")
+def ontology_delete_function(function_name: str, project_id: str = Query(...),
+                             brain: BrainCore = Depends(require_token)
+                             ) -> dict[str, Any]:
+    try:
+        return brain.ontology_delete_function(project_id, function_name)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/ontology/compute")
+def ontology_compute(project_id: str = Query(...), function_name: str = Query(...),
+                     object_id: str = Query(...),
+                     brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.ontology_compute(project_id, function_name, object_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
 @app.get("/ontology/summary")
 def ontology_summary(project_id: str = Query(...),
                      brain: BrainCore = Depends(require_token)) -> dict[str, Any]:

@@ -2768,6 +2768,76 @@ def scenario_fleet_dashboard(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_ontology_functions(tmp: Path) -> ScenarioResult:
+    """A computed property is declared data, evaluated without code."""
+    result = ScenarioResult("ontology_functions")
+    brain = _brain(tmp / "functions.db")
+    brain.ensure_project("plant", "Plant")
+    brain.eva_consent("plant", "ontology_write", grant=True)
+    brain.ontology_define_object_type("plant", "Part", {
+        "cost": {"type": "number"},
+        "rate": {"type": "number", "marking": "finance"},
+    })
+    brain.ontology_define_object_type("plant", "Machine", {
+        "name": {"type": "string", "required": True},
+        "hours": {"type": "number"},
+    })
+    brain.ontology_define_link_type("plant", "has_part", "Machine", "Part")
+    brain.ontology_grant_marking("plant", "finance")
+    brain.ontology_put_object("plant", "Machine", "m1",
+                              {"name": "Pump", "hours": 2.0})
+    for index, cost in enumerate((10.0, 32.5)):
+        brain.ontology_put_object("plant", "Part", f"p{index}",
+                                  {"cost": cost, "rate": 5.0})
+        brain.ontology_link_objects("plant", "has_part", "Machine:m1",
+                                    f"Part:p{index}")
+    brain.ontology_define_function("plant", "parts_cost", "Machine", {
+        "op": "mul", "args": [
+            {"op": "link_sum", "link": "has_part", "property": "cost"},
+            {"op": "prop", "name": "hours"}]})
+    brain.ontology_define_function("plant", "part_count", "Machine",
+                                   {"op": "link_count", "link": "has_part"})
+    brain.ontology_define_function("plant", "rate", "Part",
+                                   {"op": "prop", "name": "rate"})
+    machine = brain.ontology_object("plant", "Machine:m1")
+    result.facts["machine"] = machine
+
+    refused = ""
+    try:
+        brain.ontology_define_function("plant", "typo", "Machine",
+                                       {"op": "prop", "name": "hourly"})
+    except Exception as exc:
+        refused = str(exc)
+    refused_op = ""
+    try:
+        brain.ontology_define_function("plant", "shell", "Machine",
+                                       {"op": "exec", "code": "import os"})
+    except Exception as exc:
+        refused_op = str(exc)
+
+    brain.ontology_revoke_marking("plant", "finance")
+    withheld = brain.ontology_compute("plant", "rate", "Part:p0")
+
+    result.add("a_computed_property_is_answered",
+               machine["computed"].get("parts_cost") == 85.0)
+    result.add("an_aggregate_counts_the_links",
+               machine["computed"].get("part_count") == 2)
+    result.add("a_typo_is_refused_before_anything_runs",
+               "hourly" in refused)
+    result.add("an_operation_outside_the_vocabulary_is_refused",
+               "exec" in refused_op)
+    result.add("a_marked_input_is_withheld_not_leaked",
+               withheld["value"] is None and withheld["withheld"]
+               and "finance" in withheld["reason"])
+    result.add("the_withheld_function_is_named_on_the_object",
+               "rate" in brain.ontology_object("plant", "Part:p0")
+               ["computed_withheld"])
+    result.add("nothing_was_executed_to_answer_the_question",
+               all(isinstance(item["expression"], dict)
+                   for item in brain.ontology_functions("plant")))
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -2810,6 +2880,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "system_overview": scenario_system_overview,
     "task_evidence": scenario_task_evidence,
     "fleet_dashboard": scenario_fleet_dashboard,
+    "ontology_functions": scenario_ontology_functions,
 }
 
 

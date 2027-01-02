@@ -541,6 +541,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--apply", default="")
     p.add_argument("--approval", default="")
     p.add_argument("--requested-by", default="")
+    p.add_argument("--define-function", default="",
+                   help="declare a computed property from a JSON expression")
+    p.add_argument("--expression", default="",
+                   help="JSON expression tree for --define-function")
+    p.add_argument("--functions", action="store_true")
+    p.add_argument("--delete-function", default="")
+    p.add_argument("--compute", default="",
+                   help="function name to evaluate for --object")
     p.add_argument("--confirm", action="store_true")
 
     p = sub.add_parser("money", help="bookkeeping: revenue, expenses, statement")
@@ -1472,6 +1480,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                     _coerce_values(spec[target["type_name"]], args.set),
                     approval_id=args.approval or None,
                     requested_by=args.requested_by))
+            elif args.define_function:
+                if not args.target or not args.expression:
+                    raise ValueError("--define-function needs --target and"
+                                     " --expression")
+                _emit(brain.ontology_define_function(
+                    args.project, args.define_function, args.target,
+                    json.loads(args.expression),
+                    description=args.description))
+            elif args.delete_function:
+                _emit(brain.ontology_delete_function(args.project,
+                                                     args.delete_function))
+            elif args.functions:
+                _emit({"functions": brain.ontology_functions(args.project)})
+            elif args.compute:
+                if not args.object:
+                    raise ValueError("--compute needs --object")
+                _emit(brain.ontology_compute(args.project, args.compute,
+                                             args.object))
             elif args.types:
                 _emit({"object_types": brain.ontology_object_types(
                     args.project)})

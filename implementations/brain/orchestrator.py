@@ -1032,6 +1032,28 @@ class BrainCore:
     def ontology_markings(self, project_id: str) -> list[str]:
         return self.ontology.markings(project_id)
 
+    def ontology_define_function(self, project_id: str, function_name: str,
+                                 target_type: str,
+                                 expression: dict[str, Any], *,
+                                 description: str = "") -> dict[str, Any]:
+        """Declare a computed property; the expression is data, not code."""
+        self._require_ontology_write(project_id)
+        return self.ontology.define_function(project_id, function_name,
+                                             target_type, expression,
+                                             description=description)
+
+    def ontology_functions(self, project_id: str) -> list[dict[str, Any]]:
+        return self.ontology.functions(project_id)
+
+    def ontology_delete_function(self, project_id: str,
+                                 function_name: str) -> dict[str, Any]:
+        self._require_ontology_write(project_id)
+        return self.ontology.delete_function(project_id, function_name)
+
+    def ontology_compute(self, project_id: str, function_name: str,
+                         object_id: str) -> dict[str, Any]:
+        return self.ontology.compute(project_id, function_name, object_id)
+
     def ontology_summary(self, project_id: str) -> dict[str, Any]:
         return self.ontology.summary(project_id)
 

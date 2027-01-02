@@ -667,6 +667,53 @@ class ServerTestCase(unittest.TestCase):
                                          "object_id": "Asset:pump-1"})
         self.assertEqual(single.json()["properties"]["pressure"], 4.2)
 
+    def test_ontology_function_round_trip_over_http(self):
+        self._ontology_project()
+        self.client.post("/ontology/types", headers=HEADERS, json={
+            "project_id": "plant", "type_name": "Asset",
+            "properties": {"name": {"type": "string", "required": True},
+                           "pressure": {"type": "number"}}})
+        self.client.post("/ontology/objects", headers=HEADERS, json={
+            "project_id": "plant", "type_name": "Asset",
+            "business_key": "pump-1",
+            "properties": {"name": "Pump 1", "pressure": 4.2}})
+        defined = self.client.post("/ontology/functions", headers=HEADERS, json={
+            "project_id": "plant", "function_name": "over_pressure",
+            "target_type": "Asset",
+            "expression": {"op": "cmp", "cmp": "gt", "args": [
+                {"op": "prop", "name": "pressure"},
+                {"op": "const", "value": 4.0}]}})
+        self.assertEqual(defined.status_code, 200, defined.text)
+        listed = self.client.get("/ontology/functions", headers=HEADERS,
+                                 params={"project_id": "plant"})
+        self.assertEqual([item["function_name"]
+                          for item in listed.json()["functions"]],
+                         ["over_pressure"])
+        computed = self.client.get("/ontology/compute", headers=HEADERS,
+                                   params={"project_id": "plant",
+                                           "function_name": "over_pressure",
+                                           "object_id": "Asset:pump-1"})
+        self.assertTrue(computed.json()["value"])
+        single = self.client.get("/ontology/object", headers=HEADERS,
+                                 params={"project_id": "plant",
+                                         "object_id": "Asset:pump-1"})
+        self.assertEqual(single.json()["computed"], {"over_pressure": True})
+        deleted = self.client.delete("/ontology/functions/over_pressure",
+                                     headers=HEADERS,
+                                     params={"project_id": "plant"})
+        self.assertTrue(deleted.json()["deleted"])
+
+    def test_ontology_function_typo_is_a_client_error(self):
+        self._ontology_project()
+        self.client.post("/ontology/types", headers=HEADERS, json={
+            "project_id": "plant", "type_name": "Asset",
+            "properties": {"name": {"type": "string", "required": True}}})
+        refused = self.client.post("/ontology/functions", headers=HEADERS, json={
+            "project_id": "plant", "function_name": "broken",
+            "target_type": "Asset",
+            "expression": {"op": "prop", "name": "nothing"}})
+        self.assertEqual(refused.status_code, 400, refused.text)
+
     def test_ontology_markings_hide_objects_over_http(self):
         self._ontology_project()
         self.client.post("/ontology/types", headers=HEADERS, json={
