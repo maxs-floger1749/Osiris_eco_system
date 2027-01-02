@@ -10,11 +10,11 @@ Original repositories remain authoritative until a reviewed migration is complet
 | OSIRIS-AUTONOMOUS-DEVELOPER | https://github.com/maxs-floger1749/OSIRIS-AUTONOMOUS-DEVELOPER | `platform/autonomous-developer/` | Partial: Python package, tests, policies, roadmap and operations docs |
 | Autoearn | https://github.com/maxs-floger1749/Autoearn | `apps/autoearn/` | Partial: app, CRM, AI/core/agent modules and tests |
 | All_source | https://github.com/maxs-floger1749/All_source | `apps/all-source/` | Partial: FastAPI backend, React/Vite frontend, Docker, Alembic and docs |
-| RSLN | https://github.com/maxs-floger1749/RSLN | `platform/rsln/` | Partial: assistant, GUI, command strategy, configuration and utility modules |
+| RSLN | https://github.com/maxs-floger1749/RSLN | `platform/rsln/` | Partial: assistant, GUI, command strategy, configuration and utility modules; source repository remains authoritative for continued development |\n| TITAN | https://github.com/maxs-floger1749/TitanOS | Separate repository (not imported) | Separate OSINT/analysis project domain; future OSIRIS coordination/integration to be defined; no source migration claimed |
 | Osirisa | https://github.com/maxs-floger1749/Osirisa | `platform/osirisa/` | Partial: training scripts, requirements, docs and launcher |
 | OSIRIS-CORE | https://github.com/maxs-floger1749/OSIRIS-CORE | External link only | Blocked by source-project safety boundary; no archives downloaded or unpacked |
 
-TitanOS is explicitly excluded from OSIRIS. Its previously imported files were removed from this destination after the owner's direction; the original `maxs-floger1749/TitanOS` repository remains untouched and is not an OSIRIS dependency.\n\n## Status vocabulary
+TITAN is included in the wider OSIRIS Ecosystem roadmap as an independently maintained project. Its original `maxs-floger1749/TitanOS` repository remains authoritative and untouched by this documentation change; no code import or working integration is claimed.\n\n## Status vocabulary
 
 - **Pending** — not yet transferred.
 - **Partial** — selected tracked files copied; remaining source tree is not mirrored.

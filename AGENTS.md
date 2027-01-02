@@ -20,7 +20,7 @@ Before making changes, read:
 
 ## Product exclusions and reuse-first rule
 
-- TitanOS / Titan is explicitly excluded from OSIRIS. Do not import, restore, integrate, depend on, or reference Titan as an OSIRIS platform. The original `maxs-floger1749/TitanOS` source repository is preserved and must not be modified; only its previously imported files in this destination were removed.
+- TITAN is a separate project domain in the wider OSIRIS Ecosystem roadmap. Its canonical source is `maxs-floger1749/TitanOS`; keep that repository independently maintained and do not copy its source tree into this monorepo without an explicit reviewed migration decision. Coordinate through documented interfaces, scoped tasks and PRs. Do not assume the project is already integrated.
 - Prefer evaluating mature, maintained, compatible open-source components before implementing a subsystem from scratch. Reuse must comply with license, attribution, security, privacy, and dependency review; do not disguise copied code by superficial renaming or license evasion. Record upstream URL, exact version/commit, license, changes, and obligations.
 - Keep the OSIRIS ecosystem distinct from any single task-execution agent. The agent is an execution capability, not the whole platform.
 
