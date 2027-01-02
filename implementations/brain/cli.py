@@ -291,6 +291,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("project")
     p.add_argument("--markdown", action="store_true",
                    help="render the report as markdown instead of JSON")
+    p.add_argument("--save", action="store_true",
+                   help="keep the rendered document as an artifact with its hash")
 
     p = sub.add_parser("catalog", help="capability catalogue and sandbox trials")
     p.add_argument("--kind", default=None, choices=["tool", "skill", "agent",
@@ -1008,11 +1010,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             else:
                 _emit({"items": brain.project_spec(args.project, kind=args.kind)})
         elif args.command == "report":
-            report = brain.progress_report(args.project)
-            if args.markdown:
-                print(render_markdown(report), end="")
+            if args.save:
+                _emit(brain.deliverable(args.project, save=True))
+            elif args.markdown:
+                print(render_markdown(brain.progress_report(args.project)), end="")
             else:
-                _emit(report)
+                _emit(brain.progress_report(args.project))
         elif args.command == "catalog":
             if args.register:
                 entrypoint = tuple(shlex.split(args.entrypoint)) if args.entrypoint else ()

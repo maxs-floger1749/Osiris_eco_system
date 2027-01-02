@@ -5,6 +5,7 @@ rebuilt after a restart and is safe to hand to a human for review.
 """
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from .memory import BrainMemory
@@ -12,6 +13,14 @@ from .store import BrainStore
 
 _OPEN_STATUSES = {"queued", "in_progress"}
 _TERMINAL_FAILURES = {"blocked", "failed"}
+
+
+def _plural(count: int, forms: tuple[str, str, str]) -> str:
+    if count % 10 == 1 and count % 100 != 11:
+        return forms[0]
+    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
+        return forms[1]
+    return forms[2]
 
 
 def _milestone_keys(milestone: dict[str, Any]) -> set[str]:
@@ -48,8 +57,17 @@ def _project_status(counts: dict[str, int], milestones: list[dict[str, Any]],
 
 
 def progress_report(store: BrainStore, memory: BrainMemory,
-                    project_id: str) -> dict[str, Any]:
-    """Assemble a reviewable report: progress, blockers, questions, next steps."""
+                    project_id: str,
+                    research: Any = None, simlab: Any = None,
+                    proposals: Any = None,
+                    scenarios: Any = None) -> dict[str, Any]:
+    """Assemble a reviewable report: progress, blockers, questions, next steps.
+
+    The evidence subsystems are optional so the report stays usable on a Brain
+    that does not have them, but when they are passed their state is part of the
+    document: a reviewer has to see which claims were sourced, which runs passed
+    and which changes are waiting, not just the task counters.
+    """
     project = store.get_project(project_id)
     tasks = store.list_tasks(project_id)
     counts = store.task_counts(project_id)
@@ -98,8 +116,91 @@ def progress_report(store: BrainStore, memory: BrainMemory,
         "audit_chain_valid": store.verify_audit_chain(),
         "simulation_is_not_proof_of_safety": True,
     }
+    report["requirements"] = memory.list_spec(project_id, kind="requirement")
+    report["constraints"] = memory.list_spec(project_id, kind="constraint")
+    report["research"] = _research_section(research, project_id)
+    report["simulations"] = _simulation_section(simlab, scenarios, project_id)
+    report["proposals"] = _proposal_section(proposals, project_id)
+    report["acceptance_criteria"] = [
+        {**item, "evidence": item.get("evidence", "")} for item in criteria
+    ]
     report["next_steps"] = _next_steps(report)
     return report
+
+
+def _research_section(research: Any, project_id: str) -> dict[str, Any]:
+    if research is None:
+        return {"available": False}
+    briefs = research.briefs(project_id)
+    details = []
+    for brief in briefs:
+        try:
+            full = research.brief(project_id, brief["brief_id"])
+        except Exception:  # a brief whose ledger row is unreadable is reported as such
+            details.append({"brief_id": brief["brief_id"],
+                            "question": brief["question"], "readable": False})
+            continue
+        details.append({
+            "brief_id": brief["brief_id"],
+            "question": brief["question"],
+            "findings": len(full.get("findings", [])),
+            "evidence_backed": int(full.get("evidence_backed", 0)),
+            "unverified": int(full.get("unverified", 0)),
+            "gaps": list(full.get("gaps", [])),
+            "readable": True,
+        })
+    return {
+        "available": True,
+        "sources": len(research.sources(project_id)),
+        "briefs": details,
+        "evidence_backed": sum(item.get("evidence_backed", 0) for item in details),
+    }
+
+
+def _simulation_section(simlab: Any, scenarios: Any,
+                        project_id: str) -> dict[str, Any]:
+    if simlab is None and scenarios is None:
+        return {"available": False}
+    section: dict[str, Any] = {"available": True}
+    if simlab is not None:
+        runs = simlab.runs(project_id, limit=20)
+        section["runs"] = len(runs)
+        section["adapters"] = [item["name"] for item in simlab.adapters()]
+        section["recent"] = [
+            {"run_id": run["run_id"], "adapter": run["adapter"],
+             "version": run.get("model_version", "")}
+            for run in runs[:5]
+        ]
+        section["notice"] = getattr(simlab, "notice", "")
+    if scenarios is not None:
+        runs = scenarios(project_id, limit=20)
+        section["scenario_runs"] = len(runs)
+        section["scenarios"] = [
+            {"run_id": run["run_id"], "name": run.get("name", ""),
+             "ok": bool(run.get("ok")), "checks": run.get("checks", 0)}
+            for run in runs[:10]
+        ]
+        section["failed_scenarios"] = [item["name"] for item in section["scenarios"]
+                                       if not item["ok"]]
+    return section
+
+
+def _proposal_section(proposals: Any, project_id: str) -> list[dict[str, Any]]:
+    if proposals is None:
+        return []
+    return [
+        {"proposal_id": item["proposal_id"], "kind": item["kind"],
+         "title": item["title"], "risk": item["risk"], "status": item["status"]}
+        for item in proposals.list(project_id)
+    ]
+
+
+def deliverable(report: dict[str, Any]) -> dict[str, Any]:
+    """The same report as one document, with the hash a review can cite."""
+    text = render_markdown(report)
+    return {"project_id": report["project_id"], "markdown": text,
+            "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "status": report["status"]}
 
 
 def _next_steps(report: dict[str, Any]) -> list[str]:
@@ -111,14 +212,20 @@ def _next_steps(report: dict[str, Any]) -> list[str]:
         steps.append(f"Разобрать {blocker['status']} задачу {blocker['task_id']}: "
                      f"{blocker['error'] or 'причина не записана'}")
     if report["open_questions"]:
-        steps.append(f"Ответить на {len(report['open_questions'])} открытых вопросов")
+        count = len(report["open_questions"])
+        steps.append(f"Ответить на {count} "
+                     + _plural(count, ("открытый вопрос", "открытых вопроса",
+                                       "открытых вопросов")))
     for milestone in report["milestones"]:
         if milestone["status"] in {"planned", "active"} and not milestone["tasks"]["total"]:
             steps.append(f"Спланировать задачи для вехи «{milestone['title']}»")
     pending = [item for item in report["acceptance_criteria"]
                if item["status"] == "pending"]
     if pending:
-        steps.append(f"Проверить {len(pending)} критериев приёмки")
+        count = len(pending)
+        steps.append(f"Проверить {count} "
+                     + _plural(count, ("критерий", "критерия", "критериев"))
+                     + " приёмки")
     if not report["audit_chain_valid"]:
         steps.append("Остановиться: журнал аудита проекта повреждён")
     return steps
@@ -188,6 +295,12 @@ def render_markdown(report: dict[str, Any]) -> str:
                  "заблокировано {}, отменено {}.".format(
                      report["total_tasks"], tasks["completed"], tasks["queued"],
                      tasks["in_progress"], tasks["blocked"], tasks["cancelled"]))
+    if report.get("requirements") or report.get("constraints"):
+        lines += ["", "## Требования и ограничения"]
+        for item in report.get("requirements") or ():
+            lines.append(f"- [{item['status']}] требование: {item['title']}")
+        for item in report.get("constraints") or ():
+            lines.append(f"- [{item['status']}] ограничение: {item['title']}")
     if report["milestones"]:
         lines += ["", "## Вехи"]
         for item in report["milestones"]:
@@ -197,7 +310,36 @@ def render_markdown(report: dict[str, Any]) -> str:
     if report["acceptance_criteria"]:
         lines += ["", "## Критерии приёмки"]
         for item in report["acceptance_criteria"]:
-            lines.append(f"- [{item['status']}] {item['title']}")
+            evidence = f" — {item['evidence']}" if item.get("evidence") else ""
+            lines.append(f"- [{item['status']}] {item['title']}{evidence}")
+    research = report.get("research") or {}
+    if research.get("briefs"):
+        lines += ["", "## Исследование"]
+        lines.append(f"Источников: {research['sources']}; находок с "
+                     f"доказательствами: {research['evidence_backed']}.")
+        for item in research["briefs"]:
+            if not item.get("readable", True):
+                lines.append(f"- {item['question']} — бриф не читается")
+                continue
+            lines.append(f"- {item['question']}: findings {item['findings']}, "
+                         f"без доказательств {item['unverified']}"
+                         + (f", пробелы: {len(item['gaps'])}" if item["gaps"] else ""))
+    simulations = report.get("simulations") or {}
+    if simulations.get("available"):
+        lines += ["", "## Симуляции"]
+        if "runs" in simulations:
+            lines.append(f"Запусков моделей: {simulations['runs']}; адаптеры: "
+                         + ", ".join(simulations.get("adapters", [])))
+        if "scenario_runs" in simulations:
+            lines.append(f"Запусков сценариев: {simulations['scenario_runs']}; "
+                         f"провалено: {len(simulations.get('failed_scenarios', []))}")
+        if simulations.get("notice"):
+            lines.append(f"_{simulations['notice']}_")
+    if report.get("proposals"):
+        lines += ["", "## Предложения изменений"]
+        for item in report["proposals"]:
+            lines.append(f"- {item['proposal_id']} [{item['status']}] "
+                         f"{item['kind']}/{item['risk']}: {item['title']}")
     if report["blockers"]:
         lines += ["", "## Блокеры"]
         for item in report["blockers"]:

@@ -911,6 +911,15 @@ def verify_claim(req: ClaimVerifyRequest,
         raise _translate(exc) from exc
 
 
+@app.get("/deliverable")
+def deliverable(project_id: str = Query(..., min_length=1), save: bool = False,
+                brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.deliverable(project_id, save=save)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
 @app.get("/spec/drafts")
 def spec_drafts(project_id: str = Query(..., min_length=1),
                 brain: BrainCore = Depends(require_token)) -> dict[str, Any]:

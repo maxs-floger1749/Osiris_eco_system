@@ -505,6 +505,27 @@ class ServerTestCase(unittest.TestCase):
                                           params={"project_id": "api"})
         self.assertEqual(unauthenticated.status_code, 401)
 
+    def test_the_deliverable_is_served_and_can_be_saved(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "doc", "name": "Doc"})
+        plain = self.client.get("/deliverable", headers=HEADERS,
+                                params={"project_id": "doc"})
+        self.assertEqual(plain.status_code, 200, plain.text)
+        body = plain.json()
+        self.assertFalse(body["saved"])
+        self.assertIn("# Отчёт: doc", body["markdown"])
+        self.assertEqual(len(body["sha256"]), 64)
+
+        saved = self.client.get("/deliverable", headers=HEADERS,
+                                params={"project_id": "doc", "save": True})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertTrue(saved.json()["saved"])
+        self.assertEqual(saved.json()["sha256"], body["sha256"])
+
+        missing = self.client.get("/deliverable", headers=HEADERS,
+                                  params={"project_id": "ghost"})
+        self.assertEqual(missing.status_code, 404, missing.text)
+
     def test_unknown_project_and_missing_token_are_distinguished(self):
         self.assertEqual(self.client.get(
             "/tasks", headers=HEADERS,

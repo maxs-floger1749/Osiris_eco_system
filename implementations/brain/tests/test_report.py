@@ -143,5 +143,122 @@ class ReportTestCase(unittest.TestCase):
             progress_report(self.brain.store, self.brain.memory, "ghost")
 
 
+class DeliverableTestCase(unittest.TestCase):
+    """The whole project as one document, with evidence and a citable hash."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.brain = support.make_brain(Path(self.temp.name) / "brain.db")
+        self.brain.ensure_project("p1", "Проект")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_a_bare_brain_reports_empty_evidence_not_missing_sections(self):
+        report = self.brain.progress_report("p1")
+        self.assertTrue(report["research"]["available"])
+        self.assertEqual(report["research"]["sources"], 0)
+        self.assertEqual(report["research"]["briefs"], [])
+        self.assertTrue(report["simulations"]["available"])
+        self.assertEqual(report["simulations"]["scenario_runs"], 0)
+        self.assertEqual(report["simulations"]["failed_scenarios"], [])
+        self.assertEqual(report["proposals"], [])
+
+    def test_the_deliverable_is_the_same_document_as_the_report(self):
+        document = self.brain.deliverable("p1")
+        self.assertFalse(document["saved"])
+        self.assertIsNone(document["artifact_id"])
+        self.assertIn("# Отчёт: p1", document["markdown"])
+        self.assertEqual(len(document["sha256"]), 64)
+        again = self.brain.deliverable("p1")
+        self.assertEqual(document["sha256"], again["sha256"])
+
+    def test_saving_keeps_the_exact_revision_and_logs_it(self):
+        saved = self.brain.deliverable("p1", save=True)
+        self.assertTrue(saved["saved"])
+        artifacts = self.brain.memory.recall(project_id="p1", kind="artifact")
+        kept = [item for item in artifacts if item["id"] == saved["artifact_id"]]
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0]["content"], saved["markdown"])
+        events = [item for item in self.brain.store.audit_events("p1")
+                  if item["event_type"] == "deliverable_saved"]
+        self.assertEqual(len(events), 1)
+        self.assertIn(saved["sha256"], events[0]["payload_json"])
+        self.assertTrue(self.brain.store.verify_audit_chain())
+
+    def test_evidence_reaches_the_document(self):
+        source = self.brain.research_source(
+            "p1", "https://bench.example.org/reach",
+            content="The arm reaches 45 cm at full extension.")
+        brief = self.brain.create_research_brief("p1", "Какой вылет?")
+        self.brain.add_research_finding("p1", brief["brief_id"], "Вылет 45 см",
+                                        kind="sourced", quote="reaches 45 cm",
+                                        cite=[source["source_id"]])
+        scenario = self.brain.run_scenario("p1", {
+            "name": "reach",
+            "steps": [{"id": "a", "adapter": "units",
+                       "parameters": {"expression": "40 cm + 5 cm", "value": "45 cm"}}],
+            "expect": [{"step": "a", "output": "value", "close_to": 0.45}]})
+        proposal = self.brain.propose_change(
+            "p1", "self_modification", "Поднять лимит", "Нужен ещё прогон",
+            ["implementations/brain/dispatch.py"], requested_by="agent-1")
+        draft = self.brain.draft_spec("p1", "Собрать узел. Не более 5 кг.")
+        applied = self.brain.apply_spec("p1", draft["draft_id"])
+        self.brain.satisfy_criterion("p1", applied["spec_ids"]["a1"],
+                                     evidence={"kind": "scenario",
+                                               "id": scenario["scenario_run_id"]})
+
+        report = self.brain.progress_report("p1")
+        self.assertTrue(report["research"]["available"])
+        self.assertEqual(report["research"]["sources"], 1)
+        self.assertEqual(report["research"]["briefs"][0]["findings"], 1)
+        self.assertTrue(report["simulations"]["available"])
+        self.assertEqual(report["simulations"]["scenario_runs"], 1)
+        self.assertIn("units", report["simulations"]["adapters"])
+        self.assertEqual(report["simulations"]["failed_scenarios"], [])
+        self.assertEqual([item["proposal_id"] for item in report["proposals"]],
+                         [proposal["proposal_id"]])
+        criterion = report["acceptance_criteria"][0]
+        self.assertEqual(criterion["status"], "met")
+        self.assertIn("scenario:", criterion["evidence"])
+
+        text = self.brain.deliverable("p1")["markdown"]
+        self.assertIn("## Требования и ограничения", text)
+        self.assertIn("требование: Собрать узел", text)
+        self.assertIn("ограничение: Не более 5 кг", text)
+        self.assertIn("## Исследование", text)
+        self.assertIn("## Симуляции", text)
+        self.assertIn("## Предложения изменений", text)
+        self.assertIn("scenario:", text)
+        self.assertIn("Собрать узел", text)
+
+    def test_a_failed_scenario_is_named_in_the_document(self):
+        self.brain.run_scenario("p1", {
+            "name": "will-fail",
+            "steps": [{"id": "a", "adapter": "units",
+                       "parameters": {"expression": "1 m", "value": "1 m"}}],
+            "expect": [{"step": "a", "output": "value", "equals": 2.0}]})
+        report = self.brain.progress_report("p1")
+        self.assertEqual(report["simulations"]["failed_scenarios"], ["will-fail"])
+        self.assertIn("провалено: 1", self.brain.deliverable("p1")["markdown"])
+
+    def test_next_steps_agree_with_the_count(self):
+        draft = self.brain.draft_spec("p1", "Собрать узел")
+        self.brain.apply_spec("p1", draft["draft_id"])
+        for _ in range(2):
+            self.brain.memory.ask_question("p1", "Вопрос?")
+        steps = self.brain.progress_report("p1")["next_steps"]
+        self.assertIn("Ответить на 2 открытых вопроса", steps)
+        self.assertIn("Проверить 1 критерий приёмки", steps)
+
+    def test_a_deliverable_does_not_leak_between_projects(self):
+        self.brain.ensure_project("p2", "Другой")
+        saved = self.brain.deliverable("p1", save=True)
+        self.assertEqual(
+            [item for item in self.brain.memory.recall(project_id="p2",
+                                                       kind="artifact")], [])
+        self.assertEqual(self.brain.deliverable("p2")["sha256"] != saved["sha256"], True)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -151,6 +151,14 @@ class ProjectIsolationTestCase(unittest.TestCase):
             json={"project_id": "beta", "by": "owner"})
         self.assertEqual(refused.status_code, 404, refused.text)
 
+    def test_beta_deliverable_does_not_contain_alpha(self):
+        alpha_doc = self._get("/deliverable", project_id="alpha")
+        self.assertIn("alpha", alpha_doc["markdown"])
+        beta_doc = self.client.get("/deliverable", headers=HEADERS,
+                                   params={"project_id": "beta"}).json()
+        self.assertNotIn("alpha", beta_doc["markdown"])
+        self.assertNotEqual(alpha_doc["sha256"], beta_doc["sha256"])
+
     def test_beta_sees_no_alpha_spec_drafts(self):
         self.assertEqual(self._get("/spec/drafts")["items"], [])
         response = self.client.get(f"/spec/drafts/{self.alpha_draft}",

@@ -31,7 +31,7 @@ from .graph import TaskGraph
 from .guard import build_system_prompt, redact_mapping, requires_approval
 from .memory import BrainMemory
 from .plan import Plan, Planner
-from .report import clarification_questions, progress_report
+from .report import clarification_questions, deliverable, progress_report
 from .proposals import ProposalDesk
 from .research import ResearchDesk
 from .sim_scenarios import ScenarioRunner
@@ -641,9 +641,24 @@ class BrainCore:
             "standing": sum(1 for item in items if item.get("status") == "active"),
         }
 
+    def deliverable(self, project_id: str, *, save: bool = False) -> dict[str, Any]:
+        """The whole project state as one document a human can review and cite."""
+        document = deliverable(self.progress_report(project_id))
+        if not save:
+            return {**document, "saved": False, "artifact_id": None}
+        artifact_id = self.memory.remember(
+            document["markdown"], kind="artifact", project_id=project_id)
+        self.store.log_event(project_id, "deliverable_saved", {
+            "sha256": document["sha256"], "artifact_id": artifact_id,
+            "status": document["status"]})
+        return {**document, "saved": True, "artifact_id": artifact_id}
+
     def progress_report(self, project_id: str) -> dict[str, Any]:
         self.store.get_project(project_id)
-        return progress_report(self.store, self.memory, project_id)
+        return progress_report(self.store, self.memory, project_id,
+                               research=self.research, simlab=self.simlab,
+                               proposals=self.proposals,
+                               scenarios=self.scenario_runs)
 
     def clarify(self, project_id: str) -> dict[str, Any]:
         self.store.get_project(project_id)
