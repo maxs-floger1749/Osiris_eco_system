@@ -10,6 +10,7 @@ import json
 from typing import Any
 
 from .memory import BrainMemory
+from .guard import redact_mapping
 from .store import BrainStore
 
 _OPEN_STATUSES = {"queued", "in_progress"}
@@ -253,6 +254,38 @@ def _next_steps(report: dict[str, Any]) -> list[str]:
     if not report["audit_chain_valid"]:
         steps.append("Остановиться: журнал аудита проекта повреждён")
     return steps
+
+
+def task_bundle(store: BrainStore, project_id: str, task_id: str, *,
+                approvals: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Everything that proves what happened to one task, in one document.
+
+    The bundle is content-addressed: the sha256 covers the task row, the events
+    that name it and the approvals bound to it, so a reviewer can say which
+    revision they read. Values are redacted before hashing, so the hash can be
+    quoted without quoting a credential.
+    """
+    task = redact_mapping(store.get_task(project_id, task_id))
+    events = [redact_mapping(event) for event in store.audit_events(project_id)
+              if task_id in str(event.get("payload_json", ""))]
+    related: list[dict[str, Any]] = []
+    for approval in approvals or []:
+        details = str(approval.get("details_json", ""))
+        if (approval.get("approval_id") == task.get("approval_id")
+                or task_id in details):
+            related.append(redact_mapping(approval))
+    content = {"project_id": project_id, "task": task, "events": events,
+               "approvals": related}
+    canonical = json.dumps(content, sort_keys=True, ensure_ascii=False,
+                           separators=(",", ":"))
+    return {
+        **content,
+        "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+        "event_count": len(events),
+        "approval_count": len(related),
+        "basis": "события, в тексте которых есть идентификатор задачи;"
+                 " разрешения, привязанные к задаче или её approval_id",
+    }
 
 
 def clarification_questions(store: BrainStore,

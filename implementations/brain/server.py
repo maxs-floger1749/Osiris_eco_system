@@ -2110,6 +2110,15 @@ def set_pause(req: PauseRequest,
         raise _translate(exc) from exc
 
 
+@app.get("/tasks/{task_id}/export")
+def export_task(task_id: str, project_id: str = Query(...),
+                brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.export_task(project_id, task_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
 @app.get("/export")
 def export_project(project_id: str = Query(..., min_length=1),
                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:

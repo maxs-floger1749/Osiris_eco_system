@@ -2710,6 +2710,32 @@ def scenario_system_overview(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_task_evidence(tmp: Path) -> ScenarioResult:
+    """A single task can be handed to a reviewer with its own proof."""
+    result = ScenarioResult("task_evidence")
+    brain = _brain(tmp / "evidence.db")
+    brain.ensure_project("lab", "Lab")
+    brain.store.add_task("lab", "t-1", "analysis", "Check the pump",
+                         {"body": "pump"})
+    brain.store.add_task("lab", "t-2", "analysis", "Unrelated", {})
+    first = brain.export_task("lab", "t-1")
+    again = brain.export_task("lab", "t-1")
+    brain.store.claim_task("lab", "t-1", owner="worker-1")
+    changed = brain.export_task("lab", "t-1")
+    result.facts.update({"first": first, "changed": changed})
+    result.add("the_bundle_names_the_task_and_its_events",
+               first["task"]["task_id"] == "t-1" and first["event_count"] > 0)
+    result.add("only_the_events_that_name_the_task_are_included",
+               all("t-1" in event["payload_json"]
+                   for event in first["events"]))
+    result.add("the_hash_is_stable_until_the_task_changes",
+               first["sha256"] == again["sha256"]
+               and first["sha256"] != changed["sha256"])
+    result.add("the_bundle_says_what_it_selected_on",
+               "идентификатор задачи" in first["basis"])
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -2750,6 +2776,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "ontology_governance": scenario_ontology_governance,
     "retention_archive": scenario_retention_archive,
     "system_overview": scenario_system_overview,
+    "task_evidence": scenario_task_evidence,
 }
 
 

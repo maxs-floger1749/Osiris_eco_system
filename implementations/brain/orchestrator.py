@@ -39,7 +39,8 @@ from .graph import TaskGraph
 from .guard import build_system_prompt, redact_mapping, requires_approval
 from .memory import BrainMemory
 from .plan import Plan, Planner
-from .report import clarification_questions, deliverable, progress_report
+from .report import (clarification_questions, deliverable, progress_report,
+                     task_bundle)
 from .proposals import ProposalDesk
 from .research import ResearchDesk, render_analyst_brief
 from .money import MoneyLedger, render_statement
@@ -1484,6 +1485,13 @@ class BrainCore:
                           for item in self.store.list_approvals(project_id, limit=500)],
             "exported_at": time.time(),
         }
+
+    def export_task(self, project_id: str, task_id: str) -> dict[str, Any]:
+        """One task with the evidence that names it, content-addressed."""
+        self.store.get_project(project_id)
+        return task_bundle(self.store, project_id, task_id,
+                           approvals=self.store.list_approvals(project_id,
+                                                               limit=500))
 
     # ------------------------------------------------------------ RSLN vault
     def request_vault_action(self, project_id: str, action: str, purpose: str,

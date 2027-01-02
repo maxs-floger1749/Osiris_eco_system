@@ -760,8 +760,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("record_id", type=int)
     p.add_argument("--text", default="")
 
-    p = sub.add_parser("export", help="export project memory")
+    p = sub.add_parser("export",
+                       help="export project memory, or one task with its evidence")
     p.add_argument("project")
+    p.add_argument("--task", default="", help="export one task instead")
 
     p = sub.add_parser("pause", help="pause or resume the runtime")
     p.add_argument("state", choices=["on", "off"])
@@ -1831,7 +1833,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "answer":
             _emit(brain.answer_question(args.project, args.record_id, args.text))
         elif args.command == "export":
-            _emit(brain.export_project(args.project))
+            if args.task:
+                _emit(brain.export_task(args.project, args.task))
+            else:
+                _emit(brain.export_project(args.project))
         elif args.command == "providers":
             if args.probe:
                 _emit(brain.router.probe())

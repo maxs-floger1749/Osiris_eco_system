@@ -72,7 +72,7 @@ decision, and superseding an unknown id are all refused. Read it back with
 | `backup` | Verified database backups: SQLite backup API (WAL included), checkpointed to a single self-contained file, manifest with sha256/size/row counts, integrity check, confirmed restore that keeps a safety copy; verification rejects a backup with a populated `-wal` because its digest would not cover it | Restore without confirmation or accept an unverified file |
 | `replay` | Reconstructs task state from the `task_*` audit events and compares it with `brain_tasks`: a row edited without an event, an event that never reached its row, an unrecognised `task_*` event and a broken or truncated log are all reported; `reconcile_all` summarises every project | Write to the database |
 | `catalog` | Capability provenance (kind, version, licence, source URL), injection screening, offline discovery from a local index, weighted assessment of price/quota/reliability, trial evidence digests, status flow `screened → trialled → approved/rejected` | Approve a capability that has not passed a sandbox trial |
-| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, worker pool, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 347 invariants across 39 scenarios | Reach the network or touch a real project database |
+| `simulation` | Deterministic end-to-end scenarios that drive store, plan, dispatch, worker pool, router, sandbox, verification, approvals, economics, science, secrets, sync, fitness and the catalogue on temporary databases, and assert 351 invariants across 40 scenarios | Reach the network or touch a real project database |
 
 ## 3. Task lifecycle
 

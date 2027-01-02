@@ -552,6 +552,26 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(body["archive"]["total"], 1)
         self.assertTrue(Path(body["archive"]["file"]).exists())
 
+    def test_task_export_returns_evidence_for_one_task(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "lab", "name": "Lab"})
+        self.brain.store.add_task("lab", "t-1", "analysis", "Check the pump",
+                                  {"body": "pump"})
+        response = self.client.get("/tasks/t-1/export", headers=HEADERS,
+                                   params={"project_id": "lab"})
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["task"]["task_id"], "t-1")
+        self.assertGreater(body["event_count"], 0)
+        self.assertEqual(len(body["sha256"]), 64)
+
+    def test_task_export_of_a_missing_task_is_404(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "lab", "name": "Lab"})
+        response = self.client.get("/tasks/t-ghost/export", headers=HEADERS,
+                                   params={"project_id": "lab"})
+        self.assertEqual(response.status_code, 404, response.text)
+
     def test_overview_returns_one_view_of_the_project(self):
         self.client.post("/projects", headers=HEADERS,
                          json={"project_id": "lab", "name": "Lab"})
