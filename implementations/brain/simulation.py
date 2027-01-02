@@ -31,6 +31,7 @@ from .backup import BackupError, create_backup, restore_backup, verify_backup
 from .benchmark import DEFAULT_TASKS, run_benchmark
 from .catalog import ASSESSMENT_WEIGHTS, Capability
 from .companion import CompanionError, MedicalBoundaryError
+from . import monitoring
 from .monitoring import dashboard, overview
 from .config import BrainConfig, ProviderSpec
 from .economics import affordable_tasks, compare_providers, estimate_plan, project_budget
@@ -2838,6 +2839,49 @@ def scenario_ontology_functions(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_fleet_trend(tmp: Path) -> ScenarioResult:
+    """Two captures a week apart, and the change is verifiable."""
+    result = ScenarioResult("fleet_trend")
+    brain = _brain(tmp / "trend.db")
+    brain.ensure_project("alpha", "Alpha")
+    brain.ensure_project("beta", "Beta")
+    brain.record_money("alpha", "expense", 50)
+    brain.store.add_task("alpha", "t-1", "analysis", "One", {})
+    start = 1_800_000_000.0
+    first = monitoring.capture(brain, now=start)
+    brain.record_money("alpha", "expense", 25)
+    brain.record_money("beta", "expense", 70, currency="USD")
+    brain.store.add_task("beta", "t-2", "analysis", "Two", {})
+    second = monitoring.capture(brain, now=start + 7 * 86400)
+    trend = monitoring.trend(brain, days=30, now=start + 7 * 86400)
+    result.facts["trend"] = trend
+
+    tampered = False
+    db = brain.store._connect()
+    try:
+        db.execute("UPDATE brain_snapshots SET payload_json=REPLACE("
+                   "payload_json, '\"tasks_total\":1', '\"tasks_total\":9')")
+        db.commit()
+    finally:
+        db.close()
+    tampered = not monitoring.verify_captures(brain)["ok"]
+
+    result.add("the_second_capture_chains_to_the_first",
+               second["prev_digest"] == first["digest"])
+    result.add("the_series_verifies_before_anyone_touches_it",
+               trend["verified"]["ok"])
+    result.add("rubles_changed_by_twenty_five",
+               trend["delta"]["spend"].get("RUB") == 25.0)
+    result.add("dollars_are_reported_separately",
+               trend["delta"]["spend"].get("USD") == 70.0)
+    result.add("the_window_spans_seven_days",
+               trend["delta"]["span_seconds"] == 7 * 86400)
+    result.add("a_new_task_shows_up_as_a_change",
+               trend["delta"]["tasks_total"] == 1)
+    result.add("an_edit_to_a_stored_capture_is_detected", tampered)
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -2881,6 +2925,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "task_evidence": scenario_task_evidence,
     "fleet_dashboard": scenario_fleet_dashboard,
     "ontology_functions": scenario_ontology_functions,
+    "fleet_trend": scenario_fleet_trend,
 }
 
 

@@ -694,6 +694,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--budget", type=float, default=None)
     p.add_argument("--currency", default="RUB")
     p.add_argument("--history-days", type=int, default=7)
+    p = sub.add_parser("snapshot",
+                       help="store the fleet's condensed state, or inspect the"
+                            " stored series")
+    p.add_argument("--projects", default="")
+    p.add_argument("--budget", type=float, default=None)
+    p.add_argument("--currency", default="RUB")
+    p.add_argument("--list", action="store_true", help="list stored snapshots")
+    p.add_argument("--verify", action="store_true",
+                   help="recompute every digest and its link")
+    p.add_argument("--prune-days", type=float, default=None,
+                   help="drop snapshots older than this many days")
+    p.add_argument("--days", type=int, default=None,
+                   help="window for --list, in days")
+    p = sub.add_parser("trend",
+                       help="stored snapshots over a window and what changed")
+    p.add_argument("--project", default="")
+    p.add_argument("--days", type=int, default=30)
     p = sub.add_parser("overview",
                        help="one project's queue, approvals, money, ontology,"
                             " retention and consent in a single view")
@@ -1845,6 +1862,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             _emit(monitoring.dashboard(brain, chosen, budget=args.budget,
                                        currency=args.currency,
                                        history_days=args.history_days))
+        elif args.command == "snapshot":
+            if args.verify:
+                _emit(monitoring.verify_captures(brain))
+            elif args.prune_days is not None:
+                _emit(monitoring.prune_captures(brain,
+                                                keep_days=args.prune_days))
+            elif args.list:
+                _emit({"snapshots": monitoring.captures(
+                    brain, days=args.days, limit=1000),
+                    "status": monitoring.captures_status(brain)})
+            else:
+                chosen = [item.strip() for item in args.projects.split(",")
+                          if item.strip()] or None
+                _emit(monitoring.capture(brain, chosen, budget=args.budget,
+                                         currency=args.currency))
+        elif args.command == "trend":
+            _emit(monitoring.trend(brain, days=args.days,
+                                   project_id=args.project or None))
         elif args.command == "overview":
             _emit(monitoring.overview(brain, args.project, budget=args.budget,
                                       currency=args.currency, days=args.days))

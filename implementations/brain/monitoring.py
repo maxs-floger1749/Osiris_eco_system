@@ -7,6 +7,8 @@ wrong?" and a text exposition format — so there is no second source of truth.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from datetime import datetime, timezone
 from typing import Any, Iterable
@@ -348,9 +350,11 @@ def dashboard(brain: Any, projects: Iterable[str] | None = None, *,
         },
         "history": _activity(brain.store, days=history_days, moment=moment),
         "attention": attention,
+        "snapshots": captures_status(brain, now=moment),
         "notes": ["персональные данные в обзор флота не попадают:"
                   " для них есть отдельный согласованный доступ",
-                  "деньги суммируются только внутри одной валюты"],
+                  "деньги суммируются только внутри одной валюты",
+                  "тренд считается по снимкам: `snapshot`, затем `trend`"],
     }
 
 
@@ -435,3 +439,252 @@ def prometheus(brain: Any, projects: Iterable[str] | None = None) -> str:
             *provider_lines,
         ])
     return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------- captures
+# The dashboard answers "now". Without a stored series there is no answer to
+# "a week ago against now", so a capture writes the fleet's condensed state
+# into its own append-only, hash-chained table. The dashboard itself still
+# stores nothing; capturing is an explicit operation an operator or a cron
+# runs, and every capture can be verified afterwards.
+
+_CAPTURE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS brain_snapshots (
+    snapshot_id TEXT PRIMARY KEY,
+    captured REAL NOT NULL,
+    prev_digest TEXT NOT NULL DEFAULT '',
+    digest TEXT NOT NULL,
+    payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_brain_snapshots_captured
+    ON brain_snapshots(captured);
+CREATE TABLE IF NOT EXISTS brain_snapshot_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+ANCHOR_KEY = "pruned_before_digest"
+
+
+def _ensure_captures(store: Any) -> None:
+    with store._ro() as db:
+        row = db.execute("SELECT name FROM sqlite_master WHERE type='table'"
+                         " AND name='brain_snapshots'").fetchone()
+    if row is None:
+        with store._tx() as db:
+            db.executescript(_CAPTURE_SCHEMA)
+
+
+def _capture_digest(prev_digest: str, captured: float, payload: Any) -> str:
+    material = "|".join([prev_digest, f"{captured:.6f}",
+                         json.dumps(payload, sort_keys=True,
+                                    separators=(",", ":"), ensure_ascii=False)])
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()[:32]
+
+
+def _capture_payload(view: dict[str, Any]) -> dict[str, Any]:
+    """Only counts, names and money per currency; no personal data, no text."""
+    projects = []
+    for row in view["projects"]:
+        spend = {item["currency"]: item["spend_total"]
+                 for item in row["money"]}
+        projects.append({
+            "project_id": row["project_id"],
+            "tasks": {key: int(row["queue"].get(key, 0) or 0)
+                      for key in ("queued", "running", "failed", "blocked",
+                                  "done")},
+            "tasks_total": int(row["tasks_total"]),
+            "pending_approvals": int(row["pending_approvals"]),
+            "spend": spend,
+            "ontology_objects": int(row["ontology_objects"]),
+            "chain_valid": bool(row["audit_chain_valid"]),
+            "paused": bool(row["paused"]),
+        })
+    return {"projects": projects,
+            "fleet": {"project_count": int(view["fleet"]["project_count"]),
+                      "tasks_total": int(view["fleet"]["tasks"]["total"]),
+                      "pending_approvals": int(
+                          view["fleet"]["tasks"]["pending_approvals"]),
+                      "spend": {code: bucket["spend"] for code, bucket in
+                                view["fleet"]["money"].items()},
+                      "ontology_objects": int(
+                          view["fleet"]["tasks"]["ontology_objects"]),
+                      "paused": list(view["fleet"]["paused"]),
+                      "over_budget": list(view["fleet"]["over_budget"]),
+                      "broken_chains": list(view["fleet"]["broken_chains"])}}
+
+
+def capture(brain: Any, projects: Iterable[str] | None = None, *,
+            budget: float | None = None, currency: str = "RUB",
+            days: int = 365, now: float | None = None) -> dict[str, Any]:
+    """Store the fleet's condensed state; the digest chains to the last one."""
+    _ensure_captures(brain.store)
+    moment = time.time() if now is None else float(now)
+    view = dashboard(brain, projects, budget=budget, currency=currency,
+                     days=days, now=moment)
+    payload = _capture_payload(view)
+    with brain.store._tx() as db:
+        last = db.execute(
+            "SELECT digest FROM brain_snapshots ORDER BY captured DESC,"
+            " rowid DESC LIMIT 1").fetchone()
+        prev_digest = last["digest"] if last is not None else ""
+        digest = _capture_digest(prev_digest, moment, payload)
+        snapshot_id = "snap-" + digest[:16]
+        db.execute(
+            "INSERT INTO brain_snapshots(snapshot_id, captured, prev_digest,"
+            " digest, payload_json) VALUES(?,?,?,?,?)",
+            (snapshot_id, moment, prev_digest, digest,
+             json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                        ensure_ascii=False)))
+        brain.store._append_event(db, None, "fleet_snapshot_captured",
+                                  {"snapshot_id": snapshot_id,
+                                   "projects": payload["fleet"]["project_count"],
+                                   "digest": digest})
+    return {"snapshot_id": snapshot_id, "captured": moment,
+            "digest": digest, "prev_digest": prev_digest, "payload": payload}
+
+
+def captures(brain: Any, *, days: int | None = None, limit: int = 500,
+             now: float | None = None) -> list[dict[str, Any]]:
+    _ensure_captures(brain.store)
+    moment = time.time() if now is None else float(now)
+    query = "SELECT * FROM brain_snapshots"
+    params: list[Any] = []
+    if days is not None:
+        query += " WHERE captured >= ?"
+        params.append(moment - float(days) * 86400)
+    query += " ORDER BY captured, rowid LIMIT ?"
+    params.append(int(limit))
+    with brain.store._ro() as db:
+        rows = db.execute(query, params).fetchall()
+    return [{"snapshot_id": row["snapshot_id"], "captured": row["captured"],
+             "digest": row["digest"], "prev_digest": row["prev_digest"],
+             "payload": json.loads(row["payload_json"])} for row in rows]
+
+
+def _anchor(brain: Any) -> str:
+    with brain.store._ro() as db:
+        row = db.execute("SELECT value FROM brain_snapshot_meta WHERE key=?",
+                         (ANCHOR_KEY,)).fetchone()
+    return str(row["value"]) if row is not None else ""
+
+
+def verify_captures(brain: Any) -> dict[str, Any]:
+    """Recompute every digest and its link to the previous capture.
+
+    After a prune the first remaining capture points at a row that is gone; its
+    ``prev_digest`` must then match the digest recorded at prune time. This is
+    tamper-evidence against corruption and accidental edits, not against an
+    attacker who can already write the database - that is the audit chain's job.
+    """
+    _ensure_captures(brain.store)
+    stored = captures(brain, limit=100000)
+    anchor = _anchor(brain)
+    broken: list[str] = []
+    previous = anchor
+    for index, item in enumerate(stored):
+        expected = _capture_digest(previous, float(item["captured"]),
+                                   item["payload"])
+        if expected != item["digest"] or item["prev_digest"] != previous:
+            broken.append(item["snapshot_id"])
+        previous = item["digest"]
+        if index == 0 and item["prev_digest"] != anchor:
+            broken.append(item["snapshot_id"])
+    return {"ok": not broken, "captures": len(stored), "broken": broken,
+            "anchored": bool(anchor), "pruned_before": anchor}
+
+
+def prune_captures(brain: Any, *, keep_days: float,
+                   now: float | None = None) -> dict[str, Any]:
+    """Drop captures older than the window; the chain verdict says so after."""
+    _ensure_captures(brain.store)
+    moment = time.time() if now is None else float(now)
+    cutoff = moment - float(keep_days) * 86400
+    with brain.store._tx() as db:
+        doomed = db.execute("SELECT COUNT(*) AS rows FROM brain_snapshots"
+                            " WHERE captured < ?", (cutoff,)).fetchone()
+        edge = db.execute("SELECT digest FROM brain_snapshots WHERE captured < ?"
+                          " ORDER BY captured DESC, rowid DESC LIMIT 1",
+                          (cutoff,)).fetchone()
+        db.execute("DELETE FROM brain_snapshots WHERE captured < ?", (cutoff,))
+        if edge is not None:
+            db.execute(
+                "INSERT INTO brain_snapshot_meta(key, value) VALUES(?,?)"
+                " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (ANCHOR_KEY, edge["digest"]))
+        brain.store._append_event(db, None, "fleet_snapshots_pruned",
+                                  {"removed": int(doomed["rows"]),
+                                   "keep_days": float(keep_days),
+                                   "anchor": edge["digest"] if edge else ""})
+    return {"removed": int(doomed["rows"]), "keep_days": float(keep_days),
+            "remaining": len(captures(brain, limit=100000))}
+
+
+def trend(brain: Any, *, days: int = 30, project_id: str | None = None,
+          now: float | None = None) -> dict[str, Any]:
+    """Stored captures over a window, and what changed between its ends."""
+    moment = time.time() if now is None else float(now)
+    stored = captures(brain, days=days, now=moment)
+    series: list[dict[str, Any]] = []
+    for item in stored:
+        payload = item["payload"]
+        if project_id is None:
+            fleet = payload["fleet"]
+            series.append({"captured": item["captured"],
+                           "digest": item["digest"],
+                           "projects": fleet["project_count"],
+                           "tasks_total": fleet["tasks_total"],
+                           "pending_approvals": fleet["pending_approvals"],
+                           "spend": dict(fleet["spend"]),
+                           "ontology_objects": fleet["ontology_objects"],
+                           "chain_valid": not fleet["broken_chains"]})
+            continue
+        match = [row for row in payload["projects"]
+                 if row["project_id"] == project_id]
+        if not match:
+            continue
+        row = match[0]
+        series.append({"captured": item["captured"], "digest": item["digest"],
+                       "projects": 1, "tasks_total": row["tasks_total"],
+                       "pending_approvals": row["pending_approvals"],
+                       "spend": dict(row["spend"]),
+                       "ontology_objects": row["ontology_objects"],
+                       "chain_valid": bool(row["chain_valid"])})
+    delta: dict[str, Any] | None = None
+    if len(series) >= 2:
+        first, last = series[0], series[-1]
+        currencies = sorted(set(first["spend"]) | set(last["spend"]))
+        delta = {
+            "from": first["captured"], "to": last["captured"],
+            "span_seconds": round(last["captured"] - first["captured"], 3),
+            "tasks_total": last["tasks_total"] - first["tasks_total"],
+            "pending_approvals": (last["pending_approvals"]
+                                  - first["pending_approvals"]),
+            "ontology_objects": (last["ontology_objects"]
+                                 - first["ontology_objects"]),
+            "spend": {code: round(float(last["spend"].get(code, 0.0))
+                                  - float(first["spend"].get(code, 0.0)), 2)
+                      for code in currencies},
+        }
+    return {"days": days, "project_id": project_id,
+            "captures": len(series), "series": series, "delta": delta,
+            "note": ("валюты сравниваются по отдельности; курса нет"
+                     if delta else
+                     "нужно минимум два снимка, чтобы говорить об изменении"),
+            "verified": verify_captures(brain)}
+
+
+def captures_status(brain: Any, *, now: float | None = None) -> dict[str, Any]:
+    """Cheap enough for the dashboard: how fresh the series is, and is it intact."""
+    _ensure_captures(brain.store)
+    moment = time.time() if now is None else float(now)
+    with brain.store._ro() as db:
+        row = db.execute("SELECT COUNT(*) AS rows, MAX(captured) AS latest"
+                         " FROM brain_snapshots").fetchone()
+    latest = row["latest"]
+    verdict = verify_captures(brain)
+    return {"count": int(row["rows"] or 0),
+            "latest_age_seconds": (round(moment - float(latest), 3)
+                                   if latest is not None else None),
+            "chain_ok": bool(verdict["ok"])}

@@ -10,7 +10,7 @@ environment, with the reason).
 
 | Component | Status | Evidence |
 | --- | --- | --- |
-| `implementations/brain` (core) | verified | 1247 tests pass (1247 with the server extras, 1245/2 skipped stdlib-only), `pyflakes` clean, `simulate` 42 scenarios / 364 checks exit 0 |
+| `implementations/brain` (core) | verified | 1265 tests pass (1265 with the server extras, 1263/2 skipped stdlib-only), `pyflakes` clean, `simulate` 43 scenarios / 371 checks exit 0 |
 | `implementations/autonomous_developer` | verified | 79 tests pass |
 | `apps/all-source` backend | verified | 5 tests pass with its declared `requirements.txt` |
 | `apps/autoearn` | verified | 5 tests pass |

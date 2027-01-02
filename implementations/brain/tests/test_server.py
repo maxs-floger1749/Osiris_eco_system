@@ -566,6 +566,26 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(body["fleet"]["money"]["USD"]["spend"], 70.0)
         self.assertGreater(body["history"]["total"], 0)
 
+    def test_snapshots_round_trip_over_http(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "alpha", "name": "Alpha"})
+        self.brain.record_money("alpha", "expense", 40)
+        first = self.client.post("/snapshots", headers=HEADERS)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.brain.record_money("alpha", "expense", 10)
+        second = self.client.post("/snapshots", headers=HEADERS)
+        self.assertEqual(second.json()["prev_digest"], first.json()["digest"])
+        listed = self.client.get("/snapshots", headers=HEADERS)
+        self.assertEqual(listed.json()["status"]["count"], 2)
+        trend = self.client.get("/snapshots/trend", headers=HEADERS,
+                                params={"days": 30})
+        self.assertEqual(trend.json()["delta"]["spend"], {"RUB": 10.0})
+        verified = self.client.get("/snapshots/verify", headers=HEADERS)
+        self.assertTrue(verified.json()["ok"])
+        pruned = self.client.post("/snapshots/prune", headers=HEADERS,
+                                  params={"keep_days": 0})
+        self.assertEqual(pruned.status_code, 200, pruned.text)
+
     def test_dashboard_accepts_a_project_subset(self):
         for project in ("alpha", "beta"):
             self.client.post("/projects", headers=HEADERS,

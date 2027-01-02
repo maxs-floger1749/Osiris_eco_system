@@ -73,11 +73,15 @@ class DashboardTestCase(unittest.TestCase):
 
     def test_a_chain_that_does_not_verify_is_named(self):
         self.brain.store.add_task("alpha", "t-1", "analysis", "One", {})
-        with self.brain.store._connect() as db:
+        db = self.brain.store._connect()
+        try:
             row = db.execute("SELECT project_id FROM brain_events"
                              " ORDER BY sequence DESC LIMIT 1").fetchone()
             db.execute("UPDATE brain_events SET payload_json='{}'"
                        " WHERE sequence=(SELECT MAX(sequence) FROM brain_events)")
+            db.commit()
+        finally:
+            db.close()
         view = dashboard(self.brain)
         # One log, one chain: a break anywhere invalidates every project's
         # verdict, which is what makes the fleet view worth looking at.

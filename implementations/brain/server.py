@@ -994,6 +994,59 @@ def money_entry(request: MoneyEntryRequest,
         raise _translate(exc) from exc
 
 
+@app.post("/snapshots")
+def capture_snapshot(projects: str = Query(default=""),
+                     budget: float | None = Query(default=None, ge=0),
+                     currency: str = Query(default="RUB", min_length=1,
+                                          max_length=8),
+                     brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    chosen = [item.strip() for item in projects.split(",") if item.strip()]
+    try:
+        return monitoring.capture(brain, chosen or None, budget=budget,
+                                  currency=currency)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/snapshots")
+def list_snapshots(days: int | None = Query(default=None, ge=1, le=3650),
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"snapshots": monitoring.captures(brain, days=days),
+                "status": monitoring.captures_status(brain)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/snapshots/trend")
+def snapshot_trend(days: int = Query(default=30, ge=1, le=3650),
+                   project_id: str | None = Query(default=None),
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return monitoring.trend(brain, days=days, project_id=project_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/snapshots/verify")
+def verify_snapshots(brain: BrainCore = Depends(require_token)
+                     ) -> dict[str, Any]:
+    try:
+        return monitoring.verify_captures(brain)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/snapshots/prune")
+def prune_snapshots(keep_days: float = Query(..., ge=0),
+                    brain: BrainCore = Depends(require_token)
+                    ) -> dict[str, Any]:
+    try:
+        return monitoring.prune_captures(brain, keep_days=keep_days)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
 @app.get("/dashboard")
 def dashboard(projects: str = Query(default=""),
               budget: float | None = Query(default=None, ge=0),
