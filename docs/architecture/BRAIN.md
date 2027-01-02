@@ -259,6 +259,10 @@ A provider that is down is reported under `unreachable` and does not stop the
 pass. On a host with no local model server every provider is unreachable, which
 is a correct result, not an error: the exit code is still 0.
 
+### Scenario harness coverage
+
+`simulate` runs 35 scenarios. `heat_and_flow` exercises the thermal and fluid adapters against hand-checked numbers (334 880 J, 223.253 s, 800 W, Re 100 000, 8 000 Pa), the wrong-dimension and partial-input refusals, and replay. `companion_import` exercises EVA's import contract: consent first, one import, duplicate skipped, one bad sample writes nothing, audit keeps counts, clinical question refused.
+
 ### Thermal and fluid adapters
 
 `sim --adapter thermal` and `sim --adapter fluid` extend the simulation lab beyond

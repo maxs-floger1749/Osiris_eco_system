@@ -30,6 +30,7 @@ from .agents import AgentRegistry, CommandAgent, ModelAgent, StatusReportAgent
 from .backup import BackupError, create_backup, restore_backup, verify_backup
 from .benchmark import DEFAULT_TASKS, run_benchmark
 from .catalog import ASSESSMENT_WEIGHTS, Capability
+from .companion import CompanionError, MedicalBoundaryError
 from .config import BrainConfig, ProviderSpec
 from .economics import affordable_tasks, compare_providers, estimate_plan, project_budget
 from .orchestrator import BrainCore
@@ -2326,6 +2327,145 @@ def scenario_cross_project_delivery(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_heat_and_flow(tmp: Path) -> ScenarioResult:
+    """Thermal and fluid models refuse the wrong dimension and replay cleanly."""
+    result = ScenarioResult("heat_and_flow")
+    brain = _brain(tmp / "thermal.db")
+    brain.ensure_project("oven", "Oven")
+    brain.ensure_project("pipe", "Pipe")
+
+    heat = brain.run_simulation("oven", "thermal", {
+        "mass": "4 kg", "specific_heat": "4186 J/kg/K", "delta_t": "20 K",
+        "power": "1500 W", "area": "2 m^2", "thickness": "0.1 m",
+        "conductivity": "2 W/m/K"})
+    wrong_mass = ""
+    try:
+        brain.run_simulation("oven", "thermal", {
+            "mass": "4 K", "specific_heat": "4186 J/kg/K", "delta_t": "20 K"})
+    except ValueError as exc:
+        wrong_mass = str(exc)
+    offset = ""
+    try:
+        brain.run_simulation("oven", "thermal", {
+            "mass": "4 kg", "specific_heat": "4186 J/kg/K",
+            "delta_t": "20 degC"})
+    except ValueError as exc:
+        offset = str(exc)
+    half_wall = ""
+    try:
+        brain.run_simulation("oven", "thermal", {
+            "mass": "4 kg", "specific_heat": "4186 J/kg/K", "delta_t": "20 K",
+            "area": "2 m^2"})
+    except ValueError as exc:
+        half_wall = str(exc)
+
+    flow = brain.run_simulation("pipe", "fluid", {
+        "density": "1000 kg/m^3", "velocity": "2 m/s", "diameter": "0.05 m",
+        "viscosity": "0.001 Pa*s", "length": "10 m",
+        "friction_factor": "0.02"})
+    lone_factor = ""
+    try:
+        brain.run_simulation("pipe", "fluid", {
+            "density": "1000 kg/m^3", "velocity": "2 m/s",
+            "diameter": "0.05 m", "viscosity": "0.001 Pa*s",
+            "friction_factor": "0.02"})
+    except ValueError as exc:
+        lone_factor = str(exc)
+    replay = brain.replay_simulation("oven", heat["run_id"])
+    flow_replay = brain.replay_simulation("pipe", flow["run_id"])
+
+    result.facts.update({
+        "heat": heat["outputs"]["heat"]["as_text"],
+        "heat_up_time": heat["outputs"]["heat_up_time"]["as_text"],
+        "conduction": heat["outputs"]["conduction_rate"]["as_text"],
+        "reynolds": flow["outputs"]["reynolds"]["as_text"],
+        "regime": flow["outputs"]["regime"],
+        "pressure_drop": flow["outputs"]["pressure_drop"]["as_text"],
+    })
+    result.add("heat_matches_hand_calculation",
+               heat["outputs"]["heat"]["as_text"] == "334880 J")
+    result.add("heat_up_time_matches_hand_calculation",
+               heat["outputs"]["heat_up_time"]["as_text"] == "223.253 s")
+    result.add("conduction_matches_hand_calculation",
+               heat["outputs"]["conduction_rate"]["as_text"] == "800 W")
+    result.add("mass_in_kelvin_is_refused", "must be a kg quantity" in wrong_mass,
+               wrong_mass)
+    result.add("temperature_difference_in_degc_is_refused",
+               "difference wrong" in offset, offset)
+    result.add("half_a_wall_is_refused", "thickness" in half_wall, half_wall)
+    result.add("lone_friction_factor_is_refused",
+               "friction_factor" in lone_factor, lone_factor)
+    result.add("flow_is_turbulent_at_two_metres_per_second",
+               flow["outputs"]["regime"] == "turbulent")
+    result.add("pressure_drop_matches_hand_calculation",
+               flow["outputs"]["pressure_drop"]["as_text"] == "8000 Pa")
+    result.add("thermal_run_replays", replay["matches"], replay)
+    result.add("fluid_run_replays", flow_replay["matches"], flow_replay)
+    result.add("the_run_states_its_limits",
+               any("фазовых переходов" in item for item in heat["limitations"]))
+    return result
+
+
+def scenario_companion_import(tmp: Path) -> ScenarioResult:
+    """EVA imports a synthetic export once, and refuses it without consent."""
+    result = ScenarioResult("companion_import")
+    brain = _brain(tmp / "companion.db")
+    brain.ensure_project("health", "Health")
+    samples = [
+        {"kind": "resting_hr", "value": 58, "unit": "bpm",
+         "measured_at": "2026-12-30T07:10:00Z", "source": "device"},
+        {"kind": "steps", "value": 8400, "unit": "count",
+         "measured_at": "2026-12-30T21:00:00Z", "source": "device"},
+    ]
+
+    refused = ""
+    try:
+        brain.import_health_samples("health", samples)
+    except CompanionError as exc:
+        refused = str(exc)
+    brain.eva_consent("health", "health_reading", grant=True)
+    first = brain.import_health_samples("health", samples)
+    second = brain.import_health_samples("health", samples)
+    bad = [dict(samples[0]), dict(samples[1], unit="furlong")]
+    partial = ""
+    try:
+        brain.import_health_samples("health", bad)
+    except CompanionError as exc:
+        partial = str(exc)
+    timeline = brain.health_timeline("health")["observations"]
+    summary = brain.health_summary("health", "resting_hr")
+    audit = [item["detail"] for item in brain.eva_audit("health")
+             if item["action"] == "observations_imported"]
+    medical = ""
+    try:
+        brain.ask_eva("health", "какую дозу препарата принять")
+    except MedicalBoundaryError as exc:
+        medical = str(exc)
+
+    result.facts.update({"refused": refused, "first": first["imported"],
+                         "second": second["imported"], "partial": partial,
+                         "timeline": len(timeline),
+                         "disclaimer": bool(summary["disclaimer"])})
+    result.add("import_without_consent_is_refused",
+               "согласия" in refused, refused)
+    result.add("the_export_is_imported_once",
+               first["imported"] == 2 and second["imported"] == 0)
+    result.add("a_duplicate_import_is_skipped",
+               second["skipped_duplicates"] == 2)
+    result.add("one_bad_sample_writes_nothing",
+               "sample 1" in partial and len(timeline) == 2, partial)
+    result.add("the_timeline_keeps_provenance",
+               {item["source"] for item in timeline} == {"device"}
+               and {item["unit"] for item in timeline} == {"bpm", "count"})
+    result.add("the_audit_keeps_counts_not_values",
+               any("2 imported" in item for item in audit)
+               and not any("58" in item for item in audit), audit)
+    result.add("the_summary_carries_a_disclaimer", bool(summary["disclaimer"]))
+    result.add("clinical_question_is_refused", "не ставит диагнозы" in medical,
+               medical)
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -2360,6 +2500,8 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "approval_quorum": scenario_approval_quorum,
     "domain_executor": scenario_domain_executor,
     "cross_project_delivery": scenario_cross_project_delivery,
+    "heat_and_flow": scenario_heat_and_flow,
+    "companion_import": scenario_companion_import,
 }
 
 
