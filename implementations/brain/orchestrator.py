@@ -40,7 +40,7 @@ from .memory import BrainMemory
 from .plan import Plan, Planner
 from .report import clarification_questions, deliverable, progress_report
 from .proposals import ProposalDesk
-from .research import ResearchDesk
+from .research import ResearchDesk, render_analyst_brief
 from .sim_scenarios import ScenarioRunner
 from .spec import SpecWorkshop
 from .simulation_adapters import SimulationLab
@@ -1149,6 +1149,15 @@ class BrainCore:
     def research_report(self, project_id: str, brief_id: str) -> str:
         self.store.get_project(project_id)
         return self.research.report(project_id, brief_id)
+
+    def analyst_brief(self, project_id: str, brief_id: str, *,
+                      stale_days: int = 90) -> dict[str, Any]:
+        """The brief as an analyst reads it: bottom line, doubt, next collection."""
+        self.store.get_project(project_id)
+        brief = self.research.analyst_brief(project_id, brief_id,
+                                            stale_days=stale_days)
+        brief["text"] = render_analyst_brief(brief)
+        return brief
 
     def draft_spec(self, project_id: str, goal: str) -> dict[str, Any]:
         """Read a goal into an editable specification draft."""

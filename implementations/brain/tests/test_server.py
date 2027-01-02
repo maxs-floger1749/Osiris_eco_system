@@ -505,6 +505,33 @@ class ServerTestCase(unittest.TestCase):
                                           params={"project_id": "api"})
         self.assertEqual(unauthenticated.status_code, 401)
 
+    def test_an_analyst_brief_separates_evidence_from_hypothesis(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "robot", "name": "Robot"})
+        brain = server.get_brain()
+        source = brain.research_source(
+            "robot", "https://example.org/arm", title="Arm",
+            content="The prototype arm reaches 40 cm and lifts 500 g.")
+        brief = brain.create_research_brief("robot", "What does it reach?")
+        brain.add_research_finding(
+            "robot", brief["brief_id"], "It reaches 40 cm.", kind="sourced",
+            quote="reaches 40 cm", cite=[source["source_id"]])
+        brain.add_research_finding(
+            "robot", brief["brief_id"], "It may reach further.", kind="hypothesis",
+            basis="a longer link would extend it")
+
+        response = self.client.get(
+            f"/research/briefs/{brief['brief_id']}/analyst", headers=HEADERS,
+            params={"project_id": "robot"})
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual([item["statement"] for item in payload["bottom_line"]],
+                         ["It reaches 40 cm."])
+        self.assertEqual([item["kind"] for item in payload["not_evidence"]],
+                         ["hypothesis"])
+        self.assertEqual(payload["stale_sources"], [])
+        self.assertIn("## Выводы", payload["text"])
+
     def test_eva_refuses_a_health_read_until_consent_is_given(self):
         self.client.post("/projects", headers=HEADERS,
                          json={"project_id": "me", "name": "Me"})

@@ -219,6 +219,7 @@ Token-protected: `POST /think`, `POST /projects`,
 `POST /runtime/pause`, `GET /export`, `POST /memory/delete`,
 `POST /decisions`, `GET /projects/{id}/decisions`, `POST /decisions/outcome`, `POST /spec`, `GET /spec`, `POST /spec/status`,
 `GET /metrics`, `POST /sync/devices`, `GET /sync/documents`, `POST /sync/apply`,
+`GET /research/briefs/{id}/analyst`,
 `GET|POST /eva/profile`, `GET|POST /eva/consent`, `POST /eva/observations`,
 `GET /eva/timeline`, `GET /eva/summary`, `POST /eva/ask`, `GET /eva/export`,
 `POST /eva/delete`, `GET /eva/audit`,
@@ -257,6 +258,22 @@ WantedBy=timers.target
 A provider that is down is reported under `unreachable` and does not stop the
 pass. On a host with no local model server every provider is unreachable, which
 is a correct result, not an error: the exit code is still 0.
+
+### The analyst view of a brief
+
+`ResearchDesk.analyst_brief` does not gather anything new; it re-orders one existing
+brief for a reader who has to decide. `bottom_line` is capped at three statements and
+draws only on `fact` / `sourced` / `calculation` findings, ranked by kind weight and
+confidence - a hypothesis is never promoted into it, and the hypotheses are shown in
+their own `not_evidence` list. `unknowns` names missing claim kinds, cited sources that
+no longer exist, sources stored longer than `stale_days`, and the number of excluded
+hypotheses. `next_steps` turns each of those into a collection task. `actionability` is
+`act`, `collect more` or `insufficient`, and a brief with no evidence-backed finding is
+reported as `insufficient` with an explicit "do not act on this" line.
+
+Staleness is measured from when the text was stored, not when it was published - the
+field records what this system knows and when, and the report says so. Sources that
+disagree are listed side by side; the brief does not adjudicate between them.
 
 ### EVA, the companion persona
 

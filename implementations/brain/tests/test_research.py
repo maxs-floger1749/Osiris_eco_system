@@ -17,6 +17,133 @@ SECOND_TEXT = ("A second lab reports that the arm reaches 40 cm with a 500 g"
                " load hanging from the wrist.")
 
 
+class AnalystBriefTestCase(unittest.TestCase):
+    """An analyst brief leads with evidence and then says what it does not know."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "brain.db"
+        self.brain = support.make_brain(self.db)
+        self.brain.store.create_project("robotics", "Robotics")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def build(self, *, with_fact=True, with_hypothesis=True):
+        source = self.brain.research_source("robotics", "https://example.org/arm",
+                                            title="Arm", content=ARM_TEXT)
+        brief = self.brain.create_research_brief("robotics",
+                                                 "What does the arm reach?")
+        if with_fact:
+            self.brain.add_research_finding(
+                "robotics", brief["brief_id"],
+                "The prototype arm reaches 40 cm.", kind="sourced",
+                quote="reach 40 cm", cite=[source["source_id"]])
+        if with_hypothesis:
+            self.brain.add_research_finding(
+                "robotics", brief["brief_id"],
+                "A second arm would probably reach further.", kind="hypothesis",
+                basis="a longer link usually extends reach")
+        return brief
+
+    def test_the_bottom_line_holds_evidence_and_never_a_hypothesis(self):
+        brief = self.build()
+        analyst = self.brain.analyst_brief("robotics", brief["brief_id"])
+        statements = [item["statement"] for item in analyst["bottom_line"]]
+        self.assertEqual(statements, ["The prototype arm reaches 40 cm."])
+        self.assertEqual([item["kind"] for item in analyst["bottom_line"]],
+                         ["sourced"])
+        self.assertEqual(len(analyst["not_evidence"]), 1)
+        self.assertEqual(analyst["not_evidence"][0]["kind"], "hypothesis")
+
+    def test_the_bottom_line_is_capped_at_three_statements(self):
+        source = self.brain.research_source("robotics", "https://example.org/arm",
+                                            title="Arm", content=ARM_TEXT)
+        brief = self.brain.create_research_brief("robotics", "Reach?")
+        for statement, quote in (("A reaches 40 cm.", "reach 40 cm"),
+                                 ("The servo is 12 V.", "12 V servo"),
+                                 ("Cost is 120 EUR.", "cost is 120 EUR"),
+                                 ("Payload is 500 g.", "payload 500 g")):
+            self.brain.add_research_finding(
+                "robotics", brief["brief_id"], statement, kind="sourced",
+                quote=quote, cite=[source["source_id"]])
+        analyst = self.brain.analyst_brief("robotics", brief["brief_id"])
+        self.assertEqual(len(analyst["bottom_line"]), 3)
+        self.assertEqual(len(analyst["evidence"]), 4)
+
+    def test_a_brief_without_evidence_is_called_insufficient(self):
+        brief = self.build(with_fact=False)
+        analyst = self.brain.analyst_brief("robotics", brief["brief_id"])
+        self.assertEqual(analyst["actionability"], "insufficient")
+        self.assertEqual(analyst["bottom_line"], [])
+        self.assertTrue(any("sourced" in item for item in analyst["unknowns"]))
+        self.assertTrue(any("sourced" in step for step in analyst["next_steps"]))
+        self.assertIn("действовать по этому брифу нельзя", analyst["text"])
+
+    def test_a_brief_that_has_everything_is_actionable(self):
+        brief = self.brain.create_research_brief("robotics", "Reach and load?")
+        first = self.brain.research_source(
+            "robotics", "https://lab.example.org/arm", title="Lab",
+            content=TWIN_TEXT + " Mechanically the arm reaches 40 cm and lifts 500 g.")
+        second = self.brain.research_source(
+            "robotics", "https://review.example.net/arm", title="Review",
+            content=TWIN_TEXT)
+        self.brain.add_research_finding(
+            "robotics", brief["brief_id"], "The arm reaches 40 cm and lifts 500 g.",
+            kind="fact", quote="reaches 40 cm and lifts 500 g",
+            cite=[first["source_id"], second["source_id"]])
+        self.brain.add_research_finding(
+            "robotics", brief["brief_id"], "Work done: 4.905 J.", kind="calculation",
+            expression="0.5 kg * 9.81 m/s^2 * 1 m", value="4.905 J")
+        self.brain.add_research_finding(
+            "robotics", brief["brief_id"], "At full extension the arm holds 500 g.",
+            kind="sourced", quote="lifts 500 g at full extension",
+            cite=[second["source_id"]])
+        analyst = self.brain.analyst_brief("robotics", brief["brief_id"])
+        self.assertEqual(analyst["actionability"], "act")
+        self.assertEqual(analyst["unknowns"], [])
+        self.assertIn("## Выводы", analyst["text"])
+
+    def test_an_old_source_is_reported_as_stale(self):
+        brief = self.build()
+        with self.brain.research.ledger.connection() as db:
+            db.execute("UPDATE research_sources SET fetched_at=? WHERE project_id=?",
+                       ("2026-01-01T00:00:00", "robotics"))
+        analyst = self.brain.analyst_brief("robotics", brief["brief_id"],
+                                           stale_days=90)
+        self.assertEqual(len(analyst["stale_sources"]), 1)
+        self.assertEqual(analyst["actionability"], "collect more")
+        self.assertTrue(any("перепроверить источник" in step
+                            for step in analyst["next_steps"]))
+        self.assertIn("дн. назад", analyst["text"])
+
+    def test_a_fresh_source_is_not_stale(self):
+        brief = self.build(with_hypothesis=False)
+        analyst = self.brain.analyst_brief("robotics", brief["brief_id"],
+                                           stale_days=90)
+        self.assertEqual(analyst["stale_sources"], [])
+
+    def test_a_cited_source_that_disappeared_is_named(self):
+        brief = self.build()
+        with self.brain.research.ledger.connection() as db:
+            db.execute("DELETE FROM research_sources WHERE project_id=?",
+                       ("robotics",))
+        analyst = self.brain.analyst_brief("robotics", brief["brief_id"])
+        self.assertEqual(analyst["stale_sources"], [])
+        self.assertTrue(analyst["missing_sources"])
+        self.assertTrue(any("пропавшие источники" in step
+                            for step in analyst["next_steps"]))
+
+    def test_the_analyst_voice_is_named(self):
+        analyst = self.brain.analyst_brief("robotics",
+                                           self.build()["brief_id"])
+        self.assertIn("источник", analyst["persona"])
+
+    def test_an_unknown_brief_is_refused(self):
+        with self.assertRaises(Exception):
+            self.brain.analyst_brief("robotics", "brief_missing")
+
+
 class ResearchTestCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

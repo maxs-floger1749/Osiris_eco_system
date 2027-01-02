@@ -745,6 +745,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--question", default="")
     p.add_argument("--brief", default="")
     p.add_argument("--report", action="store_true")
+    p.add_argument("--analyst", action="store_true",
+                   help="read the brief as an analyst: bottom line, unknowns, "
+                        "next collection steps")
+    p.add_argument("--stale-days", type=int, default=90)
     p.add_argument("--list", action="store_true")
     p.add_argument("--sources", action="store_true")
 
@@ -1426,7 +1430,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             elif args.list:
                 _emit({"briefs": brain.research_briefs(args.project)})
             elif args.brief:
-                if args.report:
+                if args.analyst:
+                    _emit(brain.analyst_brief(args.project, args.brief,
+                                              stale_days=args.stale_days))
+                elif args.report:
                     print(brain.research_report(args.project, args.brief))
                 else:
                     _emit(brain.research_brief(args.project, args.brief))

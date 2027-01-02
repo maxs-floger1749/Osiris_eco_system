@@ -893,6 +893,16 @@ class EvaDeleteRequest(BaseModel):
     confirm: bool = False
 
 
+@app.get("/research/briefs/{brief_id}/analyst")
+def analyst_brief(brief_id: str, project_id: str = Query(...),
+                  stale_days: int = Query(default=90, ge=1, le=3650),
+                  brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.analyst_brief(project_id, brief_id, stale_days=stale_days)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
 @app.get("/eva/profile")
 def eva_profile(project_id: str = Query(...),
                 brain: BrainCore = Depends(require_token)) -> dict[str, Any]:

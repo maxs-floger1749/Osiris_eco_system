@@ -15,11 +15,12 @@ import json
 import re
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import urlsplit
 
-from .guard import redact_secrets
+from .guard import persona_hint, redact_secrets
 from .science import CLAIM_KINDS, Claim, ClaimLedger, UnitError, evaluate, parse_quantity
 
 MAX_SOURCE_BYTES = 64 * 1024
@@ -40,6 +41,8 @@ DEFAULT_CONFIDENCE = {
 }
 # How much each kind counts when the brief reports one number. Evidence that we
 # checked outweighs evidence that we merely found, and a guess weighs least.
+STALE_SOURCE_DAYS = 90
+EVIDENCE_KINDS = ("fact", "sourced", "calculation")
 KIND_WEIGHT = {"fact": 3.0, "sourced": 2.0, "calculation": 2.0,
                "hypothesis": 1.0, "suggestion": 1.0}
 _SOURCE_ID = re.compile(r"^src-[0-9a-f]{12}$")
@@ -390,6 +393,110 @@ class ResearchDesk:
             "citations": cited,
         }
 
+    def analyst_brief(self, project_id: str, brief_id: str, *,
+                      stale_days: int = STALE_SOURCE_DAYS) -> dict[str, Any]:
+        """The brief read the way an analyst must read it: bottom line, then doubt.
+
+        The order is deliberate. What the evidence supports comes first, capped at
+        three statements and ranked by kind weight and confidence; what is missing,
+        stale or unverified comes second; what to collect next comes last. Nothing
+        is promoted: a hypothesis stays out of the bottom line even when it is the
+        most interesting sentence in the brief.
+        """
+        brief = self.brief(project_id, brief_id)
+        sources = {item["source_id"]: item for item in self.sources(project_id)}
+        now = time.time()
+
+        evidence = sorted(
+            (item for item in brief["findings"] if item["kind"] in EVIDENCE_KINDS),
+            key=lambda item: (-KIND_WEIGHT[item["kind"]], -item["confidence"],
+                              item["claim_id"]))
+        unsupported = [item for item in brief["findings"]
+                       if item["kind"] not in EVIDENCE_KINDS]
+
+        stale: list[dict[str, Any]] = []
+        missing: list[str] = []
+        for source_id in brief["citations"]:
+            source = sources.get(source_id)
+            if source is None:
+                missing.append(source_id)
+                continue
+            try:
+                moment = datetime.fromisoformat(
+                    str(source["fetched_at"]).replace("Z", "+00:00"))
+            except ValueError:
+                stored = None
+            else:
+                # stored timestamps are written naive in UTC
+                stored = moment.replace(tzinfo=timezone.utc).timestamp()
+            age_days = None if stored is None else max(0, int((now - stored) / 86400))
+            if age_days is not None and age_days > stale_days:
+                stale.append({"source_id": source_id, "url": source["url"],
+                              "stored_days_ago": age_days})
+
+        unknowns: list[str] = []
+        for kind in brief["gaps"]:
+            unknowns.append(f"нет ни одного {kind}-находки")
+        if missing:
+            unknowns.append("источники, которых больше нет в проекте: "
+                            + ", ".join(missing))
+        for item in stale:
+            unknowns.append(f"источник [{item['source_id']}] сохранён "
+                            f"{item['stored_days_ago']} дн. назад")
+        if unsupported:
+            unknowns.append(f"{len(unsupported)} гипотез/предположений не являются"
+                            " доказательствами и в выводах не участвуют")
+
+        next_steps: list[str] = []
+        for kind in brief["gaps"]:
+            next_steps.append(f"собрать {kind}-находку с цитатой из источника")
+        for item in stale:
+            next_steps.append(f"перепроверить источник [{item['source_id']}] "
+                              f"({item['url']}) — ему больше {stale_days} дн.")
+        if missing:
+            next_steps.append("повторно сохранить пропавшие источники или убрать "
+                              "ссылки на них")
+        unverified = [item for item in evidence if not item["verified"]]
+        if unverified:
+            next_steps.append(f"перепроверить {len(unverified)} утверждений без"
+                              " подтверждения")
+
+        if not evidence:
+            actionability = "insufficient"
+            bottom_line: list[dict[str, Any]] = []
+        elif stale or missing or brief["gaps"]:
+            actionability = "collect more"
+            bottom_line = evidence[:3]
+        else:
+            actionability = "act"
+            bottom_line = evidence[:3]
+
+        return {
+            "brief_id": brief["brief_id"],
+            "project_id": project_id,
+            "question": brief["question"],
+            "persona": persona_hint("analyst"),
+            "confidence": brief["confidence"],
+            "actionability": actionability,
+            "bottom_line": [{"statement": item["statement"],
+                             "kind": item["kind"],
+                             "confidence": item["confidence"],
+                             "sources": item["source_ids"]}
+                            for item in bottom_line],
+            "evidence": evidence,
+            "not_evidence": [{"statement": item["statement"],
+                              "kind": item["kind"],
+                              "confidence": item["confidence"]}
+                             for item in unsupported],
+            "unknowns": unknowns,
+            "next_steps": next_steps,
+            "stale_sources": stale,
+            "missing_sources": missing,
+            "counts": brief["counts"],
+            "note": "ни одно утверждение не сильнее своей цитаты; гипотезы не"
+                    " попадают в выводы",
+        }
+
     def report(self, project_id: str, brief_id: str) -> str:
         """Markdown a human can check line by line against the sources."""
         brief = self.brief(project_id, brief_id)
@@ -443,3 +550,44 @@ class ResearchDesk:
         lines.append("model suggestions are listed separately because they are not")
         lines.append("evidence, and a source-backed claim is only as good as the quote.")
         return "\n".join(lines)
+
+
+def render_analyst_brief(brief: dict[str, Any]) -> str:
+    """Bottom line first, then the doubt, then what to do about it."""
+    lines = [f"# {brief['question']}", "",
+             f"Готовность: {brief['actionability']}. Уверенность: "
+             f"{brief['confidence'] if brief['confidence'] is not None else 'нет находок'}.",
+             ""]
+    if brief["bottom_line"]:
+        lines.append("## Выводы")
+        lines.append("")
+        for item in brief["bottom_line"]:
+            markers = ", ".join(f"[{sid}]" for sid in item["sources"])
+            lines.append(f"- {item['statement']} ({item['kind']}, "
+                         f"уверенность {item['confidence']:.2f}) {markers}".rstrip())
+        lines.append("")
+    else:
+        lines.append("## Выводы")
+        lines.append("")
+        lines.append("Нет ни одной находки, опирающейся на доказательства:"
+                     " действовать по этому брифу нельзя.")
+        lines.append("")
+    if brief["not_evidence"]:
+        lines.append("## Не доказательства")
+        lines.append("")
+        for item in brief["not_evidence"]:
+            lines.append(f"- {item['statement']} ({item['kind']}, "
+                         f"уверенность {item['confidence']:.2f})")
+        lines.append("")
+    if brief["unknowns"]:
+        lines.append("## Что неизвестно")
+        lines.append("")
+        lines.extend(f"- {item}" for item in brief["unknowns"])
+        lines.append("")
+    if brief["next_steps"]:
+        lines.append("## Что собрать дальше")
+        lines.append("")
+        lines.extend(f"- {item}" for item in brief["next_steps"])
+        lines.append("")
+    lines.append(brief["note"])
+    return "\n".join(lines)
