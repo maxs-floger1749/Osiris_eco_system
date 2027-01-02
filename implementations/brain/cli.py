@@ -371,6 +371,18 @@ def build_parser() -> argparse.ArgumentParser:
                    help="register every valid candidate from a local JSON index")
     p.add_argument("--assess", default=None, metavar="NAME",
                    help="score a registered capability from its evidence")
+    p.add_argument("--models", default=None, metavar="PROVIDER",
+                   help="ask a configured provider which models it serves")
+    p.add_argument("--discover-provider", default=None, metavar="PROVIDER",
+                   help="register every model the provider reports (screened)")
+    p.add_argument("--price-model", default="unknown",
+                   choices=["free", "paid", "unknown"])
+    p.add_argument("--monthly-cost", type=float, default=0.0)
+    p.add_argument("--quota-note", default="")
+    p.add_argument("--sync-reliability", nargs="?", const="", default=None,
+                   metavar="PROVIDER",
+                   help="write measured reliability from the router; omit the "
+                        "value to sync every provider")
 
     p = sub.add_parser("tool", help="tool registry, permission scopes and runs")
     p.add_argument("--register", default=None, metavar="NAME")
@@ -1130,6 +1142,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit(brain.run_capability_trial(args.project, args.run_trial))
             elif args.discover:
                 _emit(brain.discover_capabilities(args.discover))
+            elif args.models:
+                _emit(brain.provider_models(args.models))
+            elif args.discover_provider:
+                _emit(brain.discover_provider_models(
+                    args.discover_provider, license_name=args.license_name,
+                    price_model=args.price_model,
+                    monthly_cost_usd=args.monthly_cost,
+                    quota_note=args.quota_note))
+            elif args.sync_reliability is not None:
+                _emit(brain.sync_model_reliability(args.sync_reliability or None))
             elif args.assess:
                 _emit(brain.assess_capability(args.assess))
             elif args.approve:

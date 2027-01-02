@@ -816,6 +816,45 @@ def register_capability(req: CapabilityRequest,
         raise _translate(exc) from exc
 
 
+class ProviderDiscoveryRequest(BaseModel):
+    license_name: str = Field(..., min_length=1, max_length=200)
+    price_model: str = Field(default="unknown", max_length=16)
+    monthly_cost_usd: float = Field(default=0.0, ge=0.0)
+    quota_note: str = Field(default="", max_length=500)
+
+
+@app.get("/providers/{name}/models")
+def provider_models(name: str,
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.provider_models(name)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/providers/{name}/discover")
+def discover_provider_models(name: str, req: ProviderDiscoveryRequest,
+                             brain: BrainCore = Depends(require_token)
+                             ) -> dict[str, Any]:
+    try:
+        return brain.discover_provider_models(
+            name, license_name=req.license_name,
+            price_model=req.price_model,
+            monthly_cost_usd=req.monthly_cost_usd,
+            quota_note=req.quota_note)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/catalog/reliability")
+def sync_reliability(provider: str = Query(default=""),
+                     brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.sync_model_reliability(provider or None)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
 @app.get("/capabilities/{name}")
 def capability(name: str,
                brain: BrainCore = Depends(require_token)) -> dict[str, Any]:

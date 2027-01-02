@@ -505,6 +505,42 @@ class ServerTestCase(unittest.TestCase):
                                           params={"project_id": "api"})
         self.assertEqual(unauthenticated.status_code, 401)
 
+    def test_models_are_discovered_from_the_configured_provider(self):
+        from implementations.brain.config import ProviderSpec
+        from implementations.brain.router import ModelRouter
+
+        spec = ProviderSpec(name="local", kind="openai_compatible", model="m",
+                            base_url="http://127.0.0.1:11434/v1",
+                            capabilities=("reasoning",))
+        router = ModelRouter((spec,), transport=support.static_transport("ok"))
+        brain = support.make_brain(self.db, router=router, auth_token=TOKEN)
+        brain.discovery._get = lambda url, headers, timeout, max_bytes: {
+            "data": [{"id": "qwen2.5:7b"}, {"id": "llama3.2:3b"}]}
+        server.set_brain(brain)
+
+        listing = self.client.get("/providers/local/models", headers=HEADERS)
+        self.assertEqual(listing.status_code, 200, listing.text)
+        self.assertEqual(listing.json()["models"], ["llama3.2:3b", "qwen2.5:7b"])
+
+        discovered = self.client.post("/providers/local/discover", headers=HEADERS,
+                                      json={"license_name": "apache-2.0",
+                                            "price_model": "free"})
+        self.assertEqual(discovered.status_code, 200, discovered.text)
+        self.assertEqual(len(discovered.json()["registered"]), 2)
+        self.assertFalse(discovered.json()["approved"])
+
+        missing = self.client.get("/providers/nope/models", headers=HEADERS)
+        self.assertEqual(missing.status_code, 400, missing.text)
+
+        sync = self.client.post("/catalog/reliability", headers=HEADERS,
+                                params={"provider": "local"})
+        self.assertEqual(sync.status_code, 200, sync.text)
+        self.assertEqual(sync.json()["unmeasured"][0]["provider"], "local")
+
+        scored = self.client.get("/capabilities/local-qwen2.5-7b", headers=HEADERS)
+        self.assertEqual(scored.status_code, 200, scored.text)
+        self.assertEqual(scored.json()["capability"]["status"], "screened")
+
     def test_a_formula_pack_becomes_a_notebook_over_http(self):
         self.client.post("/projects", headers=HEADERS,
                          json={"project_id": "packs", "name": "Packs"})

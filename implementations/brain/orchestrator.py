@@ -25,6 +25,7 @@ from .catalog import Capability, Catalog
 from .config import BrainConfig
 from .dispatch import Dispatcher, RunReport
 from .dialogue import Dialogue
+from .discovery import ProviderDiscovery
 from .knowledge import Knowledge
 from .notebook import Notebook
 from .fitness import Session as TrainingSession, TrainingJournal
@@ -167,6 +168,7 @@ class BrainCore:
         self.tools.init()
         self.github = GitHubClient(db_path=self.config.sqlite_path)
         self.router = router if router is not None else ModelRouter(self.config.providers)
+        self.discovery = ProviderDiscovery(self.catalog, self.router)
         self.sandbox: CommandSandbox | None = None
         if self.config.sandbox_enabled:
             self.sandbox = CommandSandbox(
@@ -790,6 +792,23 @@ class BrainCore:
 
     def discover_capabilities(self, index_path: Path | str) -> dict[str, Any]:
         return self.catalog.discover(index_path)
+
+    def provider_models(self, provider: str) -> dict[str, Any]:
+        """Ask a configured provider which models it serves, without registering."""
+        return self.discovery.list_models(provider)
+
+    def discover_provider_models(self, provider: str, *, license_name: str,
+                                 price_model: str = "unknown",
+                                 monthly_cost_usd: float = 0.0,
+                                 quota_note: str = "") -> dict[str, Any]:
+        return self.discovery.discover(provider, license_name=license_name,
+                                       price_model=price_model,
+                                       monthly_cost_usd=monthly_cost_usd,
+                                       quota_note=quota_note)
+
+    def sync_model_reliability(self, provider: str | None = None) -> dict[str, Any]:
+        """Score discovered model entries from the router's own record."""
+        return self.discovery.sync_reliability(provider)
 
     def assess_capability(self, name: str) -> dict[str, Any]:
         return self.catalog.assess(name)

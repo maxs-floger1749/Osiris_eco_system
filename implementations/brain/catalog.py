@@ -271,6 +271,23 @@ class Catalog:
                        (status, json.dumps(evidence), name))
         return self.get(name)
 
+    def set_reliability(self, name: str, reliability: float, note: str = "",
+                        source: str = "") -> dict[str, Any]:
+        """Record a measured reliability, keeping where the measurement came from."""
+        value = float(reliability)
+        if not 0.0 <= value <= 1.0:
+            raise ValueError("reliability must be between 0 and 1")
+        current = self.get(name)
+        evidence = current["evidence"]
+        evidence["reliability"] = {"value": round(value, 6), "source": source[:500],
+                                  "note": note[:500]}
+        with self._connect() as db:
+            db.execute("UPDATE capabilities SET reliability=?, evidence_json=?,"
+                       " updated=datetime('now') WHERE name=?", (value,
+                                                                json.dumps(evidence),
+                                                                name))
+        return self.get(name)
+
     def discover(self, index_path: Path | str, *, max_candidates: int = 200) -> dict[str, Any]:
         """Register every valid candidate from a local JSON index.
 
