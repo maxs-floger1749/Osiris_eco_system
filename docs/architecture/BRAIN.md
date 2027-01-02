@@ -219,10 +219,41 @@ Token-protected: `POST /think`, `POST /projects`,
 `POST /runtime/pause`, `GET /export`, `POST /memory/delete`,
 `POST /decisions`, `GET /projects/{id}/decisions`, `POST /decisions/outcome`, `POST /spec`, `GET /spec`, `POST /spec/status`,
 `GET /metrics`, `POST /sync/devices`, `GET /sync/documents`, `POST /sync/apply`,
-`POST /sync/resolve`. A stale `base_revision` on `/sync/apply` returns 409 with
+`POST /sync/resolve`, `GET /providers/{name}/models`,
+`POST /providers/{name}/discover`, `POST /catalog/reliability`,
+`POST /catalog/refresh`. A stale `base_revision` on `/sync/apply` returns 409 with
 the server revision and payload, so a client never overwrites silently. `POST /goals` accepts an optional `idempotency_key`; repeating a
 request with the same key returns the original submission with
 `duplicate: true` instead of queueing new tasks.
+
+### Recurring catalogue refresh
+
+`catalog --refresh` is one idempotent pass: it asks each configured provider
+which models it serves, measures reliability from the router's own record,
+scores every catalogue entry and prints the decisions a human still has to make.
+It never activates anything - approval stays `catalog --approve NAME`. Schedule
+it with a timer and read the JSON it prints:
+
+```ini
+# /etc/systemd/system/osiris-catalog.service
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/osiris
+ExecStart=/usr/bin/python3 -m implementations.brain --db /var/lib/osiris/brain.db \
+          catalog --refresh --license apache-2.0 --price-model free
+
+# /etc/systemd/system/osiris-catalog.timer
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+A provider that is down is reported under `unreachable` and does not stop the
+pass. On a host with no local model server every provider is unreachable, which
+is a correct result, not an error: the exit code is still 0.
 
 ## 8. Running and testing
 

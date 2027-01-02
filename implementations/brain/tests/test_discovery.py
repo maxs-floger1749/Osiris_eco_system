@@ -207,6 +207,85 @@ class DiscoveryTestCase(unittest.TestCase):
             slugify("///")
 
 
+class CatalogueRefreshTestCase(unittest.TestCase):
+    """A recurring pass discovers, measures and scores - and activates nothing."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "brain.db"
+        self.catalog = Catalog(self.db)
+        self.spec = spec()
+        self.router = ModelRouter((self.spec,),
+                                  transport=support.static_transport("ok"))
+        self.api = FakeApi({"data": [{"id": "qwen2.5:7b"}]})
+        self.discovery = ProviderDiscovery(self.catalog, self.router,
+                                          http_get=self.api)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_a_first_pass_registers_and_reports_nothing_activated(self):
+        result = self.discovery.refresh(license_name="apache-2.0",
+                                        price_model="free")
+        self.assertEqual(result["discovered"][0]["new"], ["ollama-qwen2.5-7b"])
+        self.assertEqual(result["activated"], [])
+        self.assertEqual(result["unreachable"], [])
+        self.assertEqual(self.catalog.get("ollama-qwen2.5-7b")["status"],
+                         "screened")
+
+    def test_a_second_pass_adds_nothing_and_measures_what_happened(self):
+        self.discovery.refresh(license_name="apache-2.0", price_model="free")
+        self.router.complete("sys", "prompt", capability="reasoning")
+        again = self.discovery.refresh(license_name="apache-2.0",
+                                       price_model="free")
+        self.assertEqual(again["discovered"][0]["new"], [])
+        self.assertEqual(again["discovered"][0]["already_known"],
+                         ["ollama-qwen2.5-7b"])
+        self.assertEqual(again["measured"][0]["reliability"], 1.0)
+
+    def test_a_good_trial_puts_the_entry_in_the_human_queue(self):
+        self.discovery.refresh(license_name="apache-2.0", price_model="free")
+        self.catalog.record_trial("ollama-qwen2.5-7b",
+                                  {"ok": True, "exit_code": 0})
+        result = self.discovery.refresh(license_name="apache-2.0",
+                                        price_model="free")
+        waiting = result["decisions_waiting"]
+        self.assertEqual(len(waiting), 1)
+        self.assertEqual(waiting[0]["action"], "human approval required")
+        self.assertEqual(waiting[0]["status"], "trialled")
+        self.assertEqual(result["activated"], [])
+        self.assertEqual(self.catalog.get("ollama-qwen2.5-7b")["status"],
+                         "trialled")
+
+    def test_an_unreachable_provider_does_not_abort_the_pass(self):
+        other = spec(name="second", base_url="http://127.0.0.1:1234/v1",
+                     model="llama")
+        router = ModelRouter((self.spec, other),
+                             transport=support.static_transport("ok"))
+
+        def get(url, headers, timeout, max_bytes):
+            if "1234" in url:
+                raise RouterError("HTTP 503 from provider")
+            return {"data": [{"id": "qwen2.5:7b"}]}
+
+        discovery = ProviderDiscovery(self.catalog, router, http_get=get)
+        result = discovery.refresh(license_name="apache-2.0")
+        self.assertEqual(len(result["unreachable"]), 1)
+        self.assertEqual(result["unreachable"][0]["provider"], "second")
+        self.assertEqual(result["discovered"][0]["new"], ["ollama-qwen2.5-7b"])
+
+    def test_the_pass_can_be_limited_to_one_provider(self):
+        other = spec(name="second")
+        router = ModelRouter((self.spec, other),
+                             transport=support.static_transport("ok"))
+        discovery = ProviderDiscovery(self.catalog, router, http_get=self.api)
+        result = discovery.refresh(license_name="apache-2.0",
+                                   providers=["ollama"])
+        self.assertEqual(result["providers"], ["ollama"])
+        self.assertEqual(self.catalog.get("ollama-qwen2.5-7b")["status"],
+                         "screened")
+
+
 class DiscoveryCliTestCase(unittest.TestCase):
     """The CLI path, against the provider configuration the host really has."""
 

@@ -383,6 +383,9 @@ def build_parser() -> argparse.ArgumentParser:
                    metavar="PROVIDER",
                    help="write measured reliability from the router; omit the "
                         "value to sync every provider")
+    p.add_argument("--refresh", action="store_true",
+                   help="one recurring pass: discover, measure, score, and list "
+                        "the decisions a human still has to make")
 
     p = sub.add_parser("tool", help="tool registry, permission scopes and runs")
     p.add_argument("--register", default=None, metavar="NAME")
@@ -1152,6 +1155,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                     quota_note=args.quota_note))
             elif args.sync_reliability is not None:
                 _emit(brain.sync_model_reliability(args.sync_reliability or None))
+            elif args.refresh:
+                providers = ([args.discover_provider] if args.discover_provider
+                             else None)
+                _emit(brain.refresh_catalogue(
+                    license_name=args.license_name, providers=providers,
+                    price_model=args.price_model,
+                    monthly_cost_usd=args.monthly_cost,
+                    quota_note=args.quota_note))
             elif args.assess:
                 _emit(brain.assess_capability(args.assess))
             elif args.approve:

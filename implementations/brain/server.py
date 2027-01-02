@@ -855,6 +855,27 @@ def sync_reliability(provider: str = Query(default=""),
         raise _translate(exc) from exc
 
 
+class CatalogueRefreshRequest(BaseModel):
+    license_name: str = Field(default="unknown", max_length=200)
+    providers: list[str] = Field(default_factory=list)
+    price_model: str = Field(default="unknown", max_length=16)
+    monthly_cost_usd: float = Field(default=0.0, ge=0.0)
+    quota_note: str = Field(default="", max_length=500)
+
+
+@app.post("/catalog/refresh")
+def refresh_catalogue(req: CatalogueRefreshRequest,
+                      brain: BrainCore = Depends(require_token)
+                      ) -> dict[str, Any]:
+    try:
+        return brain.refresh_catalogue(
+            license_name=req.license_name, providers=req.providers or None,
+            price_model=req.price_model,
+            monthly_cost_usd=req.monthly_cost_usd, quota_note=req.quota_note)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
 @app.get("/capabilities/{name}")
 def capability(name: str,
                brain: BrainCore = Depends(require_token)) -> dict[str, Any]:

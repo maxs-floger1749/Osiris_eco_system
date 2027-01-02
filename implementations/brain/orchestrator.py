@@ -806,6 +806,17 @@ class BrainCore:
                                        monthly_cost_usd=monthly_cost_usd,
                                        quota_note=quota_note)
 
+    def refresh_catalogue(self, *, license_name: str = "unknown",
+                          providers: list[str] | None = None,
+                          price_model: str = "unknown",
+                          monthly_cost_usd: float = 0.0,
+                          quota_note: str = "") -> dict[str, Any]:
+        """One recurring discovery pass; activation still needs a human."""
+        return self.discovery.refresh(
+            license_name=license_name, providers=providers,
+            price_model=price_model, monthly_cost_usd=monthly_cost_usd,
+            quota_note=quota_note)
+
     def sync_model_reliability(self, provider: str | None = None) -> dict[str, Any]:
         """Score discovered model entries from the router's own record."""
         return self.discovery.sync_reliability(provider)

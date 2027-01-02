@@ -171,6 +171,61 @@ class ProviderDiscovery:
                 "note": "обнаружение не является одобрением: запись остаётся "
                         "в статусе screened"}
 
+    def refresh(self, *, license_name: str = "unknown",
+                providers: list[str] | None = None,
+                price_model: str = "unknown",
+                monthly_cost_usd: float = 0.0,
+                quota_note: str = "") -> dict[str, Any]:
+        """One recurring pass: discover, measure, score, and queue for a human.
+
+        Every step is additive or measurement only. Nothing here activates a
+        capability: a ready entry is reported as waiting for a human approval,
+        and the approval path in the catalogue is unchanged.
+        """
+        targets = providers if providers else [item["name"]
+                                               for item in self._provider_view()]
+        discovered: list[dict[str, Any]] = []
+        unreachable: list[dict[str, Any]] = []
+        for name in targets:
+            try:
+                discovered.append(self.discover(
+                    name, license_name=license_name, price_model=price_model,
+                    monthly_cost_usd=monthly_cost_usd, quota_note=quota_note))
+            except Exception as exc:
+                # One unreachable provider must not abort the pass for the rest;
+                # the transport is injectable, so the failure type is not fixed.
+                unreachable.append({"provider": name,
+                                    "reason": f"{type(exc).__name__}: {exc}"[:300]})
+        measured = self.sync_reliability()
+        queue: list[dict[str, Any]] = []
+        for item in self.catalog.list():
+            assessment = self.catalog.assess(item["name"])
+            if assessment["recommendation"] == "approve":
+                queue.append({"name": item["name"], "status": item["status"],
+                              "score": assessment["score"],
+                              "action": "human approval required"})
+            elif assessment["recommendation"] == "reject":
+                queue.append({"name": item["name"], "status": item["status"],
+                              "score": assessment["score"],
+                              "action": "reject"})
+        return {
+            "providers": targets,
+            "discovered": [{"provider": run["provider"],
+                            "new": run["registered"],
+                            "already_known": run["already_known"],
+                            "rejected": run["rejected"]} for run in discovered],
+            "unreachable": unreachable,
+            "measured": measured["updated"],
+            "unmeasured": measured["unmeasured"],
+            "decisions_waiting": queue,
+            "activated": [],
+            "note": "повторный проход ничего не активирует: включение требует "
+                    "решения человека через одобрение в каталоге",
+        }
+
+    def _provider_view(self) -> list[dict[str, Any]]:
+        return [{"name": spec.name} for spec in self.router.providers]
+
     def sync_reliability(self, provider: str | None = None) -> dict[str, Any]:
         """Write the router's measured reliability onto the entries it describes.
 
