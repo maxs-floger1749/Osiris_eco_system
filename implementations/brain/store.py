@@ -298,6 +298,7 @@ class BrainStore:
                     project_id TEXT NOT NULL,
                     task_id TEXT,
                     provider TEXT NOT NULL,
+                    model TEXT NOT NULL DEFAULT '',
                     tokens INTEGER NOT NULL DEFAULT 0,
                     cost REAL NOT NULL DEFAULT 0,
                     created TEXT NOT NULL
@@ -849,7 +850,7 @@ class BrainStore:
         return [dict(row) | {"ok": bool(row["ok"])} for row in rows]
 
     def record_usage(self, project_id: str, provider: str, tokens: int, cost: float,
-                     task_id: str | None = None) -> None:
+                     task_id: str | None = None, model: str = "") -> None:
         """Persist one model call's estimated spend."""
         project_id = _require_id(project_id, "project_id")
         if not isinstance(provider, str) or not provider.strip():
@@ -861,10 +862,10 @@ class BrainStore:
         with self._tx() as db:
             self._assert_project(db, project_id)
             db.execute(
-                "INSERT INTO brain_usage(project_id, task_id, provider, tokens, cost,"
-                " created) VALUES (?, ?, ?, ?, ?, ?)",
-                (project_id, task_id, provider.strip()[:128], tokens, cost,
-                 _iso(time.time())),
+                "INSERT INTO brain_usage(project_id, task_id, provider, model, tokens,"
+                " cost, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (project_id, task_id, provider.strip()[:128],
+                 str(model or "").strip()[:128], tokens, cost, _iso(time.time())),
             )
 
     def usage_summary(self, project_id: str) -> dict[str, Any]:
@@ -886,12 +887,25 @@ class BrainStore:
                     (project_id,),
                 )
             ]
+            per_model = [
+                {"provider": item["provider"], "model": item["model"],
+                 "requests": item["requests"], "tokens": item["tokens"],
+                 "cost": round(item["cost"], 6)}
+                for item in db.execute(
+                    "SELECT provider, model, COUNT(*) AS requests,"
+                    " SUM(tokens) AS tokens, SUM(cost) AS cost FROM brain_usage"
+                    " WHERE project_id=? GROUP BY provider, model"
+                    " ORDER BY cost DESC",
+                    (project_id,),
+                )
+            ]
         return {
             "project_id": project_id,
             "requests": int(row["requests"]),
             "tokens": int(row["tokens"]),
             "cost": round(float(row["cost"]), 6),
             "by_provider": per_provider,
+            "by_model": per_model,
         }
 
     def all_task_ids(self) -> set[str]:

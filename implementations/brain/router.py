@@ -32,6 +32,7 @@ class RouteResult:
     text: str
     error: str | None = None
     capability: str | None = None
+    model: str = ""
     latency_ms: float = 0.0
     attempts: int = 0
     estimated_cost: float = 0.0
@@ -45,6 +46,7 @@ class RouteResult:
             "text": self.text,
             "error": self.error,
             "capability": self.capability,
+            "model": self.model,
             "latency_ms": self.latency_ms,
             "attempts": self.attempts,
             "estimated_cost": self.estimated_cost,
@@ -318,7 +320,7 @@ class ModelRouter:
         health.estimated_tokens += tokens
         health.estimated_cost += cost
         return RouteResult(ok=True, provider=provider, text=text,
-                           capability=capability,
+                           capability=capability, model=spec.model,
                            latency_ms=(time.perf_counter() - started) * 1000.0,
                            attempts=1, estimated_cost=round(cost, 6),
                            estimated_tokens=tokens)
@@ -404,6 +406,7 @@ class ModelRouter:
                     provider=spec.name,
                     text=text,
                     capability=capability,
+                    model=spec.model,
                     latency_ms=(time.perf_counter() - started) * 1000.0,
                     attempts=attempts,
                     estimated_cost=round(cost, 6),

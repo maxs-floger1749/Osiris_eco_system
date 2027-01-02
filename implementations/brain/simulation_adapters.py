@@ -114,9 +114,9 @@ class BudgetAdapter:
     """A linear cost model over tokens, tasks and hours."""
 
     name = "budget"
-    version = "1"
+    version = "2"
     required = ("tasks", "tokens_per_task", "price_per_1k_tokens")
-    optional = ("hours_per_task", "hourly_rate")
+    optional = ("hours_per_task", "hourly_rate", "revenue_per_task")
 
     def run(self, parameters: dict[str, Any]) -> SimulationResult:
         params = _check_parameters(self.name, parameters, self.required, self.optional)
@@ -126,28 +126,42 @@ class BudgetAdapter:
             price = float(params["price_per_1k_tokens"])
             hours = float(params.get("hours_per_task", 0.0) or 0.0)
             rate = float(params.get("hourly_rate", 0.0) or 0.0)
+            revenue = float(params.get("revenue_per_task", 0.0) or 0.0)
         except (TypeError, ValueError) as exc:
             raise SimulationError("budget parameters must be numbers") from exc
         if tasks < 0 or tokens < 0 or price < 0 or hours < 0 or rate < 0:
             raise SimulationError("budget parameters cannot be negative")
+        if revenue < 0:
+            raise SimulationError("revenue_per_task cannot be negative")
         total_tokens = tasks * tokens
         model_cost = total_tokens / 1000.0 * price
         labour_cost = tasks * hours * rate
+        total_cost = model_cost + labour_cost
+        income = tasks * revenue
+        margin = income - total_cost
         return SimulationResult(
             adapter=self.name, version=self.version, parameters=params,
             outputs={"total_tokens": total_tokens,
                      "model_cost": round(model_cost, 6),
                      "labour_cost": round(labour_cost, 6),
-                     "total_cost": round(model_cost + labour_cost, 6),
-                     "cost_per_task": round((model_cost + labour_cost) / tasks, 6)
-                     if tasks else 0.0},
+                     "total_cost": round(total_cost, 6),
+                     "cost_per_task": round(total_cost / tasks, 6)
+                     if tasks else 0.0,
+                     "revenue": round(income, 6),
+                     "margin": round(margin, 6),
+                     "margin_percent": round(margin / income * 100.0, 4)
+                     if income else 0.0,
+                     "profitable": margin > 0 if income else False},
             assumptions=("cost scales linearly with tasks and tokens",
+                         "revenue is booked per delivered task",
                          "no retries, queueing or idle time are modelled"),
             limitations=("provider prices change", "a real invoice includes taxes"
-                         " and minimum charges that this model does not"),
+                         " and minimum charges that this model does not",
+                         "no discount, churn, refund or payment delay is modelled"),
             evidence=({"kind": "arithmetic",
                        "inputs": {"tasks": tasks, "tokens_per_task": tokens,
-                                  "price_per_1k_tokens": price}},),
+                                  "price_per_1k_tokens": price,
+                                  "revenue_per_task": revenue}},),
         )
 
 
@@ -247,7 +261,136 @@ class ScheduleAdapter:
         return order
 
 
-BUILTIN_ADAPTERS = (UnitsAdapter(), BudgetAdapter(), ScheduleAdapter())
+class CompareAdapter:
+    """Rank candidates on recorded metrics with a published weighting rule.
+
+    The point is to make "which model or design should we use" a reproducible
+    calculation over evidence instead of an opinion: every candidate must carry
+    every metric the criteria name, weights are explicit, and the rule (min-max
+    normalisation, then a weighted sum) is stated in the result so anyone can
+    redo it. It ranks; it does not prove that the winner is good.
+    """
+
+    name = "compare"
+    version = "1"
+    required = ("candidates", "criteria")
+    optional = ()
+
+    def run(self, parameters: dict[str, Any]) -> SimulationResult:
+        params = _check_parameters(self.name, parameters, self.required, self.optional)
+        candidates = params["candidates"]
+        criteria = params["criteria"]
+        if not isinstance(candidates, list) or len(candidates) < 2:
+            raise SimulationError("compare needs at least two candidates")
+        if not isinstance(criteria, list) or not criteria:
+            raise SimulationError("compare needs at least one criterion")
+
+        rules: list[dict[str, Any]] = []
+        for raw in criteria:
+            if not isinstance(raw, dict) or "metric" not in raw:
+                raise SimulationError("every criterion needs a metric")
+            metric = str(raw["metric"]).strip()
+            if not metric:
+                raise SimulationError("a criterion metric cannot be empty")
+            direction = str(raw.get("direction", "max")).lower()
+            if direction not in {"max", "min"}:
+                raise SimulationError(f"direction for {metric} must be max or min")
+            try:
+                weight = float(raw.get("weight", 1.0))
+            except (TypeError, ValueError) as exc:
+                raise SimulationError(f"weight for {metric} must be a number") from exc
+            if not weight > 0:
+                raise SimulationError(f"weight for {metric} must be positive")
+            if any(item["metric"] == metric for item in rules):
+                raise SimulationError(f"metric {metric} is listed twice")
+            rules.append({"metric": metric, "direction": direction, "weight": weight})
+
+        scored: list[dict[str, Any]] = []
+        for raw in candidates:
+            if not isinstance(raw, dict) or not raw.get("name"):
+                raise SimulationError("every candidate needs a name")
+            name = str(raw["name"]).strip()
+            if any(item["name"] == name for item in scored):
+                raise SimulationError(f"candidate {name} is listed twice")
+            metrics = raw.get("metrics")
+            if not isinstance(metrics, dict):
+                raise SimulationError(f"candidate {name} needs a metrics object")
+            values: dict[str, float] = {}
+            for rule in rules:
+                metric = rule["metric"]
+                if metric not in metrics:
+                    raise SimulationError(
+                        f"candidate {name} has no {metric}; a comparison with a"
+                        " missing metric is not a comparison")
+                try:
+                    value = float(metrics[metric])
+                except (TypeError, ValueError) as exc:
+                    raise SimulationError(
+                        f"{metric} for {name} must be a number") from exc
+                if value != value or value in {float("inf"), float("-inf")}:
+                    raise SimulationError(f"{metric} for {name} must be finite")
+                values[metric] = value
+            scored.append({"name": name, "metrics": values,
+                           "note": str(raw.get("note") or "")[:500]})
+
+        total_weight = sum(rule["weight"] for rule in rules)
+        for rule in rules:
+            metric = rule["metric"]
+            column = [item["metrics"][metric] for item in scored]
+            low, high = min(column), max(column)
+            span = high - low
+            rule["span"] = round(span, 12)
+            for item in scored:
+                if span == 0:
+                    normalised = 1.0
+                elif rule["direction"] == "max":
+                    normalised = (item["metrics"][metric] - low) / span
+                else:
+                    normalised = (high - item["metrics"][metric]) / span
+                item.setdefault("scores", {})[metric] = round(normalised, 6)
+
+        for item in scored:
+            item["score"] = round(sum(item["scores"][rule["metric"]] * rule["weight"]
+                                      for rule in rules) / total_weight, 6)
+        ranking = sorted(scored, key=lambda item: (-item["score"], item["name"]))
+        winner = ranking[0]
+        margin = round(winner["score"] - ranking[1]["score"], 6)
+        ties = [item["name"] for item in ranking
+                if item["score"] == winner["score"]]
+        flat = [rule["metric"] for rule in rules if rule["span"] == 0]
+        limitations = [
+            "the weights are a human judgement, not a measurement",
+            "a weighted sum hides trade-offs between criteria",
+            "the metrics are taken as given; this model does not re-measure them",
+        ]
+        if flat:
+            limitations.append(
+                "no candidate differs on " + ", ".join(flat)
+                + ", so those criteria did not discriminate")
+        return SimulationResult(
+            adapter=self.name, version=self.version, parameters=params,
+            outputs={"ranking": [{"name": item["name"], "score": item["score"],
+                                  "metrics": item["metrics"],
+                                  "scores": item["scores"],
+                                  "note": item["note"]} for item in ranking],
+                     "winner": winner["name"],
+                     "margin": margin,
+                     "tied": ties if len(ties) > 1 else [],
+                     "rule": {"normalisation": "min-max per metric",
+                              "aggregation": "weighted sum over total weight",
+                              "criteria": rules}},
+            assumptions=("metrics are comparable and measured the same way for"
+                         " every candidate",
+                         "a higher weight means the criterion matters more"),
+            limitations=tuple(limitations),
+            evidence=({"kind": "comparison",
+                       "candidates": [item["name"] for item in scored],
+                       "criteria": [rule["metric"] for rule in rules]},),
+        )
+
+
+BUILTIN_ADAPTERS = (UnitsAdapter(), BudgetAdapter(), ScheduleAdapter(),
+                    CompareAdapter())
 
 
 class SimulationLab:

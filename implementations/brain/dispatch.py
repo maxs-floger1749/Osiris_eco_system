@@ -414,7 +414,8 @@ class Dispatcher:
                 cost = float(item.get("estimated_cost") or 0.0)
             except (TypeError, ValueError):
                 continue
-            self.store.record_usage(project_id, provider, tokens, cost, task_id)
+            self.store.record_usage(project_id, provider, tokens, cost, task_id,
+                                    model=str(item.get("model") or ""))
 
     def _release_for_budget(self, project_id: str, task: dict[str, Any],
                             owner: str, fencing_token: int) -> TaskReport:

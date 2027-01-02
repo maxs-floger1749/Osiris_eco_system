@@ -558,6 +558,35 @@ class BrainCore:
         return self.dialogue.answer(project_id, question_id, answer,
                                     chosen=chosen, reason=reason)
 
+    def compare_models(self, project_id: str, candidates: Sequence[Mapping[str, Any]],
+                       criteria: Sequence[Mapping[str, Any]], *,
+                       record: bool = False) -> dict[str, Any]:
+        """Rank candidates on measured metrics; record the choice only on request."""
+        self.ensure_project(project_id)
+        run = self.simlab.run(project_id, "compare", {
+            "candidates": [dict(item) for item in candidates],
+            "criteria": [dict(item) for item in criteria]})
+        outputs = run["outputs"]
+        winner = outputs["winner"]
+        losers = [item["name"] for item in outputs["ranking"]
+                  if item["name"] != winner]
+        decision_id = None
+        if record:
+            decision_id = self.memory.record_decision(
+                f"Выбор модели: {winner}", project_id=project_id,
+                reason=f"веса: {outputs['rule']['criteria']}",
+                alternatives=", ".join(losers),
+                rationale=f"score {outputs['ranking'][0]['score']} против "
+                          f"следующего с отрывом {outputs['margin']}")
+            self.store.log_event(project_id, "model_choice_recorded", {
+                "winner": winner, "decision_id": decision_id,
+                "run_id": run["run_id"]})
+        return {"run": run, "winner": winner, "ranking": outputs["ranking"],
+                "margin": outputs["margin"], "tied": outputs["tied"],
+                "decision_id": decision_id,
+                "note": "сравнение ранжирует записанные метрики; оно не доказывает,"
+                        " что победитель хорош"}
+
     def dialogue_threads(self, project_id: str) -> dict[str, Any]:
         return self.dialogue.threads(project_id)
 

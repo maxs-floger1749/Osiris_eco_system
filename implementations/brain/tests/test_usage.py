@@ -67,6 +67,17 @@ class UsageTestCase(unittest.TestCase):
         self.assertEqual(brain.project_status("alpha")["usage"]["requests"], 1)
         self.assertEqual(brain.metrics("alpha")["usage"]["cost"], usage["cost"])
 
+    def test_the_exact_model_is_recorded_with_the_spend(self):
+        brain = paid_brain(self.db, quota=0.0)
+        brain.submit_goal("alpha", "Цель", plan=single_task_plan())
+        self.assertEqual(brain.run("alpha")["completed"], 1)
+        usage = brain.store.usage_summary("alpha")
+        self.assertEqual(usage["by_model"][0]["model"], "fake-1")
+        self.assertEqual(usage["by_model"][0]["provider"], "fake")
+        self.assertEqual(usage["by_model"][0]["requests"], 1)
+        evidence = brain.store.get_task("alpha", "t1")["result"]["evidence"]
+        self.assertEqual(evidence[0]["model"], "fake-1")
+
     def test_quota_stops_the_run_before_the_next_task(self):
         brain = paid_brain(self.db, quota=0.000001)
         brain.submit_goal("alpha", "Цель", plan=Plan(

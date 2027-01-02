@@ -101,6 +101,7 @@ class ModelAgent:
         evidence = {
             "kind": "model_call",
             "provider": route.provider,
+            "model": route.model,
             "capability": self.capability,
             "latency_ms": round(route.latency_ms, 1),
             "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
