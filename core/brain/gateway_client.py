@@ -61,6 +61,39 @@ class BrainGatewayClient:
     def submit_task(self, envelope: Dict[str, Any]) -> GatewayResponse:
         return self.request("POST", "/tasks", envelope)
 
+    def submit_task_idempotent(
+        self,
+        envelope: Dict[str, Any],
+        guard: Any,
+        idempotency_key: str,
+        now: Optional[float] = None,
+    ) -> GatewayResponse:
+        task_id = str(envelope.get("task_id") or idempotency_key)
+        is_new, rec = guard.register_or_get(idempotency_key, task_id, now=now)
+        if not is_new:
+            return GatewayResponse(
+                ok=True,
+                status=200,
+                data={"deduplicated": True, "task_id": rec.task_id, "idempotency_key": idempotency_key},
+            )
+        headers = self._headers()
+        headers["X-Idempotency-Key"] = idempotency_key
+        url = f"{self.base_url}/tasks"
+        body = json.dumps(envelope).encode("utf-8")
+        req = urllib.request.Request(url=url, data=body, headers=headers, method="POST")
+        if self._opener is not None:
+            return self._opener(req, self.timeout_sec)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+                raw = resp.read().decode("utf-8") or "{}"
+                parsed = json.loads(raw)
+                return GatewayResponse(ok=True, status=resp.status, data=parsed if isinstance(parsed, dict) else {"raw": parsed})
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode("utf-8", errors="replace")
+            return GatewayResponse(ok=False, status=exc.code, data={}, error=raw or str(exc))
+        except Exception as exc:
+            return GatewayResponse(ok=False, status=0, data={}, error=str(exc))
+
     def decide_approval(self, approval_id: str, approved: bool, actor: str = "android-client") -> GatewayResponse:
         return self.request("POST", f"/approvals/{approval_id}/decide", {"approved": approved, "actor": actor})
 
