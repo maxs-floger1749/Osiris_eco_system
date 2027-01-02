@@ -495,6 +495,13 @@ class SpecDraftRequest(BaseModel):
     goal: str = Field(..., min_length=1, max_length=4000)
 
 
+class NotebookRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    title: str = Field(..., min_length=1, max_length=200)
+    notebook_id: str | None = Field(default=None, max_length=128)
+    steps: list[dict[str, Any]] = Field(..., min_length=1)
+
+
 class DialogueQuestionRequest(BaseModel):
     project_id: str = Field(..., min_length=1, max_length=128)
     question: str = Field(..., min_length=1, max_length=2000)
@@ -921,6 +928,48 @@ def verify_claim(req: ClaimVerifyRequest,
     try:
         return brain.verify_claim(req.project_id, req.claim_id, by=req.by,
                                   evidence=req.evidence)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/notebooks")
+def create_notebook(req: NotebookRequest,
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.create_notebook(req.project_id, req.title, req.steps,
+                                     req.notebook_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/notebooks")
+def list_notebooks(project_id: str = Query(..., min_length=1),
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"project_id": project_id,
+                "notebooks": brain.list_notebooks(project_id)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/notebooks/{notebook_id}")
+def show_notebook(notebook_id: str, project_id: str = Query(..., min_length=1),
+                  markdown: bool = False,
+                  brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        if markdown:
+            return {"project_id": project_id, "notebook_id": notebook_id,
+                    "markdown": brain.notebook_markdown(project_id, notebook_id)}
+        return brain.notebook.get(project_id, notebook_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/notebooks/{notebook_id}/run")
+def run_notebook(notebook_id: str, project_id: str = Query(..., min_length=1),
+                 brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.run_notebook(project_id, notebook_id)
     except Exception as exc:
         raise _translate(exc) from exc
 

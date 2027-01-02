@@ -505,6 +505,41 @@ class ServerTestCase(unittest.TestCase):
                                           params={"project_id": "api"})
         self.assertEqual(unauthenticated.status_code, 401)
 
+    def test_a_notebook_is_saved_re_run_and_read_over_http(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "calc", "name": "Calc"})
+        created = self.client.post("/notebooks", headers=HEADERS, json={
+            "project_id": "calc", "title": "Момент привода",
+            "steps": [{"name": "mass", "expression": "2 kg"},
+                      {"name": "g", "expression": "9.81 m/s^2"},
+                      {"name": "force", "expression": "{{mass}} * {{g}}"}]})
+        self.assertEqual(created.status_code, 200, created.text)
+        self.assertEqual(created.json()["results"][2]["as_text"], "19.62 N")
+
+        broken = self.client.post("/notebooks", headers=HEADERS, json={
+            "project_id": "calc", "title": "Плохо",
+            "steps": [{"name": "bad", "expression": "1 kg + 1 m"}]})
+        self.assertEqual(broken.status_code, 400, broken.text)
+
+        listed = self.client.get("/notebooks", headers=HEADERS,
+                                 params={"project_id": "calc"})
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self.assertEqual(len(listed.json()["notebooks"]), 1)
+
+        run = self.client.post("/notebooks/Момент привода/run", headers=HEADERS,
+                               params={"project_id": "calc"})
+        self.assertEqual(run.status_code, 200, run.text)
+        self.assertTrue(run.json()["reproducible"])
+
+        shown = self.client.get("/notebooks/Момент привода", headers=HEADERS,
+                                params={"project_id": "calc", "markdown": "true"})
+        self.assertEqual(shown.status_code, 200, shown.text)
+        self.assertIn("Расчётная тетрадь", shown.json()["markdown"])
+
+        missing = self.client.get("/notebooks/none", headers=HEADERS,
+                                  params={"project_id": "calc"})
+        self.assertEqual(missing.status_code, 404, missing.text)
+
     def test_a_design_discussion_runs_over_http(self):
         self.client.post("/projects", headers=HEADERS,
                          json={"project_id": "talk", "name": "Talk"})

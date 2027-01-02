@@ -85,6 +85,16 @@ def _csv(value: str, default: str = "") -> tuple[str, ...]:
     return parts or ((default,) if default else ())
 
 
+def _parse_steps(raw: list[str]) -> list[dict[str, str]]:
+    steps = []
+    for item in raw:
+        name, _, rest = item.partition("=")
+        expression, _, note = rest.partition(":")
+        steps.append({"name": name.strip(), "expression": expression.strip(),
+                      "note": note.strip()})
+    return steps
+
+
 def _parse_options(raw: list[str]) -> list[dict[str, str]]:
     options = []
     for item in raw:
@@ -296,6 +306,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--coverage", action="store_true")
     p.add_argument("--markdown", action="store_true",
                    help="with --report: render the specification as markdown")
+
+    p = sub.add_parser("notebook",
+                       help="save, re-run or read a chain of checked calculations")
+    p.add_argument("project")
+    p.add_argument("--title", default="")
+    p.add_argument("--id", default=None, help="notebook id, defaults to the title")
+    p.add_argument("--step", action="append", default=[],
+                   help="name=expression[:note], repeat in order")
+    p.add_argument("--run", default="", metavar="NOTEBOOK_ID")
+    p.add_argument("--show", default="", metavar="NOTEBOOK_ID")
+    p.add_argument("--markdown", action="store_true", help="with --show")
+    p.add_argument("--list", action="store_true")
 
     p = sub.add_parser("dialogue",
                        help="ask the human, record the answer and the design chosen")
@@ -1033,6 +1055,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                        "record_id": record_id})
             else:
                 _emit({"items": brain.project_spec(args.project, kind=args.kind)})
+        elif args.command == "notebook":
+            if args.step:
+                _emit(brain.create_notebook(args.project, args.title,
+                                            _parse_steps(args.step), args.id))
+            elif args.run:
+                _emit(brain.run_notebook(args.project, args.run))
+            elif args.show:
+                if args.markdown:
+                    print(brain.notebook_markdown(args.project, args.show))
+                else:
+                    _emit(brain.notebook.get(args.project, args.show))
+            else:
+                _emit(brain.list_notebooks(args.project))
+
         elif args.command == "dialogue":
             if args.ask:
                 _emit(brain.ask_human(args.project, args.ask, because=args.because,

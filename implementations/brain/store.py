@@ -245,6 +245,15 @@ class BrainStore:
                     result TEXT NOT NULL,
                     created TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS brain_notebooks (
+                    notebook_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    created TEXT NOT NULL,
+                    updated TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS brain_approval_votes (
                     approval_id TEXT NOT NULL,
                     voter TEXT NOT NULL,
@@ -848,6 +857,51 @@ class BrainStore:
                 " WHERE project_id=? ORDER BY created DESC, run_id LIMIT ?",
                 (project_id, limit)).fetchall()
         return [dict(row) | {"ok": bool(row["ok"])} for row in rows]
+
+    def save_notebook(self, project_id: str, notebook_id: str, title: str,
+                      body: str, sha256: str) -> dict[str, Any]:
+        """Upsert a notebook; the hash of its body is what a re-run is checked against."""
+        project_id = _require_id(project_id, "project_id")
+        notebook_id = _require_id(notebook_id, "notebook_id")
+        now = _iso(time.time())
+        with self._tx() as db:
+            self._assert_project(db, project_id)
+            existing = db.execute(
+                "SELECT created FROM brain_notebooks WHERE notebook_id=?",
+                (notebook_id,)).fetchone()
+            if existing is not None:
+                db.execute(
+                    "UPDATE brain_notebooks SET title=?, body=?, sha256=?, updated=?"
+                    " WHERE notebook_id=? AND project_id=?",
+                    (title, body, sha256, now, notebook_id, project_id))
+            else:
+                db.execute(
+                    "INSERT INTO brain_notebooks(notebook_id, project_id, title, body,"
+                    " sha256, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (notebook_id, project_id, title, body, sha256, now, now))
+        return self.get_notebook(project_id, notebook_id)
+
+    def get_notebook(self, project_id: str, notebook_id: str) -> dict[str, Any]:
+        project_id = _require_id(project_id, "project_id")
+        notebook_id = _require_id(notebook_id, "notebook_id")
+        with self._ro() as db:
+            self._assert_project(db, project_id)
+            row = db.execute(
+                "SELECT * FROM brain_notebooks WHERE project_id=? AND notebook_id=?",
+                (project_id, notebook_id)).fetchone()
+        if row is None:
+            raise KeyError(notebook_id)
+        return dict(row)
+
+    def list_notebooks(self, project_id: str) -> list[dict[str, Any]]:
+        project_id = _require_id(project_id, "project_id")
+        with self._ro() as db:
+            self._assert_project(db, project_id)
+            rows = db.execute(
+                "SELECT notebook_id, project_id, title, sha256, created, updated"
+                " FROM brain_notebooks WHERE project_id=? ORDER BY created, notebook_id",
+                (project_id,)).fetchall()
+        return [dict(row) for row in rows]
 
     def record_usage(self, project_id: str, provider: str, tokens: int, cost: float,
                      task_id: str | None = None, model: str = "") -> None:

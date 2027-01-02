@@ -151,6 +151,16 @@ class ProjectIsolationTestCase(unittest.TestCase):
             json={"project_id": "beta", "by": "owner"})
         self.assertEqual(refused.status_code, 404, refused.text)
 
+    def test_beta_cannot_read_an_alpha_notebook(self):
+        created = self.client.post("/notebooks", headers=HEADERS, json={
+            "project_id": "alpha", "title": "Момент",
+            "steps": [{"name": "mass", "expression": "2 kg"}]})
+        self.assertEqual(created.status_code, 200, created.text)
+        stolen = self.client.get("/notebooks/Момент", headers=HEADERS,
+                                 params={"project_id": "beta"})
+        self.assertEqual(stolen.status_code, 404, stolen.text)
+        self.assertEqual(self._get("/notebooks")["notebooks"], [])
+
     def test_beta_cannot_answer_an_alpha_question(self):
         asked = self.client.post("/dialogue/questions", headers=HEADERS, json={
             "project_id": "alpha", "question": "Какой привод?",

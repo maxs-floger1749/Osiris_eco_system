@@ -25,6 +25,7 @@ from .catalog import Capability, Catalog
 from .config import BrainConfig
 from .dispatch import Dispatcher, RunReport
 from .dialogue import Dialogue
+from .notebook import Notebook
 from .fitness import Session as TrainingSession, TrainingJournal
 from .github import (GitHubClient, GitHubDenied, GitHubError, GitHubScope,
                       GitHubTransportError)
@@ -146,6 +147,7 @@ class BrainCore:
         self.proposals.init()
         self.spec = SpecWorkshop(self.store, self.memory, self.claims)
         self.dialogue = Dialogue(self.store, self.memory)
+        self.notebook = Notebook(self.store)
         self.spec.init()
         self.sync = SyncStore(self.config.sqlite_path,
                               crypto_key=self.config.sync_key)
@@ -557,6 +559,25 @@ class BrainCore:
         self.ensure_project(project_id)
         return self.dialogue.answer(project_id, question_id, answer,
                                     chosen=chosen, reason=reason)
+
+    def create_notebook(self, project_id: str, title: str,
+                        steps: Sequence[Mapping[str, Any]],
+                        notebook_id: str | None = None) -> dict[str, Any]:
+        """Save a chain of unit-checked calculations as one re-runnable document."""
+        self.ensure_project(project_id)
+        return self.notebook.create(project_id, title, steps, notebook_id)
+
+    def run_notebook(self, project_id: str, notebook_id: str) -> dict[str, Any]:
+        self.ensure_project(project_id)
+        return self.notebook.run(project_id, notebook_id)
+
+    def notebook_markdown(self, project_id: str, notebook_id: str) -> str:
+        self.ensure_project(project_id)
+        return self.notebook.markdown(project_id, notebook_id)
+
+    def list_notebooks(self, project_id: str) -> list[dict[str, Any]]:
+        self.ensure_project(project_id)
+        return self.notebook.list(project_id)
 
     def compare_models(self, project_id: str, candidates: Sequence[Mapping[str, Any]],
                        criteria: Sequence[Mapping[str, Any]], *,
