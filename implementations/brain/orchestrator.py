@@ -24,6 +24,7 @@ from .agents import AgentRegistry, default_registry
 from .catalog import Capability, Catalog
 from .config import BrainConfig
 from .dispatch import Dispatcher, RunReport
+from .economics import project_budget
 from .dialogue import Dialogue
 from .companion import (CompanionDesk, CompanionProfile, HealthObservation,
                         companion_system_prompt, medical_boundary,
@@ -1033,6 +1034,13 @@ class BrainCore:
     def ontology_summary(self, project_id: str) -> dict[str, Any]:
         return self.ontology.summary(project_id)
 
+    def budget(self, project_id: str, budget: float | None = None, *,
+               currency: str = "RUB") -> dict[str, Any]:
+        """Budget against what was booked, with metered spend kept apart."""
+        self.store.get_project(project_id)
+        return project_budget(self.store, project_id, budget=budget,
+                              ledger=self.money, currency=currency)
+
     def record_money(self, project_id: str, kind: str, amount: Any, *,
                      currency: str = "RUB", note: str = "",
                      occurred: str = "") -> dict[str, Any]:
@@ -1066,9 +1074,11 @@ class BrainCore:
         return self.retention.plan(project_id, days)
 
     def retention_apply(self, project_id: str, days: int = 365, *,
-                        confirm: bool = False) -> dict[str, Any]:
+                        confirm: bool = False,
+                        archive_dir: str | None = None) -> dict[str, Any]:
         self.store.get_project(project_id)
-        return self.retention.apply(project_id, days, confirm=confirm)
+        return self.retention.apply(project_id, days, confirm=confirm,
+                                    archive_dir=archive_dir)
 
     def retention_policies(self) -> dict[str, Any]:
         return self.retention.policies()

@@ -873,6 +873,7 @@ class RetentionApplyRequest(BaseModel):
     project_id: str
     days: int = Field(default=365, ge=1, le=36500)
     confirm: bool = False
+    archive_dir: str = ""
 
 
 class EvaImportRequest(BaseModel):
@@ -989,6 +990,17 @@ def money_entry(request: MoneyEntryRequest,
         return brain.record_money(request.project_id, request.kind,
                                   request.amount, currency=request.currency,
                                   note=request.note, occurred=request.occurred)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/budget")
+def budget(project_id: str = Query(...),
+           budget: float | None = Query(default=None, ge=0),
+           currency: str = Query(default="RUB", min_length=1, max_length=8),
+           brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.budget(project_id, budget, currency=currency)
     except Exception as exc:
         raise _translate(exc) from exc
 
@@ -1197,7 +1209,8 @@ def retention_apply(request: RetentionApplyRequest,
                     brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
     try:
         return brain.retention_apply(request.project_id, request.days,
-                                     confirm=request.confirm)
+                                     confirm=request.confirm,
+                                     archive_dir=request.archive_dir or None)
     except Exception as exc:
         raise _translate(exc) from exc
 

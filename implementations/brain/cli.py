@@ -27,7 +27,6 @@ from .config import BrainConfig
 from .benchmark import run_benchmark
 from .catalog import Capability
 from .tools import ToolSpec
-from .economics import project_budget
 from .science import Quantity, evaluate
 from .secrets import scan_paths
 from .orchestrator import BrainCore
@@ -564,6 +563,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--apply", action="store_true")
     p.add_argument("--confirm", action="store_true")
     p.add_argument("--policies", action="store_true")
+    p.add_argument("--archive", default="")
 
     p = sub.add_parser("fitness",
                        help="training journal (opt-in private module)")
@@ -678,9 +678,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--by", default="operator")
     p.add_argument("--evidence", default="")
 
-    p = sub.add_parser("budget", help="recorded spend and remaining project budget")
+    p = sub.add_parser("budget",
+                       help="recorded spend, booked costs and remaining budget")
     p.add_argument("project")
     p.add_argument("--budget", type=float, default=None)
+    p.add_argument("--currency", default="RUB")
+    p.add_argument("--text", action="store_true")
 
     p = sub.add_parser("backup", help="write a verified database backup")
     p.add_argument("--dest", required=True, help="backup directory")
@@ -1501,7 +1504,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise ValueError("--project is required for retention")
             elif args.apply:
                 _emit(brain.retention_apply(args.project, args.days,
-                                            confirm=args.confirm))
+                                            confirm=args.confirm,
+                                            archive_dir=args.archive or None))
             else:
                 _emit(brain.retention_plan(args.project, args.days))
         elif args.command == "eva":
@@ -1793,7 +1797,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                                                    if args.kind else None),
                        "summary": brain.claim_summary(args.project)})
         elif args.command == "budget":
-            _emit(project_budget(brain.store, args.project, budget=args.budget))
+            result = brain.budget(args.project, args.budget,
+                                  currency=args.currency)
+            if args.text:
+                _emit({"text": result["text"]})
+            else:
+                _emit(result)
         elif args.command == "benchmark":
             if brain.router is None:
                 raise ValueError("no model providers configured for benchmarking")

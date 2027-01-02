@@ -11,6 +11,7 @@ from implementations.brain.benchmark import BenchmarkTask  # noqa: E402
 from implementations.brain.config import ProviderSpec  # noqa: E402
 from implementations.brain.economics import (  # noqa: E402
     CostAssumptions,
+    budget_vs_ledger,
     affordable_tasks,
     compare_providers,
     estimate_plan,
@@ -109,6 +110,59 @@ class EconomicsTestCase(unittest.TestCase):
             self.assertFalse(report["over_budget"])
             tight = project_budget(brain.store, "p1", budget=0.1)
             self.assertTrue(tight["over_budget"])
+
+    def test_budget_is_compared_with_booked_costs_not_with_estimates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = support.make_brain(Path(tmp) / "brain.db")
+            brain.ensure_project("shop")
+            brain.record_money("shop", "expense", 250)
+            brain.record_money("shop", "infrastructure", 100)
+            brain.record_money("shop", "revenue", 1000)
+            brain.store.record_usage("shop", "sim", 100, 0.25)
+            report = brain.budget("shop", 1000)
+            ledger = report["ledger"]
+            self.assertEqual(ledger["booked_spend"], 350.0)
+            self.assertEqual(ledger["remaining"], 650.0)
+            self.assertEqual(ledger["spent_percent"], 35.0)
+            self.assertEqual(ledger["metered_model_spend"]["cost"], 0.25)
+            self.assertFalse(ledger["metered_model_spend"]["included_in_booked"])
+            self.assertFalse(ledger["over_budget"])
+            self.assertIn("в бюджет не зачтено", report["text"])
+
+    def test_an_over_budget_project_is_reported_as_over_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = support.make_brain(Path(tmp) / "brain.db")
+            brain.ensure_project("shop")
+            brain.record_money("shop", "expense", 500)
+            report = brain.budget("shop", 300)
+            self.assertTrue(report["ledger"]["over_budget"])
+            self.assertEqual(report["ledger"]["remaining"], -200.0)
+            self.assertIn("БЮДЖЕТ ПРЕВЫШЕН", report["text"])
+
+    def test_another_currency_is_named_but_not_compared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            brain = support.make_brain(Path(tmp) / "brain.db")
+            brain.ensure_project("shop")
+            brain.record_money("shop", "expense", 250, currency="RUB")
+            brain.record_money("shop", "expense", 40, currency="USD")
+            report = brain.budget("shop", 1000, currency="RUB")
+            ledger = report["ledger"]
+            self.assertEqual(ledger["booked_spend"], 250.0)
+            self.assertEqual(ledger["other_currencies_not_compared"], ["USD"])
+            self.assertIn("не сравнивались другие валюты: USD", report["text"])
+
+    def test_a_budget_without_booked_costs_reports_zero_spend(self):
+        statement = {"currencies": []}
+        result = budget_vs_ledger(statement, budget=100.0, currency="rub",
+                                  metered_cost=0.0, metered_basis="estimate")
+        self.assertEqual(result["currency"], "RUB")
+        self.assertEqual(result["booked_spend"], 0.0)
+        self.assertEqual(result["remaining"], 100.0)
+
+    def test_an_empty_currency_is_refused(self):
+        with self.assertRaises(ValueError):
+            budget_vs_ledger({"currencies": []}, budget=1.0, currency="",
+                             metered_cost=0.0, metered_basis="estimate")
 
     def test_task_token_estimate_counts_payload(self):
         small = estimate_task_tokens("t")

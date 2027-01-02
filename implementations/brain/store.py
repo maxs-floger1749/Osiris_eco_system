@@ -383,6 +383,19 @@ class BrainStore:
         return {"rows": int(row["rows"] or 0), "oldest": row["oldest"],
                 "newest": row["newest"]}
 
+    def select_older(self, table: str, column: str, project_id: str,
+                     cutoff: str, limit: int = 20000) -> list[dict[str, Any]]:
+        """Read the rows retention is about to remove, so they can be archived."""
+        table_name, column_name = _retention_target(table, column)
+        if not 1 <= int(limit) <= 100000:
+            raise ValueError("limit must be between 1 and 100000")
+        with self._ro() as db:
+            rows = db.execute(
+                f"SELECT * FROM {table_name} WHERE project_id=?"
+                f" AND {column_name} < ? ORDER BY {column_name}"
+                f" LIMIT ?", (project_id, cutoff, int(limit))).fetchall()
+        return [dict(row) for row in rows]
+
     def delete_older(self, table: str, column: str, project_id: str,
                      cutoff: str) -> int:
         table_name, column_name = _retention_target(table, column)

@@ -2523,6 +2523,17 @@ def scenario_money_ledger(tmp: Path) -> ScenarioResult:
     events = [event for event in brain.store.audit_events("shop")
               if event["event_type"] == "money_recorded"]
     result.add("bookings_are_in_the_event_log", len(events) == 4)
+    budget = brain.budget("shop", 1000)
+    ledger = budget["ledger"]
+    result.facts["budget"] = budget
+    result.add("budget_is_compared_with_booked_costs",
+               ledger["booked_spend"] == 250.0
+               and ledger["remaining"] == 750.0)
+    result.add("metered_spend_stays_out_of_the_budget",
+               ledger["metered_model_spend"]["included_in_booked"] is False
+               and "в бюджет не зачтено" in budget["text"])
+    result.add("a_foreign_currency_is_named_not_converted",
+               ledger["other_currencies_not_compared"] == ["USD"])
     return result
 
 
@@ -2629,6 +2640,50 @@ def scenario_ontology_governance(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_retention_archive(tmp: Path) -> ScenarioResult:
+    """Operational rows are archived and hashed before they are deleted."""
+    result = ScenarioResult("retention_archive")
+    brain = _brain(tmp / "retention.db")
+    brain.ensure_project("lab", "Lab")
+    brain.run_simulation("lab", "units",
+                         {"expression": "2 kg * 3 m/s^2", "value": "6 N"})
+    with brain.store._tx() as db:
+        db.execute("UPDATE brain_simulation_runs SET created=?"
+                   " WHERE project_id=?", ("2020-01-01T00:00:00+00:00", "lab"))
+    plan = brain.retention_plan("lab", 30)
+    archive_dir = tmp / "archive"
+    report = brain.retention_apply("lab", 30, confirm=True,
+                                   archive_dir=str(archive_dir))
+    archive = report["archive"] or {}
+    data_path = Path(archive.get("file", ""))
+    manifest = {}
+    if data_path.exists():
+        manifest = json.loads(Path(archive["manifest"]).read_text(encoding="utf-8"))
+        digest = hashlib.sha256(data_path.read_bytes()).hexdigest()
+    else:
+        digest = ""
+    events = [event["event_type"] for event in brain.store.audit_events("lab")]
+    result.facts.update({"plan": plan, "report": report,
+                         "manifest": manifest})
+    result.add("the_plan_names_the_rows_before_anything_is_deleted",
+               next(item for item in plan["purgeable"]
+                    if item["domain"] == "simulation_runs")["rows"] == 1)
+    result.add("the_archive_exists_and_matches_its_manifest",
+               data_path.exists() and manifest.get("sha256") == digest)
+    result.add("the_archive_holds_the_row_that_was_removed",
+               manifest.get("rows", {}).get("simulation_runs") == 1
+               and report["removed"]["simulation_runs"] == 1)
+    result.add("the_rows_are_gone_from_the_database",
+               brain.simulation_runs("lab") == [])
+    result.add("the_archive_is_audited_with_its_hash",
+               "retention_archived" in events
+               and manifest.get("sha256") in json.dumps(
+                   [event for event in brain.store.audit_events("lab")
+                    if event["event_type"] == "retention_archived"]))
+    result.add("the_chain_still_verifies", brain.store.verify_audit_chain())
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -2667,6 +2722,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "companion_import": scenario_companion_import,
     "money_ledger": scenario_money_ledger,
     "ontology_governance": scenario_ontology_governance,
+    "retention_archive": scenario_retention_archive,
 }
 
 

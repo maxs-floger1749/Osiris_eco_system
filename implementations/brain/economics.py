@@ -133,9 +133,75 @@ def compare_providers(tasks: Iterable[BenchmarkTask], providers: Iterable[Provid
     return rows
 
 
+def budget_vs_ledger(statement: Mapping[str, Any], *, budget: float | None,
+                     currency: str, metered_cost: float,
+                     metered_basis: str) -> dict[str, Any]:
+    """Compare a budget with booked costs, never with a guessed exchange rate.
+
+    The budget belongs to one currency. Costs booked in another currency are
+    named but not compared, and the router's metered model spend stays in its
+    own field instead of being added to numbers a human typed.
+    """
+    code = str(currency or "").strip().upper()
+    if not code:
+        raise ValueError("currency must be a non-empty string")
+    match = next((item for item in statement.get("currencies", [])
+                  if item["currency"] == code), None)
+    booked_spend = float(match["spend_total"]) if match else 0.0
+    booked_revenue = float(match["revenue"]) if match else 0.0
+    others = [item["currency"] for item in statement.get("currencies", [])
+              if item["currency"] != code]
+    remaining = None if budget is None else round(float(budget) - booked_spend, 2)
+    return {
+        "currency": code,
+        "budget": None if budget is None else round(float(budget), 2),
+        "booked_spend": booked_spend,
+        "booked_revenue": booked_revenue,
+        "remaining": remaining,
+        "over_budget": bool(remaining is not None and remaining < 0),
+        "spent_percent": (round(booked_spend / float(budget) * 100, 2)
+                          if budget else None),
+        "metered_model_spend": {"cost": round(float(metered_cost), 6),
+                                "basis": metered_basis,
+                                "included_in_booked": False},
+        "other_currencies_not_compared": others,
+        "notice": "бюджет сверяется только с проведёнными расходами в той же"
+                  " валюте; курсы не подставляются, расход на модели показан"
+                  " отдельно и в бюджет не зачтён",
+    }
+
+
+def render_budget(result: Mapping[str, Any]) -> str:
+    """One line an operator can read without opening the JSON."""
+    parts: list[str] = []
+    ledger = result.get("ledger")
+    if ledger is None:
+        parts.append("бюджет не задан, проведённых расходов нет в отчёте")
+    else:
+        if ledger["budget"] is None:
+            parts.append(f"бюджет не задан; проведено {ledger['booked_spend']}"
+                         f" {ledger['currency']}")
+        else:
+            parts.append(f"бюджет {ledger['budget']} {ledger['currency']},"
+                         f" проведено {ledger['booked_spend']},"
+                         f" остаток {ledger['remaining']}"
+                         f" ({ledger['spent_percent']}% израсходовано)")
+            if ledger["over_budget"]:
+                parts.append("БЮДЖЕТ ПРЕВЫШЕН")
+        metered = ledger["metered_model_spend"]
+        parts.append(f"расход на модели {metered['cost']} — измерено,"
+                     " отдельно, в бюджет не зачтено")
+        if ledger["other_currencies_not_compared"]:
+            parts.append("не сравнивались другие валюты: "
+                         + ", ".join(ledger["other_currencies_not_compared"]))
+    return f"Проект {result['project_id']}: " + "; ".join(parts) + "."
+
+
 def project_budget(store: Any, project_id: str, *, budget: float | None = None,
                    provider: ProviderSpec | None = None,
-                   tasks: Iterable[BenchmarkTask] = ()) -> dict[str, Any]:
+                   tasks: Iterable[BenchmarkTask] = (),
+                   ledger: Any = None,
+                   currency: str = "RUB") -> dict[str, Any]:
     """Combine recorded spend with an optional forward-looking budget check."""
     usage = store.usage_summary(project_id)
     result: dict[str, Any] = {
@@ -153,4 +219,11 @@ def project_budget(store: Any, project_id: str, *, budget: float | None = None,
     if provider is not None and tasks:
         rows = compare_providers(tasks, (provider,))
         result["forward_estimate"] = rows[0]
+    if ledger is not None:
+        statement = ledger.statement(project_id)
+        result["ledger"] = budget_vs_ledger(
+            statement, budget=budget, currency=currency,
+            metered_cost=usage["cost"],
+            metered_basis=result["estimate_basis"])
+        result["text"] = render_budget(result)
     return result

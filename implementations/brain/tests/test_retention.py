@@ -1,5 +1,6 @@
 """Retention removes operational rows and refuses to touch evidence."""
 import contextlib
+import hashlib
 import io
 import json
 import sys
@@ -69,6 +70,66 @@ class RetentionTestCase(unittest.TestCase):
         report = self.brain.retention_apply("lab", 30, confirm=True)
         self.assertEqual(report["removed"]["simulation_runs"], 1)
         self.assertEqual(self.brain.simulation_runs("lab"), [])
+
+    def test_an_archive_is_written_and_hashed_before_the_delete(self):
+        self.a_run()
+        self.backdate("brain_simulation_runs", "created")
+        archive_dir = Path(self.temp.name) / "archive"
+        report = self.brain.retention_apply("lab", 30, confirm=True,
+                                            archive_dir=str(archive_dir))
+        archive = report["archive"]
+        self.assertEqual(archive["total"], 1)
+        data = Path(archive["file"]).read_text(encoding="utf-8")
+        manifest = json.loads(Path(archive["manifest"]).read_text(encoding="utf-8"))
+        digest = hashlib.sha256(data.encode("utf-8")).hexdigest()
+        self.assertEqual(manifest["sha256"], digest)
+        self.assertEqual(manifest["rows"]["simulation_runs"], 1)
+        self.assertEqual(json.loads(data.splitlines()[0])["domain"],
+                         "simulation_runs")
+        self.assertEqual(self.brain.simulation_runs("lab"), [])
+
+    def test_a_failed_archive_leaves_every_row_in_place(self):
+        self.a_run()
+        self.backdate("brain_simulation_runs", "created")
+        blocked = Path(self.temp.name) / "not-a-directory"
+        blocked.write_text("file, not a directory", encoding="utf-8")
+        with self.assertRaises((OSError, RetentionError)):
+            self.brain.retention_apply("lab", 30, confirm=True,
+                                       archive_dir=str(blocked))
+        self.assertEqual(len(self.brain.simulation_runs("lab")), 1)
+
+    def test_an_apply_without_an_archive_says_so(self):
+        self.a_run()
+        self.backdate("brain_simulation_runs", "created")
+        report = self.brain.retention_apply("lab", 30, confirm=True)
+        self.assertIsNone(report["archive"])
+        self.assertIn("без архива", report["archive_hint"])
+
+    def test_the_archive_name_cannot_leave_its_directory(self):
+        self.brain.ensure_project("odd..name", "Odd")
+        self.brain.run_simulation("odd..name", "units",
+                                  {"expression": "1 m", "value": "1 m"})
+        self.backdate("brain_simulation_runs", "created", project="odd..name")
+        archive_dir = Path(self.temp.name) / "archive"
+        report = self.brain.retention_apply("odd..name", 30, confirm=True,
+                                            archive_dir=str(archive_dir))
+        written = Path(report["archive"]["file"])
+        self.assertEqual(written.parent.resolve(), archive_dir.resolve())
+        self.assertNotIn("..", written.name)
+
+    def test_the_archive_event_records_the_hash_not_the_rows(self):
+        self.a_run()
+        self.backdate("brain_simulation_runs", "created")
+        archive_dir = Path(self.temp.name) / "archive"
+        report = self.brain.retention_apply("lab", 30, confirm=True,
+                                            archive_dir=str(archive_dir))
+        events = [event for event in self.brain.store.audit_events("lab")
+                  if event["event_type"] == "retention_archived"]
+        self.assertEqual(len(events), 1)
+        payload = json.loads(events[0]["payload_json"])
+        self.assertEqual(payload["sha256"], report["archive"]["sha256"])
+        self.assertNotIn("6 N", events[0]["payload_json"])
+        self.assertTrue(self.brain.store.verify_audit_chain())
 
     def test_the_event_log_is_protected(self):
         self.a_run()

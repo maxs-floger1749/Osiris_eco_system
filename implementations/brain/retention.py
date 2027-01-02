@@ -15,8 +15,11 @@ governs reading, not deleting. The purge is audited with counts only.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Mapping
 
 DEFAULT_DAYS = 365
@@ -77,6 +80,71 @@ def _cutoff(days: Any) -> tuple[datetime, str]:
     return moment, moment.isoformat(timespec="seconds")
 
 
+def _safe_name(value: str) -> str:
+    """A file-name fragment that cannot climb out of the archive directory."""
+    cleaned = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in value)
+    return cleaned.strip("_") or "project"
+
+
+def archive_rows(store: Any, project_id: str, plan: Mapping[str, Any],
+                 cutoff: str, directory: Path | str) -> dict[str, Any]:
+    """Write the rows the plan would delete, and prove what was written.
+
+    Archiving happens before anything is deleted: if the files cannot be
+    written and hashed, the caller must not delete, so this raises and the
+    caller stops. The manifest carries the sha256 of the data file, so a later
+    reviewer can check that the archive is the one this run produced.
+    """
+    target = Path(directory)
+    target.mkdir(parents=True, exist_ok=True)
+    root = target.resolve()
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    base = f"archive-{_safe_name(project_id)}-{stamp}"
+    data_path = root / f"{base}.jsonl"
+    counter = 1
+    while data_path.exists():
+        data_path = root / f"{base}-{counter}.jsonl"
+        counter += 1
+    if data_path.parent.resolve() != root:
+        raise RetentionError("архив должен лежать внутри указанного каталога")
+    digest = hashlib.sha256()
+    counts: dict[str, int] = {}
+    with data_path.open("w", encoding="utf-8") as handle:
+        for item in plan["purgeable"]:
+            if item["domain"] == "expired_leases":
+                continue
+            policy = next((policy for policy in PURGEABLE
+                           if policy.domain == item["domain"]), None)
+            if policy is None:
+                continue
+            rows = store.select_older(policy.table, policy.timestamp,
+                                      project_id, cutoff)
+            counts[policy.domain] = len(rows)
+            for row in rows:
+                line = json.dumps({"domain": policy.domain, "row": row},
+                                  sort_keys=True, ensure_ascii=False) + "\n"
+                handle.write(line)
+                digest.update(line.encode("utf-8"))
+        handle.flush()
+    manifest = {
+        "project_id": project_id,
+        "cutoff": cutoff,
+        "created": datetime.now(timezone.utc).isoformat(),
+        "file": data_path.name,
+        "sha256": digest.hexdigest(),
+        "rows": counts,
+        "total": sum(counts.values()),
+        "note": "снимок операционных строк перед удалением; доказательства"
+                " (события, разрешения, задачи) в архив не попадают",
+    }
+    manifest_path = data_path.with_suffix(".manifest.json")
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False),
+                             encoding="utf-8")
+    return {"directory": str(root), "file": str(data_path),
+            "manifest": str(manifest_path), "sha256": manifest["sha256"],
+            "rows": counts, "total": manifest["total"]}
+
+
 class Retention:
     """Plan a purge, then apply it, with a refusal list that cannot be argued with."""
 
@@ -120,17 +188,32 @@ class Retention:
                 "health": health,
                 "total_purgeable": sum(item["rows"] for item in purgeable),
                 "note": "ничего не удалено: это план. Удаление требует"
-                        " --apply --confirm"}
+                        " --apply --confirm",
+                "archive_hint": "с --archive КАТАЛОГ строки сначала пишутся в"
+                                " файл с манифестом и sha256, и только потом"
+                                " удаляются"}
 
     # ----------------------------------------------------------------- apply
     def apply(self, project_id: str, days: int = DEFAULT_DAYS, *,
-              confirm: bool = False) -> dict[str, Any]:
+              confirm: bool = False,
+              archive_dir: str | Path | None = None) -> dict[str, Any]:
         if not confirm:
             raise RetentionError(
                 "удаление требует явного подтверждения: показать план можно без"
                 " него, применить - нет")
         plan = self.plan(project_id, days)
         _moment, cutoff = _cutoff(days)
+        archive: dict[str, Any] | None = None
+        if archive_dir is not None:
+            # The archive is written and hashed before the first delete; a
+            # failure here must leave every row in place.
+            archive = archive_rows(self.store, project_id, plan, cutoff,
+                                   archive_dir)
+            self.store.log_event(project_id, "retention_archived", {
+                "file": Path(archive["file"]).name,
+                "sha256": archive["sha256"],
+                "rows": archive["rows"],
+                "total": archive["total"]})
         removed: dict[str, int] = {}
         for item in plan["purgeable"]:
             if item["domain"] == "expired_leases":
@@ -148,10 +231,19 @@ class Retention:
         self.store.log_event(project_id, "retention_applied", {
             "days": int(days), "cutoff": cutoff, "removed": removed,
             "total": total})
-        return {"project_id": project_id, "days": int(days), "cutoff": cutoff,
-                "removed": removed, "total_removed": total,
-                "protected": [item["domain"] for item in plan["protected"]],
-                "note": "аудит сохраняет только счётчики, не содержимое"}
+        result = {"project_id": project_id, "days": int(days),
+                  "cutoff": cutoff, "removed": removed,
+                  "total_removed": total,
+                  "protected": [item["domain"] for item in plan["protected"]],
+                  "note": "аудит сохраняет только счётчики, не содержимое"}
+        if archive is not None:
+            result["archive"] = archive
+        else:
+            result["archive"] = None
+            result["archive_hint"] = (
+                "строки удалены без архива: чтобы сохранить снимок перед"
+                " удалением, передайте --archive КАТАЛОГ")
+        return result
 
     # -------------------------------------------------------------- policies
     def policies(self) -> dict[str, Any]:

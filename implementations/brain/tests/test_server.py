@@ -532,6 +532,47 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(payload["stale_sources"], [])
         self.assertIn("## Выводы", payload["text"])
 
+    def test_retention_apply_can_archive_before_deleting_over_http(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "lab", "name": "Lab"})
+        with self.brain.store._tx() as db:
+            db.execute("INSERT INTO brain_simulation_runs(run_id, project_id,"
+                       " adapter, adapter_version, schema_version, parameters,"
+                       " outputs, assumptions, limitations, created)"
+                       " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                       ("run-old", "lab", "heat", "1", 1, "{}", "{}", "[]",
+                        "[]", "2020-01-01T00:00:00+00:00"))
+        archive_dir = self.temp.name + "/archive"
+        response = self.client.post("/retention/apply", headers=HEADERS,
+                                    json={"project_id": "lab", "days": 30,
+                                          "confirm": True,
+                                          "archive_dir": archive_dir})
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["archive"]["total"], 1)
+        self.assertTrue(Path(body["archive"]["file"]).exists())
+
+    def test_budget_compares_booked_costs_over_http(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "shop", "name": "Shop"})
+        self.client.post("/money/entries", headers=HEADERS,
+                         json={"project_id": "shop", "kind": "expense",
+                               "amount": 250})
+        response = self.client.get("/budget", headers=HEADERS,
+                                   params={"project_id": "shop",
+                                           "budget": 1000})
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["ledger"]["booked_spend"], 250.0)
+        self.assertEqual(body["ledger"]["remaining"], 750.0)
+        self.assertIn("в бюджет не зачтено", body["text"])
+
+    def test_budget_for_an_unknown_project_is_404(self):
+        response = self.client.get("/budget", headers=HEADERS,
+                                   params={"project_id": "ghost",
+                                           "budget": 10})
+        self.assertEqual(response.status_code, 404, response.text)
+
     def _ontology_project(self):
         self.client.post("/projects", headers=HEADERS,
                          json={"project_id": "plant", "name": "Plant"})
