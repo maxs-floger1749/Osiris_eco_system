@@ -176,6 +176,47 @@ class CaptureTestCase(unittest.TestCase):
         self.assertEqual([row["project_id"]
                           for row in stored["payload"]["projects"]], ["beta"])
 
+    def test_a_series_that_was_never_started_is_not_an_alarm(self):
+        names = {item["name"]
+                 for item in monitoring.alerts(self.brain, now=T0)["alerts"]}
+        self.assertNotIn("snapshot_stale", names)
+
+    def test_a_stale_series_is_reported(self):
+        self.capture(0)
+        result = monitoring.alerts(self.brain, now=T0 + 3 * DAY)
+        stale = [item for item in result["alerts"]
+                 if item["name"] == "snapshot_stale"]
+        self.assertEqual(len(stale), 1)
+        self.assertEqual(stale[0]["value"], 3 * DAY)
+        self.assertEqual(result["thresholds"]["snapshot_stale_seconds"],
+                         172800.0)
+
+    def test_a_fresh_series_is_not_reported(self):
+        self.capture(0)
+        names = {item["name"]
+                 for item in monitoring.alerts(self.brain,
+                                               now=T0 + 3600)["alerts"]}
+        self.assertNotIn("snapshot_stale", names)
+
+    def test_the_stale_threshold_can_be_raised(self):
+        self.capture(0)
+        names = {item["name"] for item in monitoring.alerts(
+            self.brain, thresholds={"snapshot_stale_seconds": 10 * DAY},
+            now=T0 + 3 * DAY)["alerts"]}
+        self.assertNotIn("snapshot_stale", names)
+
+    def test_a_series_that_does_not_reconcile_is_reported(self):
+        self.capture(0)
+        db = self.brain.store._connect()
+        try:
+            db.execute("UPDATE brain_snapshots SET payload_json='{}'")
+            db.commit()
+        finally:
+            db.close()
+        names = {item["name"]
+                 for item in monitoring.alerts(self.brain, now=T0)["alerts"]}
+        self.assertIn("snapshot_chain_broken", names)
+
     def test_an_overrun_is_recorded_in_the_capture(self):
         self.brain.record_money("alpha", "expense", 500)
         stored = monitoring.capture(self.brain, budget=100, now=T0)

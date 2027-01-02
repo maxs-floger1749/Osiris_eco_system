@@ -22,6 +22,7 @@ DEFAULT_ALERT_THRESHOLDS: dict[str, float] = {
     "pending_approval_seconds": 86400.0,
     "blocked_tasks": 1.0,
     "retried_tasks": 5.0,
+    "snapshot_stale_seconds": 172800.0,
 }
 
 
@@ -166,6 +167,17 @@ def alerts(brain: Any, projects: Iterable[str] | None = None,
                                   .get("disk_warn_percent", 85.0)),
                             "; ".join(resources.get("warnings") or [])
                             or "host resources are under pressure"))
+
+    series = captures_status(brain, now=moment)
+    if not series["chain_ok"]:
+        found.append(_alert("snapshot_chain_broken", "warning", 1.0, 0.0,
+                            "the stored fleet snapshots do not reconcile"))
+    age = series["latest_age_seconds"]
+    if age is not None and age > limits["snapshot_stale_seconds"]:
+        found.append(_alert("snapshot_stale", "warning", age,
+                            limits["snapshot_stale_seconds"],
+                            "the fleet series has not been captured recently;"
+                            " a trend needs fresh captures"))
 
     found.sort(key=lambda item: (item["severity"] != "critical", item["name"],
                                  item["project"]))

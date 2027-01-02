@@ -52,6 +52,62 @@ class BoundedRuntimeTestCase(unittest.TestCase):
             events = [item for item in events if item[0] == event_type]
         return events
 
+    def test_the_runtime_captures_the_fleet_series_when_asked(self):
+        clock = FakeClock()
+        runtime = BrainRuntime(self.brain, interval_sec=0.0, clock=clock,
+                               sleep=lambda seconds: clock.sleep(seconds),
+                               snapshot_every_sec=0.0)
+        runtime.run_forever(["alpha"], max_cycles=2)
+        self.assertEqual(runtime.snapshots_captured, 2)
+        self.assertEqual(runtime.status()["snapshot_error"], "")
+        from implementations.brain import monitoring
+        self.assertEqual(monitoring.captures_status(self.brain)["count"], 2)
+
+    def test_the_capture_interval_is_respected(self):
+        clock = FakeClock()
+        runtime = BrainRuntime(self.brain, interval_sec=0.0, clock=clock,
+                               sleep=lambda seconds: clock.sleep(seconds),
+                               snapshot_every_sec=3600.0)
+        runtime.run_forever(["alpha"], max_cycles=3)
+        self.assertEqual(runtime.snapshots_captured, 1)
+
+    def test_captures_are_off_by_default(self):
+        clock = FakeClock()
+        runtime = BrainRuntime(self.brain, interval_sec=0.0, clock=clock,
+                               sleep=lambda seconds: clock.sleep(seconds))
+        runtime.run_forever(["alpha"], max_cycles=2)
+        self.assertEqual(runtime.snapshots_captured, 0)
+        self.assertIsNone(runtime.status()["snapshot_every_sec"])
+
+    def test_a_failing_capture_does_not_stop_the_loop(self):
+        from implementations.brain import monitoring
+        original = monitoring.capture
+
+        def broken(*_args, **_kwargs):
+            raise RuntimeError("disk full")
+
+        monitoring.capture = broken
+        try:
+            clock = FakeClock()
+            runtime = BrainRuntime(self.brain, interval_sec=0.0, clock=clock,
+                                   sleep=lambda seconds: clock.sleep(seconds),
+                                   snapshot_every_sec=0.0)
+            reports = runtime.run_forever(["alpha"], max_cycles=2)
+        finally:
+            monitoring.capture = original
+        self.assertEqual(len(reports), 2)
+        self.assertEqual(runtime.snapshots_captured, 0)
+        self.assertIn("disk full", runtime.status()["snapshot_error"])
+
+    def test_the_start_event_records_the_capture_setting(self):
+        clock = FakeClock()
+        runtime = BrainRuntime(self.brain, interval_sec=0.0, clock=clock,
+                               sleep=lambda seconds: clock.sleep(seconds),
+                               snapshot_every_sec=0.0)
+        runtime.run_forever(["alpha"], max_cycles=1)
+        started = self._runtime_events("runtime_started")[-1][1]
+        self.assertEqual(started["snapshot_every_sec"], 0.0)
+
     def test_a_time_budget_ends_the_loop(self):
         clock = FakeClock()
         runtime = BrainRuntime(self.brain, interval_sec=2.0, clock=clock,

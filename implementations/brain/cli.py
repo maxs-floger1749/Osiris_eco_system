@@ -285,6 +285,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="do not write a runtime_cycle audit event per cycle")
     p.add_argument("--allow-kind", action="append", default=[], metavar="KIND",
                    help="approved task kind for this run; repeatable, default all")
+    p.add_argument("--snapshot-every", type=float, default=None,
+                   metavar="SECONDS",
+                   help="capture the fleet series at most this often (0: every"
+                        " cycle); off by default")
 
     p = sub.add_parser("status", help="project status snapshot")
     p.add_argument("project")
@@ -1203,7 +1207,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             runtime = BrainRuntime(brain, interval_sec=args.interval,
                                    stop_file=args.stop_file,
                                    cycle_audit=not args.quiet_cycles,
-                                   allowed_kinds=_kinds(args.allow_kind))
+                                   allowed_kinds=_kinds(args.allow_kind),
+                                   snapshot_every_sec=args.snapshot_every)
             restore = _install_stop_handlers(runtime)
             progress = Progress()
             progress.ready("work: " + ",".join(args.project))

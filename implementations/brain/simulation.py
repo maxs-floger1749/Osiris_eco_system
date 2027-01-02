@@ -2856,6 +2856,18 @@ def scenario_fleet_trend(tmp: Path) -> ScenarioResult:
     trend = monitoring.trend(brain, days=30, now=start + 7 * 86400)
     result.facts["trend"] = trend
 
+    before = monitoring.captures_status(brain)["count"]
+    runtime = BrainRuntime(brain, interval_sec=0.0, sleep=lambda _s: None,
+                           snapshot_every_sec=0.0)
+    runtime.run_forever(["alpha"], max_cycles=1)
+    filled = monitoring.captures_status(brain)["count"] - before
+    # The newest capture sits a week after the first, so staleness is asked
+    # three days after that, and freshness exactly at it.
+    stale = [item["name"] for item in
+             monitoring.alerts(brain, now=start + 10 * 86400)["alerts"]]
+    fresh = [item["name"] for item in
+             monitoring.alerts(brain, now=start + 7 * 86400)["alerts"]]
+
     tampered = False
     db = brain.store._connect()
     try:
@@ -2879,6 +2891,11 @@ def scenario_fleet_trend(tmp: Path) -> ScenarioResult:
     result.add("a_new_task_shows_up_as_a_change",
                trend["delta"]["tasks_total"] == 1)
     result.add("an_edit_to_a_stored_capture_is_detected", tampered)
+    result.add("the_runtime_fills_the_series_without_an_operator",
+               filled == 1 and runtime.snapshots_captured == 1)
+    result.add("a_stale_series_raises_an_alert",
+               "snapshot_stale" in stale)
+    result.add("a_fresh_series_stays_quiet", "snapshot_stale" not in fresh)
     return result
 
 

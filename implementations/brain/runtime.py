@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
+from . import monitoring
 from .orchestrator import BrainCore
 from .resources import ResourceBlocked
 
@@ -42,9 +43,12 @@ class BrainRuntime:
                  stop_file: str | Path | None = None,
                  clock: Callable[[], float] = time.monotonic,
                  cycle_audit: bool = True,
-                 allowed_kinds: Iterable[str] | None = None) -> None:
+                 allowed_kinds: Iterable[str] | None = None,
+                 snapshot_every_sec: float | None = None) -> None:
         if not 0.0 <= float(interval_sec) <= 3600:
             raise ValueError("interval_sec must be between 0 and 3600")
+        if snapshot_every_sec is not None and float(snapshot_every_sec) < 0:
+            raise ValueError("snapshot_every_sec must not be negative")
         self.brain = brain
         self.interval_sec = float(interval_sec)
         self.max_parallel = max_parallel
@@ -61,6 +65,11 @@ class BrainRuntime:
         self.cycles = 0
         self.started_at = 0.0
         self.projects: list[str] = []
+        self.snapshot_every_sec = (None if snapshot_every_sec is None
+                                   else float(snapshot_every_sec))
+        self.snapshots_captured = 0
+        self.snapshot_error = ""
+        self._last_snapshot_at = 0.0
 
     def stop(self) -> None:
         self._stop.set()
@@ -125,6 +134,23 @@ class BrainRuntime:
             report.projects.append(entry)
         return report
 
+    def _maybe_capture(self, projects: Sequence[str]) -> None:
+        """Fill the fleet series on a schedule; a failure must not stop work."""
+        if self.snapshot_every_sec is None:
+            return
+        moment = time.time()
+        if (self._last_snapshot_at
+                and moment - self._last_snapshot_at < self.snapshot_every_sec):
+            return
+        try:
+            monitoring.capture(self.brain, projects, now=moment)
+        except Exception as exc:  # monitoring must never kill the loop
+            self.snapshot_error = f"{type(exc).__name__}: {exc}"[:200]
+            return
+        self.snapshots_captured += 1
+        self._last_snapshot_at = moment
+        self.snapshot_error = ""
+
     def _audit(self, event_type: str, payload: dict[str, Any]) -> None:
         try:
             self.brain.store.log_event(None, event_type, payload)
@@ -160,6 +186,9 @@ class BrainRuntime:
             "elapsed_sec": elapsed,
             "stop_file": str(self.stop_file) if self.stop_file else "",
             "allowed_kinds": list(self.allowed_kinds),
+            "snapshot_every_sec": self.snapshot_every_sec,
+            "snapshots_captured": self.snapshots_captured,
+            "snapshot_error": self.snapshot_error,
             "stop_requested": bool(self.stop_signal()),
         }
 
@@ -189,6 +218,7 @@ class BrainRuntime:
             "max_cycles": max_cycles, "max_seconds": max_seconds,
             "stop_file": str(self.stop_file) if self.stop_file else "",
             "allowed_kinds": list(self.allowed_kinds),
+            "snapshot_every_sec": self.snapshot_every_sec,
         })
         index = 0
         while True:
@@ -205,6 +235,7 @@ class BrainRuntime:
             report = self.run_once(project_ids, index=index)
             reports.append(report)
             self.cycles = index + 1
+            self._maybe_capture(project_ids)
             if self.cycle_audit:
                 payload = self._cycle_summary(report)
                 payload["resources"] = report.resources.get("status", "")
