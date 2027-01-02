@@ -259,6 +259,27 @@ A provider that is down is reported under `unreachable` and does not stop the
 pass. On a host with no local model server every provider is unreachable, which
 is a correct result, not an error: the exit code is still 0.
 
+### Thermal and fluid adapters
+
+`sim --adapter thermal` and `sim --adapter fluid` extend the simulation lab beyond
+units/budget/schedule/compare/pack:
+
+- `thermal` (required `mass`, `specific_heat`, `delta_t`; optional `power`, and
+  `area` + `thickness` + `conductivity` together) returns the heat in joules, the
+  heat-up time for a given power, and the steady conduction rate plus thermal
+  resistance of a flat wall.
+- `fluid` (required `density`, `velocity`, `diameter`, `viscosity`; optional
+  `length` + `friction_factor` together) returns area, volumetric and mass flow, the
+  Reynolds number with a regime verdict, and the Darcy-Weisbach pressure drop.
+
+Both read every parameter in its declared unit and refuse the wrong dimension by
+name; `degC` is refused for a temperature *difference* (the offset would corrupt the
+difference), a partial wall or a lone friction factor is refused rather than assumed,
+and zero mass/viscosity/thickness is refused instead of divided by. Results carry
+assumptions, limits (no phase change, radiation, convection, fittings, cavitation,
+two-phase flow, no transient solution) and the expressions used, so a replay either
+matches or reports drift.
+
 ### The analyst view of a brief
 
 `ResearchDesk.analyst_brief` does not gather anything new; it re-orders one existing

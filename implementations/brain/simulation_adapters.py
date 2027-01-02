@@ -438,8 +438,206 @@ class PackAdapter:
                        "title": pack["title"], "validity": validity},))
 
 
+def _quantity(where: str, name: str, value: Any, unit: str) -> float:
+    """Read a parameter in its declared unit and return it in SI base units.
+
+    A value in the wrong dimension is refused by name, because a heat calculation
+    that silently accepts kilograms as degrees is worse than no calculation. A
+    temperature *difference* must be given in K: converting 20 degC to kelvin
+    would turn a difference into an absolute temperature.
+    """
+    text = str(value).strip()
+    if not text:
+        raise SimulationError(f"{where} needs {name}")
+    try:
+        given = parse_quantity(text)
+        reference = parse_quantity(f"1 {unit}")
+    except UnitError as exc:
+        raise SimulationError(f"{where}: {name}: {exc}") from exc
+    if given.unit.dimension != reference.unit.dimension:
+        raise SimulationError(
+            f"{where}: {name} must be a {unit} quantity, got"
+            f" {given.unit.symbol}")
+    if given.unit.offset and abs(given.value) > 0:
+        raise SimulationError(
+            f"{where}: {name} must be an absolute temperature in K, not"
+            f" {given.unit.symbol}; an offset unit makes a difference wrong")
+    return given.value * given.unit.scale
+
+
+class ThermalAdapter:
+    """Heat a mass needs, how fast it heats, and how much a wall conducts."""
+
+    name = "thermal"
+    version = "1"
+    required = ("mass", "specific_heat", "delta_t")
+    optional = ("power", "area", "thickness", "conductivity")
+
+    def run(self, parameters: dict[str, Any]) -> SimulationResult:
+        params = _check_parameters(self.name, parameters, self.required,
+                                   self.optional)
+        mass = _quantity(self.name, "mass", params["mass"], "kg")
+        specific_heat = _quantity(self.name, "specific_heat",
+                                  params["specific_heat"], "J/kg/K")
+        delta_t = _quantity(self.name, "delta_t", params["delta_t"], "K")
+        if mass <= 0:
+            raise SimulationError("mass must be greater than zero")
+        if specific_heat <= 0:
+            raise SimulationError("specific_heat must be greater than zero")
+
+        heat = mass * specific_heat * delta_t
+        outputs: dict[str, Any] = {
+            "heat": {"value": round(heat, 12), "unit": "J",
+                     "as_text": f"{round(heat, 12):g} J"},
+        }
+        evidence: list[dict[str, Any]] = [{
+            "kind": "model", "name": "heat",
+            "expression": f"{mass:g} kg * {specific_heat:g} J/kg/K *"
+                          f" {delta_t:g} K"}]
+
+        if params.get("power") is not None:
+            power = _quantity(self.name, "power", params["power"], "W")
+            if power <= 0:
+                raise SimulationError("power must be greater than zero")
+            seconds = heat / power
+            outputs["heat_up_time"] = {"value": round(seconds, 12), "unit": "s",
+                                       "as_text": f"{round(seconds, 12):g} s"}
+            evidence.append({"kind": "model", "name": "heat_up_time",
+                             "expression": f"{heat:g} J / {power:g} W"})
+
+        wall = [key for key in ("area", "thickness", "conductivity")
+                if params.get(key) is not None]
+        if wall and len(wall) != 3:
+            raise SimulationError(
+                "conduction needs area, thickness and conductivity together;"
+                f" missing {', '.join(sorted({'area', 'thickness',
+                                              'conductivity'} - set(wall)))}")
+        if len(wall) == 3:
+            area = _quantity(self.name, "area", params["area"], "m^2")
+            thickness = _quantity(self.name, "thickness", params["thickness"], "m")
+            conductivity = _quantity(self.name, "conductivity",
+                                     params["conductivity"], "W/m/K")
+            if area <= 0 or thickness <= 0 or conductivity <= 0:
+                raise SimulationError(
+                    "area, thickness and conductivity must be greater than zero")
+            rate = conductivity * area * delta_t / thickness
+            resistance = thickness / (conductivity * area)
+            outputs["conduction_rate"] = {"value": round(rate, 12), "unit": "W",
+                                          "as_text": f"{round(rate, 12):g} W"}
+            outputs["thermal_resistance"] = {
+                "value": round(resistance, 12), "unit": "K/W",
+                "as_text": f"{round(resistance, 12):g} K/W"}
+            evidence.append({"kind": "model", "name": "conduction_rate",
+                             "expression": f"{conductivity:g} W/m/K * {area:g}"
+                                           f" m^2 * {delta_t:g} K /"
+                                           f" {thickness:g} m"})
+
+        return SimulationResult(
+            adapter=self.name, version=self.version, parameters=params,
+            outputs=outputs,
+            assumptions=("свойства материала постоянны в диапазоне температур",
+                         "нагрев без потерь в окружающую среду",
+                         "стенка плоская, стационарный тепловой поток"),
+            limitations=("нет фазовых переходов, излучения и конвекции",
+                         "не учитываются тепловое сопротивление контактов и"
+                         " зависимость c(T)",
+                         "модель не является теплотехническим расчётом и не"
+                         " заменяет испытания"),
+            evidence=tuple(evidence))
+
+
+class FluidAdapter:
+    """Continuity, mass flow and Reynolds number for one straight pipe."""
+
+    name = "fluid"
+    version = "1"
+    required = ("density", "velocity", "diameter", "viscosity")
+    optional = ("length", "friction_factor")
+
+    def run(self, parameters: dict[str, Any]) -> SimulationResult:
+        params = _check_parameters(self.name, parameters, self.required,
+                                   self.optional)
+        density = _quantity(self.name, "density", params["density"], "kg/m^3")
+        velocity = _quantity(self.name, "velocity", params["velocity"], "m/s")
+        diameter = _quantity(self.name, "diameter", params["diameter"], "m")
+        viscosity = _quantity(self.name, "viscosity", params["viscosity"],
+                              "Pa*s")
+        for name, value in (("density", density), ("diameter", diameter),
+                            ("viscosity", viscosity)):
+            if value <= 0:
+                raise SimulationError(f"{name} must be greater than zero")
+        if velocity < 0:
+            raise SimulationError("velocity cannot be negative")
+
+        area = 3.141592653589793 * diameter * diameter / 4.0
+        flow = area * velocity
+        mass_flow = density * flow
+        reynolds = density * velocity * diameter / viscosity
+        if reynolds < 2300:
+            regime = "laminar"
+        elif reynolds < 4000:
+            regime = "transitional"
+        else:
+            regime = "turbulent"
+
+        outputs: dict[str, Any] = {
+            "area": {"value": round(area, 12), "unit": "m^2",
+                     "as_text": f"{round(area, 12):g} m^2"},
+            "flow_rate": {"value": round(flow, 12), "unit": "m^3/s",
+                          "as_text": f"{round(flow, 12):g} m^3/s"},
+            "mass_flow": {"value": round(mass_flow, 12), "unit": "kg/s",
+                          "as_text": f"{round(mass_flow, 12):g} kg/s"},
+            "reynolds": {"value": round(reynolds, 6), "unit": "1",
+                         "as_text": f"{round(reynolds, 6):g}"},
+            "regime": regime,
+        }
+        evidence: list[dict[str, Any]] = [
+            {"kind": "model", "name": "flow_rate",
+             "expression": f"pi * ({diameter:g} m)^2 / 4 * {velocity:g} m/s"},
+            {"kind": "model", "name": "reynolds",
+             "expression": f"{density:g} kg/m^3 * {velocity:g} m/s *"
+                           f" {diameter:g} m / {viscosity:g} Pa*s"}]
+
+        length_given = params.get("length") is not None
+        factor_given = params.get("friction_factor") is not None
+        if length_given != factor_given:
+            raise SimulationError(
+                "a pressure drop needs length and friction_factor together;"
+                " a friction factor cannot be guessed from the Reynolds number"
+                " in this model")
+        if length_given:
+            length = _quantity(self.name, "length", params["length"], "m")
+            factor = float(params["friction_factor"])
+            if length <= 0:
+                raise SimulationError("length must be greater than zero")
+            if factor <= 0:
+                raise SimulationError("friction_factor must be greater than zero")
+            drop = (factor * (length / diameter)
+                    * (density * velocity * velocity / 2.0))
+            outputs["pressure_drop"] = {"value": round(drop, 12), "unit": "Pa",
+                                        "as_text": f"{round(drop, 12):g} Pa"}
+            evidence.append({"kind": "model", "name": "pressure_drop",
+                             "expression": f"{factor:g} * {length:g} m /"
+                                           f" {diameter:g} m * {density:g}"
+                                           f" kg/m^3 * ({velocity:g} m/s)^2 / 2"})
+
+        return SimulationResult(
+            adapter=self.name, version=self.version, parameters=params,
+            outputs=outputs,
+            assumptions=("несжимаемая однофазная ньютоновская жидкость",
+                         "прямой участок трубы постоянного сечения",
+                         "установившееся течение"),
+            limitations=("нет местных сопротивлений, арматуры и шероховатости,"
+                         " если коэффициент трения не задан вручную",
+                         "не моделируются кавитация, теплообмен и двухфазные"
+                         " потоки",
+                         "режим по числу Рейнольдса - оценка, а не измерение"),
+            evidence=tuple(evidence))
+
+
 BUILTIN_ADAPTERS = (UnitsAdapter(), BudgetAdapter(), ScheduleAdapter(),
-                    CompareAdapter(), PackAdapter())
+                    CompareAdapter(), PackAdapter(), ThermalAdapter(),
+                    FluidAdapter())
 
 
 class SimulationLab:

@@ -138,9 +138,14 @@ class CompanionDeskTestCase(unittest.TestCase):
         actions = [item["action"] for item in entries]
         self.assertIn("consent_granted", actions)
         self.assertIn("observation_recorded", actions)
-        blob = json.dumps(entries, ensure_ascii=False)
-        self.assertNotIn("58", blob)
-        self.assertIn("resting_hr/device", blob)
+        # Only the descriptive fields matter: the timestamp legitimately can
+        # contain "58", so the check is applied to what the audit says happened.
+        described = json.dumps([{key: item[key] for key in ("action", "purpose",
+                                                            "detail")}
+                                for item in entries], ensure_ascii=False)
+        self.assertNotIn("58", described)
+        self.assertNotIn("value", described)
+        self.assertIn("resting_hr/device", described)
 
     def test_export_returns_everything_and_delete_needs_consent(self):
         self.reading_allowed()

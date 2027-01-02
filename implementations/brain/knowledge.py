@@ -8,8 +8,10 @@ values produces a notebook, so the arithmetic is checked for dimension and can
 be re-run later - the pack itself never computes anything on its own.
 
 Only formulas that survive `science.evaluate` are listed: the engine has no
-trigonometric or power functions and no compound units such as J/(kg*K), so
-specific-heat and rotational models are deliberately absent rather than faked.
+trigonometric or power functions and no parentheses in unit expressions, so a
+rotational model has nowhere to live. Compound units work as a product chain
+(`J/kg/K`, `W/m/K`, `kg/m^3`), which is what the thermal adapter relies on; a
+formula needing `v^2` or `sin(θ)` is absent rather than faked.
 A pack is a formula library, not domain expertise, and its validity notes say
 where each formula stops being true.
 """

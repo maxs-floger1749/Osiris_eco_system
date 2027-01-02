@@ -421,6 +421,136 @@ class CostModelTestCase(unittest.TestCase):
             self._run(revenue_per_task=-1)
 
 
+class ThermalAdapterTestCase(unittest.TestCase):
+    """Heat a mass needs, in the units the caller actually gave."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "brain.db"
+        self.brain = support.make_brain(self.db)
+        self.brain.ensure_project("oven", "Oven")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def run_thermal(self, **extra):
+        parameters = {"mass": "4 kg", "specific_heat": "4186 J/kg/K",
+                      "delta_t": "20 K"}
+        parameters.update(extra)
+        return self.brain.run_simulation("oven", "thermal", parameters)
+
+    def test_the_heat_of_a_water_batch_is_computed(self):
+        run = self.run_thermal()
+        self.assertEqual(run["outputs"]["heat"]["as_text"], "334880 J")
+        self.assertEqual(run["evidence"][0]["kind"], "model")
+        self.assertIn("J/kg/K", run["evidence"][0]["expression"])
+
+    def test_a_power_gives_the_heat_up_time(self):
+        run = self.run_thermal(power="1500 W")
+        self.assertEqual(run["outputs"]["heat_up_time"]["as_text"], "223.253 s")
+
+    def test_a_wall_gives_a_rate_and_a_resistance(self):
+        run = self.run_thermal(area="2 m^2", thickness="0.1 m",
+                               conductivity="2 W/m/K")
+        self.assertEqual(run["outputs"]["conduction_rate"]["as_text"], "800 W")
+        self.assertEqual(run["outputs"]["thermal_resistance"]["as_text"],
+                         "0.025 K/W")
+
+    def test_half_a_wall_is_refused_instead_of_assumed(self):
+        with self.assertRaises(SimulationError) as caught:
+            self.run_thermal(area="2 m^2")
+        self.assertIn("thickness", str(caught.exception))
+
+    def test_a_mass_in_the_wrong_dimension_is_refused(self):
+        with self.assertRaises(SimulationError) as caught:
+            self.run_thermal(mass="4 K")
+        self.assertIn("must be a kg quantity", str(caught.exception))
+
+    def test_a_temperature_difference_cannot_be_given_in_degc(self):
+        with self.assertRaises(SimulationError) as caught:
+            self.run_thermal(delta_t="20 degC")
+        self.assertIn("difference wrong", str(caught.exception))
+
+    def test_a_negative_mass_is_refused(self):
+        with self.assertRaises(SimulationError):
+            self.run_thermal(mass="-4 kg")
+
+    def test_the_run_carries_its_own_limits(self):
+        run = self.run_thermal(power="1500 W")
+        self.assertTrue(any("фазовых переходов" in item
+                            for item in run["limitations"]))
+        self.assertEqual(run["notice"], REALITY_NOTICE)
+
+    def test_a_thermal_run_replays_to_the_same_numbers(self):
+        run = self.run_thermal(power="1500 W")
+        replay = self.brain.replay_simulation("oven", run["run_id"])
+        self.assertTrue(replay["matches"], replay)
+
+    def test_the_adapter_is_listed(self):
+        names = [item["name"] for item in self.brain.simulation_adapters()]
+        self.assertIn("thermal", names)
+        self.assertIn("fluid", names)
+
+
+class FluidAdapterTestCase(unittest.TestCase):
+    """One straight pipe: continuity, mass flow, regime and pressure drop."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "brain.db"
+        self.brain = support.make_brain(self.db)
+        self.brain.ensure_project("pipe", "Pipe")
+        self.base = {"density": "1000 kg/m^3", "velocity": "2 m/s",
+                     "diameter": "0.05 m", "viscosity": "0.001 Pa*s"}
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def run_fluid(self, **extra):
+        parameters = dict(self.base)
+        parameters.update(extra)
+        return self.brain.run_simulation("pipe", "fluid", parameters)
+
+    def test_flow_and_mass_flow_follow_the_area(self):
+        outputs = self.run_fluid()["outputs"]
+        self.assertEqual(outputs["area"]["as_text"], "0.0019635 m^2")
+        self.assertEqual(outputs["flow_rate"]["as_text"], "0.00392699 m^3/s")
+        self.assertEqual(outputs["mass_flow"]["as_text"], "3.92699 kg/s")
+
+    def test_the_regime_comes_from_the_reynolds_number(self):
+        self.assertEqual(self.run_fluid()["outputs"]["reynolds"]["as_text"],
+                         "100000")
+        self.assertEqual(self.run_fluid()["outputs"]["regime"], "turbulent")
+        slow = self.run_fluid(velocity="0.04 m/s")
+        self.assertEqual(slow["outputs"]["regime"], "laminar")
+
+    def test_a_pressure_drop_needs_its_friction_factor(self):
+        with self.assertRaises(SimulationError) as caught:
+            self.run_fluid(length="10 m")
+        self.assertIn("friction_factor", str(caught.exception))
+        with self.assertRaises(SimulationError):
+            self.run_fluid(friction_factor="0.02")
+
+    def test_a_pressure_drop_is_computed_when_both_are_given(self):
+        run = self.run_fluid(length="10 m", friction_factor="0.02")
+        self.assertEqual(run["outputs"]["pressure_drop"]["as_text"], "8000 Pa")
+
+    def test_a_zero_viscosity_is_refused_rather_than_dividing_by_it(self):
+        with self.assertRaises(SimulationError) as caught:
+            self.run_fluid(viscosity="0 Pa*s")
+        self.assertIn("greater than zero", str(caught.exception))
+
+    def test_a_velocity_as_a_length_is_refused(self):
+        with self.assertRaises(SimulationError) as caught:
+            self.run_fluid(velocity="2 m")
+        self.assertIn("must be a m/s quantity", str(caught.exception))
+
+    def test_the_run_says_what_it_does_not_model(self):
+        limitations = self.run_fluid()["limitations"]
+        self.assertTrue(any("нет местных сопротивлений" in item
+                            for item in limitations))
+
+
 class PackSolverTestCase(unittest.TestCase):
     """A knowledge pack runs as a solver, with the pack's own validity notes."""
 
