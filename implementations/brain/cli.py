@@ -85,6 +85,16 @@ def _csv(value: str, default: str = "") -> tuple[str, ...]:
     return parts or ((default,) if default else ())
 
 
+def _parse_options(raw: list[str]) -> list[dict[str, str]]:
+    options = []
+    for item in raw:
+        key, _, rest = item.partition("=")
+        title, _, tradeoff = rest.partition(":")
+        options.append({"key": key.strip(), "title": (title or key).strip(),
+                        "tradeoff": tradeoff.strip()})
+    return options
+
+
 def _emit(payload: Any) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
 
@@ -286,6 +296,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--coverage", action="store_true")
     p.add_argument("--markdown", action="store_true",
                    help="with --report: render the specification as markdown")
+
+    p = sub.add_parser("dialogue",
+                       help="ask the human, record the answer and the design chosen")
+    p.add_argument("project")
+    p.add_argument("--ask", default="", help="the question to ask")
+    p.add_argument("--because", default="", help="why the question matters")
+    p.add_argument("--option", action="append", default=[],
+                   help="key=title[:trade-off], repeat for alternatives")
+    p.add_argument("--answer", type=int, default=0, metavar="QUESTION_ID",
+                   help="question id to answer")
+    p.add_argument("--text", default="", help="the human's answer")
+    p.add_argument("--choose", default=None, help="option key the human picked")
+    p.add_argument("--reason", default="", help="why, or why all options were rejected")
+    p.add_argument("--threads", action="store_true", help="show the discussion")
 
     p = sub.add_parser("report", help="progress report with blockers and next steps")
     p.add_argument("project")
@@ -1009,6 +1033,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                        "record_id": record_id})
             else:
                 _emit({"items": brain.project_spec(args.project, kind=args.kind)})
+        elif args.command == "dialogue":
+            if args.ask:
+                _emit(brain.ask_human(args.project, args.ask, because=args.because,
+                                      options=_parse_options(args.option)))
+            elif args.answer:
+                _emit(brain.answer_human(args.project, args.answer, args.text,
+                                         chosen=args.choose, reason=args.reason))
+            else:
+                _emit(brain.dialogue_threads(args.project))
+
         elif args.command == "report":
             if args.save:
                 _emit(brain.deliverable(args.project, save=True))

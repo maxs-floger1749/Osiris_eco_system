@@ -242,6 +242,30 @@ class DeliverableTestCase(unittest.TestCase):
         self.assertEqual(report["simulations"]["failed_scenarios"], ["will-fail"])
         self.assertIn("провалено: 1", self.brain.deliverable("p1")["markdown"])
 
+    def test_the_document_shows_the_discussion_and_the_dropped_options(self):
+        self.brain.ask_human("p1", "Какой привод?", because="влияет на момент",
+                             options=[{"key": "servo", "title": "Сервопривод",
+                                       "tradeoff": "дорого"},
+                                      {"key": "stepper", "title": "Шаговый",
+                                       "tradeoff": "шумно"}])
+        report = self.brain.progress_report("p1")
+        question = report["open_questions"][0]
+        self.assertEqual(question["because"], "влияет на момент")
+        self.assertEqual(question["options"], ["Сервопривод", "Шаговый"])
+        text = self.brain.deliverable("p1")["markdown"]
+        self.assertIn("варианты: Сервопривод, Шаговый", text)
+
+        self.brain.answer_human("p1", question["id"], "Берём сервопривод.",
+                                chosen="servo", reason="точность")
+        report = self.brain.progress_report("p1")
+        self.assertEqual(report["open_questions"], [])
+        self.assertEqual([item["title"] for item in report["rejected_options"]],
+                         ["Шаговый"])
+        text = self.brain.deliverable("p1")["markdown"]
+        self.assertIn("## Отклонённые варианты", text)
+        self.assertIn("Шаговый — trade-off: шумно", text)
+        self.assertIn("## Решения", text)
+
     def test_next_steps_agree_with_the_count(self):
         draft = self.brain.draft_spec("p1", "Собрать узел")
         self.brain.apply_spec("p1", draft["draft_id"])

@@ -505,6 +505,44 @@ class ServerTestCase(unittest.TestCase):
                                           params={"project_id": "api"})
         self.assertEqual(unauthenticated.status_code, 401)
 
+    def test_a_design_discussion_runs_over_http(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "talk", "name": "Talk"})
+        asked = self.client.post("/dialogue/questions", headers=HEADERS, json={
+            "project_id": "talk", "question": "Какой привод?",
+            "because": "влияет на момент",
+            "options": [{"key": "servo", "title": "Сервопривод",
+                         "tradeoff": "дорого, точно"},
+                        {"key": "stepper", "title": "Шаговый",
+                         "tradeoff": "дешевле"}]})
+        self.assertEqual(asked.status_code, 200, asked.text)
+        question_id = asked.json()["id"]
+
+        bad = self.client.post(f"/dialogue/questions/{question_id}/answer",
+                               headers=HEADERS, json={
+                                   "project_id": "talk", "answer": "гидравлика",
+                                   "chosen": "hydraulic"})
+        self.assertEqual(bad.status_code, 400, bad.text)
+
+        answered = self.client.post(f"/dialogue/questions/{question_id}/answer",
+                                    headers=HEADERS, json={
+                                        "project_id": "talk",
+                                        "answer": "Берём сервопривод.",
+                                        "chosen": "servo", "reason": "точность"})
+        self.assertEqual(answered.status_code, 200, answered.text)
+        self.assertIsNotNone(answered.json()["decision_id"])
+
+        threads = self.client.get("/dialogue", headers=HEADERS,
+                                  params={"project_id": "talk"})
+        self.assertEqual(threads.status_code, 200, threads.text)
+        self.assertEqual(threads.json()["open"], [])
+        self.assertEqual(len(threads.json()["rejected_options"]), 1)
+        self.assertFalse(threads.json()["blocked"])
+
+        unauthenticated = self.client.get("/dialogue",
+                                         params={"project_id": "talk"})
+        self.assertEqual(unauthenticated.status_code, 401)
+
     def test_the_deliverable_is_served_and_can_be_saved(self):
         self.client.post("/projects", headers=HEADERS,
                          json={"project_id": "doc", "name": "Doc"})

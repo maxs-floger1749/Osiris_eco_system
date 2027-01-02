@@ -122,6 +122,7 @@ class BrainMemory:
             self._ensure_columns(db, "brain_project_specs", {
                 "ref": "TEXT NOT NULL DEFAULT ''",
                 "evidence": "TEXT NOT NULL DEFAULT ''",
+                "resolution": "TEXT NOT NULL DEFAULT ''",
             })
             self._ensure_columns(db, "brain_memory", {
                 "project_id": "TEXT NOT NULL DEFAULT 'general'",
@@ -442,6 +443,34 @@ class BrainMemory:
         if clean_evidence:
             updated["evidence"] = clean_evidence
         return updated
+
+    def resolve_question(self, project_id: str, record_id: int,
+                         answer: Any) -> dict[str, Any]:
+        """Answer a question in one write, so answer and status cannot diverge."""
+        self.init()
+        text = str(answer or "").strip()[:4000]
+        if not text:
+            raise ValueError("answer must be a non-empty string")
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT kind, status FROM brain_project_specs"
+                " WHERE id=? AND project_id=?",
+                (int(record_id), project_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError(record_id)
+            if row["kind"] != "question":
+                raise ValueError(f"record {record_id} is a {row['kind']}, "
+                                 "not a question")
+            if row["status"] != "open":
+                raise ValueError(f"question {record_id} is {row['status']}, "
+                                 "not open")
+            db.execute(
+                "UPDATE brain_project_specs"
+                " SET status='answered', resolution=?, updated=? WHERE id=?",
+                (text, self._now(), int(record_id)),
+            )
+        return {"id": int(record_id), "status": "answered", "resolution": text}
 
     def project_brief(self, project_id: str, query: str = "",
                       memory_limit: int = 5) -> dict[str, Any]:

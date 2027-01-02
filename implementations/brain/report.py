@@ -6,6 +6,7 @@ rebuilt after a restart and is safe to hand to a human for review.
 from __future__ import annotations
 
 import hashlib
+import json
 from typing import Any
 
 from .memory import BrainMemory
@@ -96,10 +97,15 @@ def progress_report(store: BrainStore, memory: BrainMemory,
         "acceptance_criteria": criteria,
         "blockers": blockers,
         "open_questions": [
-            {"id": item["id"], "question": item["title"], "detail": item["detail"],
+            {"id": item["id"], "question": item["title"],
+             "because": _question_because(item["detail"]),
+             "options": [option.get("title", option.get("key", ""))
+                         for option in _question_options(item["detail"])],
              "source": "project"}
             for item in questions
         ],
+        "rejected_options": memory.list_spec(project_id,
+                                            kind="rejected_option"),
         "pending_approvals": [
             {"approval_id": item["approval_id"], "action": item["action"],
              "details": str(item.get("details_json") or "")[:200]}
@@ -126,6 +132,24 @@ def progress_report(store: BrainStore, memory: BrainMemory,
     ]
     report["next_steps"] = _next_steps(report)
     return report
+
+
+def _question_payload(detail: str) -> dict[str, Any]:
+    try:
+        parsed = json.loads(detail or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _question_because(detail: str) -> str:
+    payload = _question_payload(detail)
+    return str(payload.get("because") or payload.get("detail") or "")
+
+
+def _question_options(detail: str) -> list[dict[str, Any]]:
+    return [item for item in _question_payload(detail).get("options", [])
+            if isinstance(item, dict)]
 
 
 def _research_section(research: Any, project_id: str) -> dict[str, Any]:
@@ -352,7 +376,14 @@ def render_markdown(report: dict[str, Any]) -> str:
     if report["open_questions"]:
         lines += ["", "## Открытые вопросы"]
         for item in report["open_questions"]:
-            lines.append(f"- {item['question']}")
+            because = f" ({item['because']})" if item.get("because") else ""
+            options = (f"; варианты: {', '.join(item['options'])}"
+                       if item.get("options") else "")
+            lines.append(f"- {item['question']}{because}{options}")
+    if report.get("rejected_options"):
+        lines += ["", "## Отклонённые варианты"]
+        for item in report["rejected_options"]:
+            lines.append(f"- {item['title']} — {item['detail']}")
     if report["pending_approvals"]:
         lines += ["", "## Ожидают одобрения"]
         for item in report["pending_approvals"]:

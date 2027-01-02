@@ -24,6 +24,7 @@ from .agents import AgentRegistry, default_registry
 from .catalog import Capability, Catalog
 from .config import BrainConfig
 from .dispatch import Dispatcher, RunReport
+from .dialogue import Dialogue
 from .fitness import Session as TrainingSession, TrainingJournal
 from .github import (GitHubClient, GitHubDenied, GitHubError, GitHubScope,
                       GitHubTransportError)
@@ -144,6 +145,7 @@ class BrainCore:
                                       allow_replication=self.config.allow_replication)
         self.proposals.init()
         self.spec = SpecWorkshop(self.store, self.memory, self.claims)
+        self.dialogue = Dialogue(self.store, self.memory)
         self.spec.init()
         self.sync = SyncStore(self.config.sqlite_path,
                               crypto_key=self.config.sync_key)
@@ -539,6 +541,25 @@ class BrainCore:
     def ask_question(self, project_id: str, question: str, detail: str = "") -> int:
         self.ensure_project(project_id)
         return self.memory.ask_question(project_id, question, detail)
+
+    def ask_human(self, project_id: str, question: str, *, because: str = "",
+                  options: Sequence[Any] | None = None,
+                  detail: str = "") -> dict[str, Any]:
+        """Ask the human, optionally with candidate designs and their trade-offs."""
+        self.ensure_project(project_id)
+        return self.dialogue.ask(project_id, question, because=because,
+                                 options=options, detail=detail)
+
+    def answer_human(self, project_id: str, question_id: int, answer: str, *,
+                     chosen: str | None = None,
+                     reason: str = "") -> dict[str, Any]:
+        """Record the answer; a chosen option becomes a decision plus rejections."""
+        self.ensure_project(project_id)
+        return self.dialogue.answer(project_id, question_id, answer,
+                                    chosen=chosen, reason=reason)
+
+    def dialogue_threads(self, project_id: str) -> dict[str, Any]:
+        return self.dialogue.threads(project_id)
 
     def answer_question(self, project_id: str, record_id: int,
                         answer: str = "") -> dict[str, Any]:

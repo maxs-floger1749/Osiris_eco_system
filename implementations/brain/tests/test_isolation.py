@@ -151,6 +151,19 @@ class ProjectIsolationTestCase(unittest.TestCase):
             json={"project_id": "beta", "by": "owner"})
         self.assertEqual(refused.status_code, 404, refused.text)
 
+    def test_beta_cannot_answer_an_alpha_question(self):
+        asked = self.client.post("/dialogue/questions", headers=HEADERS, json={
+            "project_id": "alpha", "question": "Какой привод?",
+            "options": [{"key": "a", "title": "A"}, {"key": "b", "title": "B"}]})
+        self.assertEqual(asked.status_code, 200, asked.text)
+        question_id = asked.json()["id"]
+        stolen = self.client.post(f"/dialogue/questions/{question_id}/answer",
+                                  headers=HEADERS, json={
+                                      "project_id": "beta", "answer": "чужой",
+                                      "chosen": "a"})
+        self.assertEqual(stolen.status_code, 404, stolen.text)
+        self.assertEqual(self._get("/dialogue")["questions"], [])
+
     def test_beta_deliverable_does_not_contain_alpha(self):
         alpha_doc = self._get("/deliverable", project_id="alpha")
         self.assertIn("alpha", alpha_doc["markdown"])

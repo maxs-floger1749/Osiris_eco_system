@@ -495,6 +495,20 @@ class SpecDraftRequest(BaseModel):
     goal: str = Field(..., min_length=1, max_length=4000)
 
 
+class DialogueQuestionRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    question: str = Field(..., min_length=1, max_length=2000)
+    because: str = Field(default="", max_length=1000)
+    options: list[dict[str, str]] = Field(default_factory=list)
+
+
+class DialogueAnswerRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    answer: str = Field(..., min_length=1, max_length=4000)
+    chosen: str | None = Field(default=None, max_length=60)
+    reason: str = Field(default="", max_length=2000)
+
+
 class SpecEditRequest(BaseModel):
     project_id: str = Field(..., min_length=1, max_length=128)
     add: list[dict[str, Any]] = Field(default_factory=list)
@@ -907,6 +921,35 @@ def verify_claim(req: ClaimVerifyRequest,
     try:
         return brain.verify_claim(req.project_id, req.claim_id, by=req.by,
                                   evidence=req.evidence)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/dialogue")
+def dialogue_threads(project_id: str = Query(..., min_length=1),
+                     brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.dialogue_threads(project_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/dialogue/questions")
+def dialogue_ask(req: DialogueQuestionRequest,
+                 brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.ask_human(req.project_id, req.question, because=req.because,
+                               options=req.options)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/dialogue/questions/{question_id}/answer")
+def dialogue_answer(question_id: int, req: DialogueAnswerRequest,
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.answer_human(req.project_id, question_id, req.answer,
+                                  chosen=req.chosen, reason=req.reason)
     except Exception as exc:
         raise _translate(exc) from exc
 
