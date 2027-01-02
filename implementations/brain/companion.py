@@ -32,6 +32,7 @@ from .science import UnitError, parse_unit
 PURPOSES = (
     "health_reading",
     "fitness_reading",
+    "ontology_write",
     "health_reminders",
     "microphone_session",
     "notifications",

@@ -42,6 +42,7 @@ from .report import clarification_questions, deliverable, progress_report
 from .proposals import ProposalDesk
 from .research import ResearchDesk, render_analyst_brief
 from .money import MoneyLedger, render_statement
+from .ontology import Ontology
 from .retention import Retention
 from .sim_scenarios import ScenarioRunner
 from .spec import SpecWorkshop
@@ -172,6 +173,7 @@ class BrainCore:
         self.retention = Retention(self.store, companion=self.companion)
         self.money = MoneyLedger(self.config.sqlite_path)
         self.money.init()
+        self.ontology = Ontology(self.store)
         self.catalog = Catalog(self.config.sqlite_path)
         self.catalog.init()
         self.tools = ToolRegistry(self.config.sqlite_path)
@@ -905,6 +907,131 @@ class BrainCore:
                 quality=str(observation.get("quality") or ""),
                 note=str(observation.get("note") or ""))
         return self.companion.record_observation(project_id, observation)
+
+    # ------------------------------------------------------------- ontology
+    def _require_ontology_write(self, project_id: str) -> None:
+        self.store.get_project(project_id)
+        self.companion.require(project_id, "ontology_write")
+
+    def ontology_define_object_type(self, project_id: str, type_name: str,
+                                    properties: dict[str, Any], *,
+                                    description: str = "") -> dict[str, Any]:
+        self._require_ontology_write(project_id)
+        return self.ontology.define_object_type(project_id, type_name,
+                                                properties,
+                                                description=description)
+
+    def ontology_define_link_type(self, project_id: str, link_name: str,
+                                  from_type: str, to_type: str, *,
+                                  description: str = "") -> dict[str, Any]:
+        self._require_ontology_write(project_id)
+        return self.ontology.define_link_type(project_id, link_name, from_type,
+                                              to_type, description=description)
+
+    def ontology_define_action(self, project_id: str, action_name: str,
+                               target_type: str, *, description: str = "",
+                               requires_approval: bool = True,
+                               required_purpose: str = "ontology_write"
+                               ) -> dict[str, Any]:
+        self._require_ontology_write(project_id)
+        self.companion.require(project_id, required_purpose)
+        return self.ontology.define_action(
+            project_id, action_name, target_type, description=description,
+            requires_approval=requires_approval,
+            required_purpose=required_purpose)
+
+    def ontology_object_types(self, project_id: str) -> list[dict[str, Any]]:
+        return self.ontology.object_types(project_id)
+
+    def ontology_link_types(self, project_id: str) -> list[dict[str, Any]]:
+        return self.ontology.link_types(project_id)
+
+    def ontology_actions(self, project_id: str) -> list[dict[str, Any]]:
+        return self.ontology.actions(project_id)
+
+    def ontology_put_object(self, project_id: str, type_name: str,
+                            business_key: str, properties: dict[str, Any], *,
+                            markings: Sequence[str] = (), source_id: str = "",
+                            merge: bool = False) -> dict[str, Any]:
+        self._require_ontology_write(project_id)
+        return self.ontology.upsert_object(project_id, type_name, business_key,
+                                           properties, markings=markings,
+                                           source_id=source_id, merge=merge)
+
+    def ontology_objects(self, project_id: str, type_name: str | None = None,
+                         *, limit: int = 200) -> dict[str, Any]:
+        return self.ontology.objects(project_id, type_name, limit=limit)
+
+    def ontology_object(self, project_id: str, object_id: str) -> dict[str, Any]:
+        return self.ontology.object(project_id, object_id)
+
+    def ontology_search(self, project_id: str, text: str, *,
+                        type_name: str | None = None,
+                        limit: int = 50) -> dict[str, Any]:
+        return self.ontology.search(project_id, text, type_name=type_name,
+                                    limit=limit)
+
+    def ontology_delete_object(self, project_id: str, object_id: str, *,
+                               confirm: bool = False) -> dict[str, Any]:
+        self._require_ontology_write(project_id)
+        return self.ontology.delete_object(project_id, object_id,
+                                           confirm=confirm)
+
+    def ontology_link_objects(self, project_id: str, link_name: str,
+                              from_object: str, to_object: str) -> dict[str, Any]:
+        self._require_ontology_write(project_id)
+        return self.ontology.link_objects(project_id, link_name, from_object,
+                                          to_object)
+
+    def ontology_links(self, project_id: str,
+                       object_id: str | None = None) -> list[dict[str, Any]]:
+        return self.ontology.links(project_id, object_id)
+
+    def ontology_traverse(self, project_id: str, object_id: str, *,
+                          link_name: str | None = None,
+                          depth: int = 1) -> dict[str, Any]:
+        return self.ontology.traverse(project_id, object_id,
+                                      link_name=link_name, depth=depth)
+
+    def ontology_apply_action(self, project_id: str, action_name: str,
+                              object_id: str, patch: dict[str, Any], *,
+                              approval_id: str | None = None,
+                              requested_by: str = "") -> dict[str, Any]:
+        definition = {item["action_name"]: item for item in
+                      self.ontology.actions(project_id)}.get(action_name)
+        if definition is None:
+            raise ValueError(f"action {action_name!r} is not defined")
+        self.store.get_project(project_id)
+        self.companion.require(project_id, definition["required_purpose"])
+        return self.ontology.apply_action(project_id, action_name, object_id,
+                                          patch, approval_id=approval_id,
+                                          requested_by=requested_by)
+
+    def ontology_register_source(self, project_id: str, source_id: str,
+                                 kind: str, *, description: str = ""
+                                 ) -> dict[str, Any]:
+        self._require_ontology_write(project_id)
+        return self.ontology.register_source(project_id, source_id, kind,
+                                             description=description)
+
+    def ontology_lineage(self, project_id: str) -> dict[str, Any]:
+        return self.ontology.lineage(project_id)
+
+    def ontology_grant_marking(self, project_id: str,
+                               marking: str) -> dict[str, Any]:
+        self._require_ontology_write(project_id)
+        return self.ontology.grant_marking(project_id, marking)
+
+    def ontology_revoke_marking(self, project_id: str,
+                                marking: str) -> dict[str, Any]:
+        self._require_ontology_write(project_id)
+        return self.ontology.revoke_marking(project_id, marking)
+
+    def ontology_markings(self, project_id: str) -> list[str]:
+        return self.ontology.markings(project_id)
+
+    def ontology_summary(self, project_id: str) -> dict[str, Any]:
+        return self.ontology.summary(project_id)
 
     def record_money(self, project_id: str, kind: str, amount: Any, *,
                      currency: str = "RUB", note: str = "",

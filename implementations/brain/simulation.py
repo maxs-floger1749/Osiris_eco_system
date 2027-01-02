@@ -2526,6 +2526,109 @@ def scenario_money_ledger(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_ontology_governance(tmp: Path) -> ScenarioResult:
+    """Objects, markings and approval-bound actions behave like a governed layer."""
+    result = ScenarioResult("ontology_governance")
+    brain = _brain(tmp / "ontology.db")
+    brain.ensure_project("plant", "Plant")
+    brain.eva_consent("plant", "ontology_write", grant=True)
+    brain.ontology_define_object_type("plant", "Asset", {
+        "name": {"type": "string", "required": True},
+        "pressure": {"type": "number"},
+        "owner": {"type": "string", "marking": "pii"},
+    })
+    brain.ontology_define_link_type("plant", "has_part", "Asset", "Asset")
+    brain.ontology_define_action("plant", "update_pressure", "Asset")
+    brain.ontology_register_source("plant", "scada", "external")
+
+    brain.ontology_put_object("plant", "Asset", "pump-1",
+                              {"name": "Pump 1", "pressure": 4.2},
+                              source_id="scada")
+    refused_write = ""
+    try:
+        brain.ontology_put_object("plant", "Asset", "valve-1",
+                                  {"name": "Valve 1"}, markings=["pii"])
+    except Exception as exc:
+        refused_write = str(exc)
+    brain.ontology_grant_marking("plant", "pii")
+    brain.ontology_put_object("plant", "Asset", "valve-1",
+                              {"name": "Valve 1", "pressure": 2.0,
+                               "owner": "anna"},
+                              markings=["pii"], source_id="scada")
+    brain.ontology_revoke_marking("plant", "pii")
+    listing = brain.ontology_objects("plant")
+    refused_read = ""
+    try:
+        brain.ontology_object("plant", "Asset:valve-1")
+    except Exception as exc:
+        refused_read = str(exc)
+    brain.ontology_grant_marking("plant", "pii")
+    brain.ontology_link_objects("plant", "has_part", "Asset:pump-1",
+                                "Asset:valve-1")
+    reached = brain.ontology_traverse("plant", "Asset:pump-1", depth=1)
+
+    staged = brain.ontology_apply_action("plant", "update_pressure",
+                                         "Asset:pump-1", {"pressure": 5.1},
+                                         requested_by="agent")
+    before = brain.ontology_object("plant", "Asset:pump-1")["properties"]
+    brain.store.decide_approval("plant", staged["approval_id"], True,
+                                "operator")
+    wrong_patch = ""
+    try:
+        brain.ontology_apply_action("plant", "update_pressure",
+                                    "Asset:pump-1", {"pressure": 9.9},
+                                    approval_id=staged["approval_id"])
+    except Exception as exc:
+        wrong_patch = str(exc)
+    applied = brain.ontology_apply_action("plant", "update_pressure",
+                                          "Asset:pump-1", {"pressure": 5.1},
+                                          approval_id=staged["approval_id"])
+    reused = ""
+    try:
+        brain.ontology_apply_action("plant", "update_pressure",
+                                    "Asset:pump-1", {"pressure": 5.1},
+                                    approval_id=staged["approval_id"])
+    except Exception as exc:
+        reused = str(exc)
+    after = brain.ontology_object("plant", "Asset:pump-1")["properties"]
+    lineage = brain.ontology_lineage("plant")
+    summary = brain.ontology_summary("plant")
+    result.facts.update({"listing": listing, "staged": staged,
+                         "applied": applied, "summary": summary,
+                         "lineage": lineage["sources"],
+                         "refused_write": refused_write,
+                         "refused_read": refused_read,
+                         "wrong_patch": wrong_patch, "reused": reused})
+    result.add("a_type_and_an_action_are_declared",
+               summary["object_types"] == 1 and summary["actions"] == 1)
+    result.add("objects_are_typed_and_linked",
+               len(reached["nodes"]) == 2 and len(reached["edges"]) == 1)
+    result.add("a_marked_object_is_withheld",
+               listing["hidden"] == 1
+               and [item["business_key"] for item in listing["objects"]]
+               == ["pump-1"])
+    result.add("reading_a_withheld_object_is_refused",
+               "скрыт" in refused_read)
+    result.add("writing_a_marked_object_needs_clearance",
+               "pii" in refused_write)
+    result.add("an_action_is_staged_without_changing_anything",
+               staged["status"] == "staged" and before["pressure"] == 4.2)
+    result.add("an_approval_is_bound_to_its_patch",
+               wrong_patch != "" and after["pressure"] == 5.1)
+    result.add("an_approved_action_applies",
+               applied["status"] == "applied" and after["pressure"] == 5.1)
+    result.add("an_approval_is_single_use", reused != "")
+    result.add("lineage_names_the_source",
+               lineage["sources"][0]["source_id"] == "scada"
+               and lineage["sources"][0]["objects"] == 2)
+    result.add("summary_reports_marked_and_granted",
+               summary["marked_objects"] == 1
+               and summary["markings_granted"] == ["pii"])
+    result.add("the_event_chain_still_verifies",
+               brain.store.verify_audit_chain())
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -2563,6 +2666,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "heat_and_flow": scenario_heat_and_flow,
     "companion_import": scenario_companion_import,
     "money_ledger": scenario_money_ledger,
+    "ontology_governance": scenario_ontology_governance,
 }
 
 

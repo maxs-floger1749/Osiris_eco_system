@@ -993,6 +993,181 @@ def money_entry(request: MoneyEntryRequest,
         raise _translate(exc) from exc
 
 
+class OntologyTypeRequest(BaseModel):
+    project_id: str
+    type_name: str
+    properties: dict[str, dict[str, Any]]
+    description: str = ""
+
+
+class OntologyObjectRequest(BaseModel):
+    project_id: str
+    type_name: str
+    business_key: str
+    properties: dict[str, Any] = {}
+    markings: list[str] = []
+    source_id: str = ""
+    merge: bool = False
+
+
+class OntologyLinkRequest(BaseModel):
+    project_id: str
+    link_name: str
+    from_object: str
+    to_object: str
+
+
+class OntologyActionRequest(BaseModel):
+    project_id: str
+    action_name: str
+    target_type: str
+    description: str = ""
+    requires_approval: bool = True
+
+
+class OntologyApplyRequest(BaseModel):
+    project_id: str
+    action_name: str
+    object_id: str
+    patch: dict[str, Any]
+    approval_id: str | None = None
+    requested_by: str = ""
+
+
+class OntologyMarkingRequest(BaseModel):
+    project_id: str
+    marking: str
+    grant: bool = True
+
+
+@app.post("/ontology/types")
+def ontology_type(request: OntologyTypeRequest,
+                  brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.ontology_define_object_type(
+            request.project_id, request.type_name, request.properties,
+            description=request.description)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/ontology/types")
+def ontology_types(project_id: str = Query(...),
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return {"object_types": brain.ontology_object_types(project_id)}
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/ontology/objects")
+def ontology_object_put(request: OntologyObjectRequest,
+                        brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.ontology_put_object(
+            request.project_id, request.type_name, request.business_key,
+            request.properties, markings=request.markings,
+            source_id=request.source_id, merge=request.merge)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/ontology/objects")
+def ontology_objects(project_id: str = Query(...),
+                     type_name: str | None = Query(default=None),
+                     brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.ontology_objects(project_id, type_name)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/ontology/object")
+def ontology_object(project_id: str = Query(...), object_id: str = Query(...),
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.ontology_object(project_id, object_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/ontology/links")
+def ontology_link(request: OntologyLinkRequest,
+                  brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.ontology_link_objects(request.project_id,
+                                           request.link_name,
+                                           request.from_object,
+                                           request.to_object)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/ontology/traverse")
+def ontology_traverse(project_id: str = Query(...), object_id: str = Query(...),
+                      depth: int = Query(default=1),
+                      brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.ontology_traverse(project_id, object_id, depth=depth)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/ontology/actions")
+def ontology_action(request: OntologyActionRequest,
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.ontology_define_action(
+            request.project_id, request.action_name, request.target_type,
+            description=request.description,
+            requires_approval=request.requires_approval)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/ontology/actions/apply")
+def ontology_apply(request: OntologyApplyRequest,
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.ontology_apply_action(
+            request.project_id, request.action_name, request.object_id,
+            request.patch, approval_id=request.approval_id,
+            requested_by=request.requested_by)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/ontology/markings")
+def ontology_marking(request: OntologyMarkingRequest,
+                     brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        if request.grant:
+            return brain.ontology_grant_marking(request.project_id,
+                                                request.marking)
+        return brain.ontology_revoke_marking(request.project_id,
+                                             request.marking)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/ontology/summary")
+def ontology_summary(project_id: str = Query(...),
+                     brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.ontology_summary(project_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/ontology/lineage")
+def ontology_lineage(project_id: str = Query(...),
+                     brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.ontology_lineage(project_id)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
 @app.get("/money/statement")
 def money_statement(project_id: str = Query(...), since: str = Query(default=""),
                     brain: BrainCore = Depends(require_token)) -> dict[str, Any]:

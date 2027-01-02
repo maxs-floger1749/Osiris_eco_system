@@ -15,7 +15,7 @@ import threading
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from .backup import BackupError, create_backup, restore_backup, verify_backup
 from .deploy import validate_units
@@ -114,6 +114,51 @@ def _read_export(path: str) -> Any:
     if not isinstance(raw, list):
         raise ValueError("a wearable export must be a list of observations")
     return raw
+
+
+def _parse_property_specs(specs: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """Turn `name:type[:required][:marking=M]` into an object-type schema."""
+    properties: dict[str, dict[str, Any]] = {}
+    for spec in specs:
+        parts = [part for part in str(spec).split(":") if part]
+        if len(parts) < 2:
+            raise ValueError("property must look like name:type[:required]"
+                             "[:marking=NAME]")
+        name, kind = parts[0], parts[1]
+        definition: dict[str, Any] = {"type": kind}
+        for flag in parts[2:]:
+            if flag == "required":
+                definition["required"] = True
+            elif flag.startswith("marking="):
+                definition["marking"] = flag.split("=", 1)[1]
+            else:
+                raise ValueError(f"unknown property flag {flag!r}")
+        properties[name] = definition
+    return properties
+
+
+def _coerce_values(type_spec: Mapping[str, Any],
+                   pairs: Sequence[str]) -> dict[str, Any]:
+    """Coerce `name=value` strings to the declared property types."""
+    values: dict[str, Any] = {}
+    for pair in pairs:
+        if "=" not in str(pair):
+            raise ValueError("value must look like name=value")
+        name, raw = str(pair).split("=", 1)
+        name = name.strip()
+        definition = type_spec.get(name)
+        if definition is None:
+            raise ValueError(f"{name} is not a property of this type")
+        kind = definition.get("type")
+        if kind == "number":
+            values[name] = float(raw)
+        elif kind == "boolean":
+            if raw.strip().lower() not in ("true", "false"):
+                raise ValueError(f"{name} must be true or false")
+            values[name] = raw.strip().lower() == "true"
+        else:
+            values[name] = raw
+    return values
 
 
 def _emit(payload: Any) -> None:
@@ -451,6 +496,52 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--audit", action="store_true")
     p.add_argument("--export", action="store_true")
     p.add_argument("--delete", action="store_true")
+    p.add_argument("--confirm", action="store_true")
+
+    p = sub.add_parser("ontology",
+                       help="typed objects, links, actions and markings")
+    p.add_argument("--project", default="")
+    p.add_argument("--types", action="store_true")
+    p.add_argument("--link-types", action="store_true")
+    p.add_argument("--actions", action="store_true")
+    p.add_argument("--objects", action="store_true")
+    p.add_argument("--object", default="")
+    p.add_argument("--type", default="")
+    p.add_argument("--key", default="")
+    p.add_argument("--search", default="")
+    p.add_argument("--traverse", default="")
+    p.add_argument("--link", default="")
+    p.add_argument("--depth", type=int, default=1)
+    p.add_argument("--links", action="store_true")
+    p.add_argument("--lineage", action="store_true")
+    p.add_argument("--summary", action="store_true")
+    p.add_argument("--markings", action="store_true")
+    p.add_argument("--define-type", default="")
+    p.add_argument("--prop", action="append", default=[])
+    p.add_argument("--description", default="")
+    p.add_argument("--define-link", default="")
+    p.add_argument("--from-type", default="")
+    p.add_argument("--to-type", default="")
+    p.add_argument("--define-action", default="")
+    p.add_argument("--target", default="")
+    p.add_argument("--no-approval", action="store_true")
+    p.add_argument("--purpose", default="ontology_write")
+    p.add_argument("--put", action="store_true")
+    p.add_argument("--set", action="append", default=[])
+    p.add_argument("--marking", action="append", default=[])
+    p.add_argument("--source", default="")
+    p.add_argument("--merge", action="store_true")
+    p.add_argument("--delete", action="store_true")
+    p.add_argument("--link-objects", default="")
+    p.add_argument("--from-object", default="")
+    p.add_argument("--to-object", default="")
+    p.add_argument("--register-source", default="")
+    p.add_argument("--kind", default="")
+    p.add_argument("--grant-marking", default="")
+    p.add_argument("--revoke-marking", default="")
+    p.add_argument("--apply", default="")
+    p.add_argument("--approval", default="")
+    p.add_argument("--requested-by", default="")
     p.add_argument("--confirm", action="store_true")
 
     p = sub.add_parser("money", help="bookkeeping: revenue, expenses, statement")
@@ -1303,6 +1394,89 @@ def main(argv: Sequence[str] | None = None) -> int:
                        "scope": scope.to_dict() if scope else None})
         elif args.command == "resources":
             _emit(brain.resources().to_dict())
+        elif args.command == "ontology":
+            if not args.project:
+                raise ValueError("--project is required for ontology")
+            if args.define_type:
+                _emit(brain.ontology_define_object_type(
+                    args.project, args.define_type,
+                    _parse_property_specs(args.prop),
+                    description=args.description))
+            elif args.define_link:
+                _emit(brain.ontology_define_link_type(
+                    args.project, args.define_link, args.from_type,
+                    args.to_type, description=args.description))
+            elif args.define_action:
+                _emit(brain.ontology_define_action(
+                    args.project, args.define_action, args.target,
+                    description=args.description,
+                    requires_approval=not args.no_approval,
+                    required_purpose=args.purpose))
+            elif args.put:
+                if not args.type or not args.key:
+                    raise ValueError("--put needs --type and --key")
+                spec = {item["type_name"]: item["properties"] for item in
+                        brain.ontology_object_types(args.project)}
+                if args.type not in spec:
+                    raise ValueError(f"object type {args.type!r} is not defined")
+                _emit(brain.ontology_put_object(
+                    args.project, args.type, args.key,
+                    _coerce_values(spec[args.type], args.set),
+                    markings=args.marking, source_id=args.source,
+                    merge=args.merge))
+            elif args.delete:
+                _emit(brain.ontology_delete_object(
+                    args.project, args.object, confirm=args.confirm))
+            elif args.link_objects:
+                _emit(brain.ontology_link_objects(
+                    args.project, args.link_objects, args.from_object,
+                    args.to_object))
+            elif args.register_source:
+                _emit(brain.ontology_register_source(
+                    args.project, args.register_source, args.kind,
+                    description=args.description))
+            elif args.grant_marking:
+                _emit(brain.ontology_grant_marking(args.project,
+                                                   args.grant_marking))
+            elif args.revoke_marking:
+                _emit(brain.ontology_revoke_marking(args.project,
+                                                    args.revoke_marking))
+            elif args.apply:
+                if not args.object:
+                    raise ValueError("--apply needs --object")
+                spec = {item["type_name"]: item["properties"] for item in
+                        brain.ontology_object_types(args.project)}
+                target = brain.ontology_object(args.project, args.object)
+                _emit(brain.ontology_apply_action(
+                    args.project, args.apply, args.object,
+                    _coerce_values(spec[target["type_name"]], args.set),
+                    approval_id=args.approval or None,
+                    requested_by=args.requested_by))
+            elif args.types:
+                _emit({"object_types": brain.ontology_object_types(
+                    args.project)})
+            elif args.link_types:
+                _emit({"link_types": brain.ontology_link_types(args.project)})
+            elif args.actions:
+                _emit({"actions": brain.ontology_actions(args.project)})
+            elif args.object:
+                _emit(brain.ontology_object(args.project, args.object))
+            elif args.search:
+                _emit(brain.ontology_search(args.project, args.search,
+                                            type_name=args.type or None))
+            elif args.traverse:
+                _emit(brain.ontology_traverse(
+                    args.project, args.traverse,
+                    link_name=args.link or None, depth=args.depth))
+            elif args.links:
+                _emit({"links": brain.ontology_links(
+                    args.project, args.object or None)})
+            elif args.lineage:
+                _emit(brain.ontology_lineage(args.project))
+            elif args.markings:
+                _emit({"markings": brain.ontology_markings(args.project)})
+            else:
+                _emit(brain.ontology_summary(args.project))
         elif args.command == "money":
             if not args.project:
                 raise ValueError("--project is required for money")

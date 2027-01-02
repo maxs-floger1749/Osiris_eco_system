@@ -532,6 +532,74 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(payload["stale_sources"], [])
         self.assertIn("## Выводы", payload["text"])
 
+    def _ontology_project(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "plant", "name": "Plant"})
+        self.client.post("/eva/consent", headers=HEADERS,
+                         params={"project_id": "plant"},
+                         json={"purpose": "ontology_write", "granted": True})
+
+    def test_ontology_objects_round_trip_over_http(self):
+        self._ontology_project()
+        created = self.client.post("/ontology/types", headers=HEADERS, json={
+            "project_id": "plant", "type_name": "Asset",
+            "properties": {"name": {"type": "string", "required": True},
+                           "pressure": {"type": "number"}}})
+        self.assertEqual(created.status_code, 200, created.text)
+        put = self.client.post("/ontology/objects", headers=HEADERS, json={
+            "project_id": "plant", "type_name": "Asset",
+            "business_key": "pump-1",
+            "properties": {"name": "Pump 1", "pressure": 4.2}})
+        self.assertEqual(put.status_code, 200, put.text)
+        listing = self.client.get("/ontology/objects", headers=HEADERS,
+                                  params={"project_id": "plant"})
+        self.assertEqual([item["business_key"]
+                          for item in listing.json()["objects"]], ["pump-1"])
+        single = self.client.get("/ontology/object", headers=HEADERS,
+                                 params={"project_id": "plant",
+                                         "object_id": "Asset:pump-1"})
+        self.assertEqual(single.json()["properties"]["pressure"], 4.2)
+
+    def test_ontology_markings_hide_objects_over_http(self):
+        self._ontology_project()
+        self.client.post("/ontology/types", headers=HEADERS, json={
+            "project_id": "plant", "type_name": "Asset",
+            "properties": {"name": {"type": "string", "required": True}}})
+        self.client.post("/ontology/markings", headers=HEADERS,
+                         json={"project_id": "plant", "marking": "pii"})
+        self.client.post("/ontology/objects", headers=HEADERS, json={
+            "project_id": "plant", "type_name": "Asset",
+            "business_key": "secret-1", "properties": {"name": "SECRET"},
+            "markings": ["pii"]})
+        self.client.post("/ontology/markings", headers=HEADERS,
+                         json={"project_id": "plant", "marking": "pii",
+                               "grant": False})
+        listing = self.client.get("/ontology/objects", headers=HEADERS,
+                                  params={"project_id": "plant"})
+        self.assertEqual(listing.json()["objects"], [])
+        self.assertEqual(listing.json()["hidden"], 1)
+
+    def test_ontology_action_is_staged_over_http(self):
+        self._ontology_project()
+        self.client.post("/ontology/types", headers=HEADERS, json={
+            "project_id": "plant", "type_name": "Asset",
+            "properties": {"name": {"type": "string", "required": True},
+                           "pressure": {"type": "number"}}})
+        self.client.post("/ontology/actions", headers=HEADERS, json={
+            "project_id": "plant", "action_name": "update_pressure",
+            "target_type": "Asset"})
+        self.client.post("/ontology/objects", headers=HEADERS, json={
+            "project_id": "plant", "type_name": "Asset",
+            "business_key": "pump-1",
+            "properties": {"name": "Pump 1", "pressure": 4.2}})
+        staged = self.client.post("/ontology/actions/apply", headers=HEADERS,
+                                  json={"project_id": "plant",
+                                        "action_name": "update_pressure",
+                                        "object_id": "Asset:pump-1",
+                                        "patch": {"pressure": 5.1}})
+        self.assertEqual(staged.status_code, 200, staged.text)
+        self.assertEqual(staged.json()["status"], "staged")
+
     def test_money_entries_are_booked_and_summarised(self):
         self.client.post("/projects", headers=HEADERS,
                          json={"project_id": "shop", "name": "Shop"})
