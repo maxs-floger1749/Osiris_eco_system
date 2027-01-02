@@ -137,6 +137,22 @@ def wait_out_lock(function, *args, attempts: int = 5, **kwargs):
             time.sleep(min(0.5, 0.05 * tried))
 
 
+#: Tables retention may read or delete. Anything else is a programming error.
+RETENTION_TABLES = frozenset({
+    "brain_simulation_runs", "brain_scenario_runs", "brain_usage",
+    "brain_events", "brain_tasks", "brain_notebooks", "brain_approvals",
+    "brain_approval_votes", "brain_task_leases", "brain_context",
+})
+
+
+def _retention_target(table: str, column: str) -> tuple[str, str]:
+    if table not in RETENTION_TABLES:
+        raise ValueError(f"{table!r} is not a retention table")
+    if not column.isidentifier():
+        raise ValueError(f"{column!r} is not a column name")
+    return table, column
+
+
 class BrainStore:
     """SQLite-backed queue with leases, retries, dependencies, and audit chain."""
 
@@ -352,6 +368,59 @@ class BrainStore:
         if "approval_id" in columns:
             return
         db.execute("ALTER TABLE brain_approvals RENAME TO brain_approvals_legacy")
+
+    # -------------------------------------------------------------- retention
+    def count_older(self, table: str, column: str, project_id: str,
+                    cutoff: str) -> dict[str, Any]:
+        """Count rows older than a cutoff; identifiers are checked, never built."""
+        table_name, column_name = _retention_target(table, column)
+        with self._ro() as db:
+            row = db.execute(
+                f"SELECT COUNT(*) AS rows, MIN({column_name}) AS oldest,"
+                f" MAX({column_name}) AS newest FROM {table_name}"
+                f" WHERE project_id=? AND {column_name} < ?",
+                (project_id, cutoff)).fetchone()
+        return {"rows": int(row["rows"] or 0), "oldest": row["oldest"],
+                "newest": row["newest"]}
+
+    def delete_older(self, table: str, column: str, project_id: str,
+                     cutoff: str) -> int:
+        table_name, column_name = _retention_target(table, column)
+        with self._tx() as db:
+            cursor = db.execute(
+                f"DELETE FROM {table_name} WHERE project_id=?"
+                f" AND {column_name} < ?", (project_id, cutoff))
+            return cursor.rowcount or 0
+
+    def count_expired_leases(self, project_id: str, now: float) -> int:
+        with self._ro() as db:
+            row = db.execute(
+                "SELECT COUNT(*) AS rows FROM brain_task_leases l"
+                " JOIN brain_tasks t ON t.task_id=l.task_id"
+                " WHERE t.project_id=? AND l.expires_at < ?",
+                (project_id, now)).fetchone()
+        return int(row["rows"] or 0)
+
+    def delete_expired_leases(self, project_id: str, now: float) -> int:
+        with self._tx() as db:
+            cursor = db.execute(
+                "DELETE FROM brain_task_leases WHERE expires_at < ? AND"
+                " task_id IN (SELECT task_id FROM brain_tasks WHERE project_id=?)",
+                (now, project_id))
+            return cursor.rowcount or 0
+
+    def count_rows(self, table: str, project_id: str) -> int | None:
+        try:
+            table_name, _ = _retention_target(table, "created")
+        except ValueError:
+            return None
+        with self._ro() as db:
+            try:
+                row = db.execute(f"SELECT COUNT(*) AS rows FROM {table_name}"
+                                 " WHERE project_id=?", (project_id,)).fetchone()
+            except sqlite3.OperationalError:
+                return None
+        return int(row["rows"] or 0)
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:

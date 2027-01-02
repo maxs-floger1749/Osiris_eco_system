@@ -532,6 +532,37 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(payload["stale_sources"], [])
         self.assertIn("## Выводы", payload["text"])
 
+    def test_retention_plan_lists_what_is_protected(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "lab", "name": "Lab"})
+        response = self.client.get("/retention/plan", headers=HEADERS,
+                                   params={"project_id": "lab", "days": 30})
+        self.assertEqual(response.status_code, 200, response.text)
+        plan = response.json()
+        self.assertIn("simulation_runs",
+                      [item["domain"] for item in plan["purgeable"]])
+        protected = [item["domain"] for item in plan["protected"]]
+        self.assertIn("events", protected)
+        self.assertIn("approvals", protected)
+
+    def test_retention_apply_requires_confirmation(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "lab", "name": "Lab"})
+        response = self.client.post("/retention/apply", headers=HEADERS,
+                                    json={"project_id": "lab", "days": 30})
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn("подтверждения", response.json()["detail"])
+        confirmed = self.client.post("/retention/apply", headers=HEADERS,
+                                     json={"project_id": "lab", "days": 30,
+                                           "confirm": True})
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        self.assertEqual(confirmed.json()["total_removed"], 0)
+
+    def test_retention_policies_are_public_to_authenticated_callers(self):
+        response = self.client.get("/retention/policies", headers=HEADERS)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["purgeable"])
+
     def test_a_wearable_export_is_imported_over_http_once(self):
         self.client.post("/projects", headers=HEADERS,
                          json={"project_id": "health", "name": "Health"})

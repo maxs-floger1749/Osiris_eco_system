@@ -494,6 +494,25 @@ class CompanionDesk:
                  "measured_at": row["measured_at"], "note": row["note"]}
                 for row in rows]
 
+    def count_observations_before(self, project_id: str, cutoff: str) -> int:
+        self.init()
+        with self._connect() as db:
+            row = db.execute("SELECT COUNT(*) AS rows FROM eva_observations"
+                             " WHERE project_id=? AND measured_at < ?",
+                             (project_id, cutoff)).fetchone()
+        return int(row["rows"] or 0)
+
+    def purge_observations_before(self, project_id: str, cutoff: str) -> int:
+        """Erase old health data by policy; audited as a count, never a value."""
+        self.init()
+        with self._connect() as db:
+            cursor = db.execute("DELETE FROM eva_observations WHERE project_id=?"
+                                " AND measured_at < ?", (project_id, cutoff))
+            removed = cursor.rowcount or 0
+        self._audit(project_id, "observations_purged",
+                    detail=f"{removed} removed before {cutoff}")
+        return removed
+
     def kinds(self, project_id: str) -> list[str]:
         self._require(project_id, "health_reading")
         self.init()

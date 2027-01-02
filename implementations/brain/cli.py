@@ -453,6 +453,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--delete", action="store_true")
     p.add_argument("--confirm", action="store_true")
 
+    p = sub.add_parser("retention",
+                       help="what may age out, what may never age out")
+    p.add_argument("--project", default="")
+    p.add_argument("--days", type=int, default=365)
+    p.add_argument("--apply", action="store_true")
+    p.add_argument("--confirm", action="store_true")
+    p.add_argument("--policies", action="store_true")
+
     p = sub.add_parser("fitness", help="training journal")
     p.add_argument("--athlete", required=True)
     p.add_argument("--date", default="")
@@ -1279,6 +1287,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                        "scope": scope.to_dict() if scope else None})
         elif args.command == "resources":
             _emit(brain.resources().to_dict())
+        elif args.command == "retention":
+            if args.policies:
+                _emit(brain.retention_policies())
+            elif not args.project:
+                raise ValueError("--project is required for retention")
+            elif args.apply:
+                _emit(brain.retention_apply(args.project, args.days,
+                                            confirm=args.confirm))
+            else:
+                _emit(brain.retention_plan(args.project, args.days))
         elif args.command == "eva":
             if not args.project:
                 raise ValueError("--project is required for eva")

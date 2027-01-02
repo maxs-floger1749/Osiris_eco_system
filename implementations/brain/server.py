@@ -869,6 +869,12 @@ class EvaProfileRequest(BaseModel):
     memory_preference: str | None = Field(default=None, max_length=16)
 
 
+class RetentionApplyRequest(BaseModel):
+    project_id: str
+    days: int = Field(default=365, ge=1, le=36500)
+    confirm: bool = False
+
+
 class EvaImportRequest(BaseModel):
     project_id: str
     observations: list[dict[str, Any]]
@@ -963,6 +969,31 @@ def eva_import(request: EvaImportRequest,
         return brain.import_health_samples(request.project_id,
                                            request.observations,
                                            dry_run=request.dry_run)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/retention/policies")
+def retention_policies(brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    return brain.retention_policies()
+
+
+@app.get("/retention/plan")
+def retention_plan(project_id: str = Query(...),
+                   days: int = Query(default=365, ge=1, le=36500),
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.retention_plan(project_id, days)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/retention/apply")
+def retention_apply(request: RetentionApplyRequest,
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.retention_apply(request.project_id, request.days,
+                                     confirm=request.confirm)
     except Exception as exc:
         raise _translate(exc) from exc
 

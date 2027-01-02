@@ -259,6 +259,18 @@ A provider that is down is reported under `unreachable` and does not stop the
 pass. On a host with no local model server every provider is unreachable, which
 is a correct result, not an error: the exit code is still 0.
 
+### Retention
+
+Two kinds of row live here: operational data (runs, usage, expired leases) and evidence (the
+hash-chained event log, approval decisions and votes, task history, notebooks, research
+sources, EVA's audit trail). `retention.py` lets the first age out and refuses the second by
+name, with the reason in the same response - a policy that cannot say why it protects
+something is not a policy. `retention --project P --days N` only plans; applying needs
+`--apply --confirm`, writes one `retention_applied` event with counts, and never records a
+value. Health observations are erased by the same policy without a consent check: consent
+governs reading, not deleting. Identity of table and column names is checked against
+`BrainStore.RETENTION_TABLES`, so the SQL is never built from user input.
+
 ### Scenario harness coverage
 
 `simulate` runs 35 scenarios. `heat_and_flow` exercises the thermal and fluid adapters against hand-checked numbers (334 880 J, 223.253 s, 800 W, Re 100 000, 8 000 Pa), the wrong-dimension and partial-input refusals, and replay. `companion_import` exercises EVA's import contract: consent first, one import, duplicate skipped, one bad sample writes nothing, audit keeps counts, clinical question refused.

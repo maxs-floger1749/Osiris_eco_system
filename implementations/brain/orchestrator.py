@@ -41,6 +41,7 @@ from .plan import Plan, Planner
 from .report import clarification_questions, deliverable, progress_report
 from .proposals import ProposalDesk
 from .research import ResearchDesk, render_analyst_brief
+from .retention import Retention
 from .sim_scenarios import ScenarioRunner
 from .spec import SpecWorkshop
 from .simulation_adapters import SimulationLab
@@ -167,6 +168,7 @@ class BrainCore:
         self.journal.init()
         self.companion = CompanionDesk(self.config.sqlite_path, store=self.store)
         self.companion.init()
+        self.retention = Retention(self.store, companion=self.companion)
         self.catalog = Catalog(self.config.sqlite_path)
         self.catalog.init()
         self.tools = ToolRegistry(self.config.sqlite_path)
@@ -882,6 +884,18 @@ class BrainCore:
                 quality=str(observation.get("quality") or ""),
                 note=str(observation.get("note") or ""))
         return self.companion.record_observation(project_id, observation)
+
+    def retention_plan(self, project_id: str, days: int = 365) -> dict[str, Any]:
+        """Show what may age out and what may never age out."""
+        return self.retention.plan(project_id, days)
+
+    def retention_apply(self, project_id: str, days: int = 365, *,
+                        confirm: bool = False) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        return self.retention.apply(project_id, days, confirm=confirm)
+
+    def retention_policies(self) -> dict[str, Any]:
+        return self.retention.policies()
 
     def import_health_samples(self, project_id: str, samples: Any, *,
                               dry_run: bool = False) -> dict[str, Any]:
