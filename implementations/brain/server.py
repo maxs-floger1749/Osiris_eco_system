@@ -495,6 +495,13 @@ class SpecDraftRequest(BaseModel):
     goal: str = Field(..., min_length=1, max_length=4000)
 
 
+class PackCalculationRequest(BaseModel):
+    project_id: str = Field(..., min_length=1, max_length=128)
+    values: dict[str, str] = Field(default_factory=dict)
+    title: str = Field(default="", max_length=200)
+    notebook_id: str | None = Field(default=None, max_length=128)
+
+
 class NotebookRequest(BaseModel):
     project_id: str = Field(..., min_length=1, max_length=128)
     title: str = Field(..., min_length=1, max_length=200)
@@ -928,6 +935,31 @@ def verify_claim(req: ClaimVerifyRequest,
     try:
         return brain.verify_claim(req.project_id, req.claim_id, by=req.by,
                                   evidence=req.evidence)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/knowledge/packs")
+def knowledge_packs(brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    return {"packs": brain.knowledge_packs()}
+
+
+@app.get("/knowledge/packs/{name}")
+def knowledge_pack(name: str,
+                   brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.knowledge_pack(name)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/knowledge/packs/{name}/notebook")
+def calculate_from_pack(name: str, req: PackCalculationRequest,
+                        brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.calculate_from_pack(req.project_id, name, req.values,
+                                         title=req.title,
+                                         notebook_id=req.notebook_id)
     except Exception as exc:
         raise _translate(exc) from exc
 

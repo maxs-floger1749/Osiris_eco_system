@@ -25,6 +25,7 @@ from .catalog import Capability, Catalog
 from .config import BrainConfig
 from .dispatch import Dispatcher, RunReport
 from .dialogue import Dialogue
+from .knowledge import Knowledge
 from .notebook import Notebook
 from .fitness import Session as TrainingSession, TrainingJournal
 from .github import (GitHubClient, GitHubDenied, GitHubError, GitHubScope,
@@ -148,6 +149,7 @@ class BrainCore:
         self.spec = SpecWorkshop(self.store, self.memory, self.claims)
         self.dialogue = Dialogue(self.store, self.memory)
         self.notebook = Notebook(self.store)
+        self.knowledge = Knowledge(self.store, self.notebook)
         self.spec.init()
         self.sync = SyncStore(self.config.sqlite_path,
                               crypto_key=self.config.sync_key)
@@ -559,6 +561,21 @@ class BrainCore:
         self.ensure_project(project_id)
         return self.dialogue.answer(project_id, question_id, answer,
                                     chosen=chosen, reason=reason)
+
+    def knowledge_packs(self) -> list[dict[str, Any]]:
+        return self.knowledge.packs()
+
+    def knowledge_pack(self, name: str) -> dict[str, Any]:
+        return self.knowledge.pack(name)
+
+    def calculate_from_pack(self, project_id: str, pack: str,
+                            values: Mapping[str, Any], *, title: str = "",
+                            notebook_id: str | None = None) -> dict[str, Any]:
+        """Fill a formula pack with the caller's values and save the notebook."""
+        self.ensure_project(project_id)
+        return self.knowledge.create_notebook(project_id, pack, values,
+                                              title=title,
+                                              notebook_id=notebook_id)
 
     def create_notebook(self, project_id: str, title: str,
                         steps: Sequence[Mapping[str, Any]],

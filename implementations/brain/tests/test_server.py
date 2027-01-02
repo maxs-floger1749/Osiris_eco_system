@@ -505,6 +505,38 @@ class ServerTestCase(unittest.TestCase):
                                           params={"project_id": "api"})
         self.assertEqual(unauthenticated.status_code, 401)
 
+    def test_a_formula_pack_becomes_a_notebook_over_http(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "packs", "name": "Packs"})
+        packs = self.client.get("/knowledge/packs", headers=HEADERS)
+        self.assertEqual(packs.status_code, 200, packs.text)
+        self.assertEqual(len(packs.json()["packs"]), 4)
+
+        shown = self.client.get("/knowledge/packs/electronics", headers=HEADERS)
+        self.assertEqual(shown.status_code, 200, shown.text)
+        self.assertEqual(len(shown.json()["formulas"]), 4)
+        self.assertEqual(self.client.get("/knowledge/packs/nope",
+                                        headers=HEADERS).status_code, 400)
+
+        built = self.client.post("/knowledge/packs/electronics/notebook",
+                                 headers=HEADERS, json={
+                                     "project_id": "packs",
+                                     "values": {"voltage": "12 V",
+                                                "current": "0.5 A",
+                                                "time": "2 s"}})
+        self.assertEqual(built.status_code, 200, built.text)
+        values = {item["name"]: item["as_text"]
+                  for item in built.json()["results"]}
+        self.assertEqual(values["power"], "6 W")
+        self.assertEqual(values["energy"], "12 J")
+
+        refused = self.client.post("/knowledge/packs/electronics/notebook",
+                                   headers=HEADERS, json={
+                                       "project_id": "packs",
+                                       "values": {"voltage": "12 V"}})
+        self.assertEqual(refused.status_code, 400, refused.text)
+        self.assertIn("current", refused.json()["detail"])
+
     def test_a_notebook_is_saved_re_run_and_read_over_http(self):
         self.client.post("/projects", headers=HEADERS,
                          json={"project_id": "calc", "name": "Calc"})

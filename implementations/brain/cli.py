@@ -307,6 +307,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--markdown", action="store_true",
                    help="with --report: render the specification as markdown")
 
+    p = sub.add_parser("knowledge",
+                       help="formula packs and a notebook built from one")
+    p.add_argument("project", nargs="?", default=None)
+    p.add_argument("--pack", default="")
+    p.add_argument("--value", action="append", default=[],
+                   help="name=quantity, repeat for every required input")
+    p.add_argument("--title", default="")
+    p.add_argument("--id", default=None)
+
     p = sub.add_parser("notebook",
                        help="save, re-run or read a chain of checked calculations")
     p.add_argument("project")
@@ -1055,6 +1064,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                        "record_id": record_id})
             else:
                 _emit({"items": brain.project_spec(args.project, kind=args.kind)})
+        elif args.command == "knowledge":
+            if not args.pack:
+                _emit({"packs": brain.knowledge_packs()})
+            elif not args.value:
+                _emit(brain.knowledge_pack(args.pack))
+            else:
+                values = {}
+                for item in args.value:
+                    key, _, value = item.partition("=")
+                    values[key.strip()] = value.strip()
+                _emit(brain.calculate_from_pack(args.project, args.pack, values,
+                                                title=args.title,
+                                                notebook_id=args.id))
+
         elif args.command == "notebook":
             if args.step:
                 _emit(brain.create_notebook(args.project, args.title,
