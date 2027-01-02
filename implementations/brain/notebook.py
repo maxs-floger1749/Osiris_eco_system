@@ -71,39 +71,42 @@ def _clean_steps(steps: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
     return cleaned
 
 
+def evaluate_steps(steps: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Fold every step in order, substituting earlier results by name."""
+    results: list[dict[str, Any]] = []
+    values: dict[str, str] = {}
+    for step in steps:
+        expression = step["expression"]
+
+        def substitute(match: re.Match[str], name: str = step["name"]) -> str:
+            key = match.group(1)
+            if key not in values:
+                raise NotebookError(
+                    f"step {name} refers to {key}, which is not"
+                    " defined above it")
+            return values[key]
+
+        resolved = _REFERENCE.sub(substitute, expression)
+        try:
+            quantity = evaluate(resolved)
+        except UnitError as exc:
+            raise NotebookError(f"step {step['name']}: {exc}") from exc
+        value = f"{quantity.value:g} {quantity.unit.symbol}".strip()
+        values[step["name"]] = value
+        results.append({"name": step["name"], "expression": expression,
+                        "resolved": resolved, "value": quantity.value,
+                        "unit": quantity.unit.symbol, "as_text": value,
+                        "note": step.get("note", "")})
+    return results
+
+
 class Notebook:
     """Build, store and re-run calculation notebooks."""
 
     def __init__(self, store: BrainStore) -> None:
         self.store = store
 
-    def evaluate(self, steps: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-        """Fold every step in order, substituting earlier results by name."""
-        results: list[dict[str, Any]] = []
-        values: dict[str, str] = {}
-        for step in steps:
-            expression = step["expression"]
-
-            def substitute(match: re.Match[str]) -> str:
-                key = match.group(1)
-                if key not in values:
-                    raise NotebookError(
-                        f"step {step['name']} refers to {key}, which is not"
-                        " defined above it")
-                return values[key]
-
-            resolved = _REFERENCE.sub(substitute, expression)
-            try:
-                quantity = evaluate(resolved)
-            except UnitError as exc:
-                raise NotebookError(f"step {step['name']}: {exc}") from exc
-            value = f"{quantity.value:g} {quantity.unit.symbol}".strip()
-            values[step["name"]] = value
-            results.append({"name": step["name"], "expression": expression,
-                            "resolved": resolved, "value": quantity.value,
-                            "unit": quantity.unit.symbol, "as_text": value,
-                            "note": step.get("note", "")})
-        return results
+    evaluate = staticmethod(evaluate_steps)
 
     def create(self, project_id: str, title: Any, steps: Sequence[Mapping[str, Any]],
                notebook_id: str | None = None) -> dict[str, Any]:

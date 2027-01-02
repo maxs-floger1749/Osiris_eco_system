@@ -163,6 +163,60 @@ PACKS: dict[str, dict[str, Any]] = {
 }
 
 
+def steps_for(pack_name: str, values: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate values against a pack and return its steps, without a store.
+
+    Shared by the notebook path and the simulation adapter so that a solver run
+    and a saved notebook can never disagree about what a pack means.
+    """
+    pack = PACKS.get(str(pack_name))
+    if pack is None:
+        raise KnowledgeError(f"unknown pack {pack_name!r}; known packs: "
+                             + ", ".join(sorted(PACKS)))
+    derived = {formula["key"] for formula in pack["formulas"]}
+    needed: list[str] = []
+    for formula in pack["formulas"]:
+        for key in _REFERENCE.findall(formula["expression"]):
+            if key not in needed and key not in derived:
+                needed.append(key)
+    provided = {str(key): str(value).strip() for key, value in values.items()}
+    missing = [key for key in needed if not provided.get(key)]
+    if missing:
+        raise KnowledgeError(
+            f"pack {pack_name} needs {', '.join(missing)}; "
+            f"required inputs are {', '.join(needed)}")
+    computed = sorted(set(provided) & derived)
+    if computed:
+        raise KnowledgeError(
+            f"pack {pack_name} computes {', '.join(computed)} itself; pass its "
+            "inputs instead of the result")
+    unused = sorted(set(provided) - set(needed))
+    if unused:
+        raise KnowledgeError(
+            f"pack {pack_name} does not use {', '.join(unused)}; an ignored "
+            "value would be a wrong answer")
+    expected = pack.get("inputs", {})
+    for key, value in provided.items():
+        if not value or key not in expected:
+            continue
+        try:
+            given = parse_quantity(value).canonical()
+            wanted = parse_quantity(f"1 {expected[key]}").canonical()
+        except UnitError as exc:
+            raise KnowledgeError(f"{key}: {exc}") from exc
+        if given.unit.dimension != wanted.unit.dimension:
+            raise KnowledgeError(
+                f"{key} must be a {expected[key]} quantity, got"
+                f" {given.unit.symbol}")
+    steps = [{"name": key, "expression": provided[key], "note": "вход"}
+             for key in needed]
+    steps += [{"name": formula["key"], "expression": formula["expression"],
+               "note": formula["title"]} for formula in pack["formulas"]]
+    return {"pack": pack_name, "pack_spec": pack, "steps": steps,
+            "required": needed, "values": provided,
+            "formula_keys": [formula["key"] for formula in pack["formulas"]]}
+
+
 class Knowledge:
     """List formula packs and turn one into a checked notebook."""
 
@@ -197,59 +251,9 @@ class Knowledge:
     def computed(self, name: str) -> list[str]:
         return [formula["key"] for formula in self.pack(name)["formulas"]]
 
-    def check_dimensions(self, name: str, values: Mapping[str, Any]) -> None:
-        """Refuse a value whose dimension is not the one the pack expects.
-
-        The arithmetic engine only checks that operations are consistent, so it
-        would happily multiply 2 m by 9.81 m/s^2 and call the result a force.
-        The pack knows what each input means, so it checks that here.
-        """
-        expected = self.pack(name).get("inputs", {})
-        for key, value in values.items():
-            unit = expected.get(key)
-            if unit is None:
-                continue
-            try:
-                given = parse_quantity(str(value)).canonical()
-                wanted = parse_quantity(f"1 {unit}").canonical()
-            except UnitError as exc:
-                raise KnowledgeError(f"{key}: {exc}") from exc
-            if given.unit.dimension != wanted.unit.dimension:
-                raise KnowledgeError(
-                    f"{key} must be a {unit} quantity, got {given.unit.symbol}")
-        return None
-
     def steps(self, name: str, values: Mapping[str, Any]) -> list[dict[str, str]]:
         """Fill every formula from the given values, refusing what is missing."""
-        pack = self.pack(name)
-        provided = {str(key): str(value).strip() for key, value in values.items()}
-        needed = self.required_inputs(name)
-        missing = [key for key in needed if not provided.get(key)]
-        if missing:
-            raise KnowledgeError(
-                f"pack {name} needs {', '.join(missing)}; "
-                f"required inputs are {', '.join(needed)}")
-        computed = set(self.computed(name))
-        overridden = sorted(set(provided) & computed)
-        if overridden:
-            raise KnowledgeError(
-                f"pack {name} computes {', '.join(overridden)} itself; pass its "
-                "inputs instead of the result")
-        unused = sorted(set(provided) - set(needed))
-        if unused:
-            raise KnowledgeError(
-                f"pack {name} does not use {', '.join(unused)}; an ignored "
-                "value would be a wrong answer")
-        self.check_dimensions(name, {key: value for key, value in provided.items()
-                                     if value})
-        steps = []
-        for formula in pack["formulas"]:
-            steps.append({
-                "name": formula["key"],
-                "expression": formula["expression"],
-                "note": formula["title"],
-            })
-        return steps
+        return steps_for(name, values)["steps"]
 
     def create_notebook(self, project_id: str, name: str, values: Mapping[str, Any],
                         title: str = "", notebook_id: str | None = None
@@ -257,19 +261,18 @@ class Knowledge:
         """Build a notebook from the pack, with the caller's values as inputs."""
         self.store.get_project(project_id)
         pack = self.pack(name)
-        provided = {str(key): str(value).strip() for key, value in values.items()}
-        steps = self.steps(name, provided)
-        inputs = [{"name": key, "expression": provided[key],
-                   "note": "вход" } for key in self.required_inputs(name)]
+        prepared = steps_for(name, values)
+        steps = prepared["steps"]
+        provided = prepared["values"]
         identifier = notebook_id or f"{name}-расчёт"
         document_title = (title or f"{pack['title']}: расчёт").strip()
         try:
-            saved = self.notebook.create(project_id, document_title,
-                                         inputs + steps, identifier)
+            saved = self.notebook.create(project_id, document_title, steps,
+                                         identifier)
         except NotebookError as exc:
             raise KnowledgeError(f"pack {name}: {exc}") from exc
         self.store.log_event(project_id, "knowledge_pack_used", {
             "pack": name, "notebook_id": saved["notebook_id"],
             "formulas": len(steps), "inputs": list(provided)})
-        return {**saved, "pack": name, "formula_keys": [s["name"] for s in steps],
+        return {**saved, "pack": name, "formula_keys": prepared["formula_keys"],
                 "pack_limits": pack["limits"]}

@@ -389,8 +389,57 @@ class CompareAdapter:
         )
 
 
+class PackAdapter:
+    """A knowledge pack as a solver: declared inputs in, checked outputs out.
+
+    The pack owns the formulas, their assumptions and their validity notes; this
+    adapter only makes a pack runnable inside a simulation. It calls the same
+    validation and the same step evaluation as a saved notebook, so a solver run
+    and a notebook cannot disagree about what a pack means.
+    """
+
+    name = "pack"
+    version = "1"
+    required = ("pack", "values")
+    optional = ()
+
+    def run(self, parameters: dict[str, Any]) -> SimulationResult:
+        from .knowledge import KnowledgeError, steps_for
+        from .notebook import NotebookError, evaluate_steps
+
+        params = _check_parameters(self.name, parameters, self.required,
+                                   self.optional)
+        pack_name = str(params["pack"] or "").strip()
+        values = params["values"]
+        if not isinstance(values, dict):
+            raise SimulationError("pack values must be an object of quantities")
+        try:
+            prepared = steps_for(pack_name, values)
+            results = evaluate_steps(prepared["steps"])
+        except (KnowledgeError, NotebookError) as exc:
+            raise SimulationError(str(exc)) from exc
+        pack = prepared["pack_spec"]
+        outputs: dict[str, Any] = {}
+        for item in results:
+            outputs[item["name"]] = {"value": round(item["value"], 12),
+                                     "unit": item["unit"],
+                                     "as_text": item["as_text"],
+                                     "expression": item["expression"]}
+        validity = [{"formula": formula["key"], "validity": formula["validity"],
+                     "assumptions": list(formula["assumptions"])}
+                    for formula in pack["formulas"]]
+        return SimulationResult(
+            adapter=self.name, version=self.version,
+            parameters={"pack": pack_name, "values": prepared["values"]},
+            outputs=outputs,
+            assumptions=(f"формулы пака {pack_name} применимы в своих границах",),
+            limitations=(pack["limits"],),
+            evidence=({"kind": "pack", "pack": pack_name,
+                       "title": pack["title"], "validity": validity},))
+
+
 BUILTIN_ADAPTERS = (UnitsAdapter(), BudgetAdapter(), ScheduleAdapter(),
-                    CompareAdapter())
+                    CompareAdapter(), PackAdapter())
 
 
 class SimulationLab:

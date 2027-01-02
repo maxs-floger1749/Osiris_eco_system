@@ -421,6 +421,94 @@ class CostModelTestCase(unittest.TestCase):
             self._run(revenue_per_task=-1)
 
 
+class PackSolverTestCase(unittest.TestCase):
+    """A knowledge pack runs as a solver, with the pack's own validity notes."""
+
+    VALUES = {"mass": "2 kg", "gravity": "9.81 m/s^2",
+              "acceleration": "3 m/s^2", "distance": "0.4 m",
+              "time": "2 s", "area": "0.01 m^2"}
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "brain.db"
+        self.brain = support.make_brain(self.db)
+        self.brain.ensure_project("arm", "Arm")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_the_pack_adapter_is_listed(self):
+        names = [item["name"] for item in self.brain.simulation_adapters()]
+        self.assertIn("pack", names)
+
+    def test_a_pack_produces_checked_outputs(self):
+        run = self.brain.run_simulation("arm", "pack", {
+            "pack": "mechanics", "values": self.VALUES})
+        outputs = {key: item["as_text"] for key, item in run["outputs"].items()}
+        self.assertEqual(outputs["weight"], "19.62 N")
+        self.assertEqual(outputs["work"], "2.4 J")
+        self.assertEqual(outputs["power"], "1.2 W")
+        self.assertEqual(run["adapter"], "pack")
+        self.assertEqual(run["schema_version"], SCHEMA_VERSION)
+        self.assertTrue(run["limitations"][0])
+        evidence = run["evidence"][0]
+        self.assertEqual(evidence["kind"], "pack")
+        self.assertEqual(len(evidence["validity"]), 7)
+        self.assertTrue(evidence["validity"][0]["validity"])
+
+    def test_a_pack_run_replays_to_the_same_numbers(self):
+        run = self.brain.run_simulation("arm", "pack", {
+            "pack": "electronics",
+            "values": {"voltage": "12 V", "current": "0.5 A", "time": "2 s"}})
+        replay = self.brain.replay_simulation("arm", run["run_id"])
+        self.assertTrue(replay["comparable"])
+        self.assertTrue(replay["matches"], replay)
+        self.assertEqual(replay["outputs"]["power"]["as_text"], "6 W")
+
+    def test_an_unknown_pack_is_refused_with_the_known_ones(self):
+        with self.assertRaises(SimulationError) as caught:
+            self.brain.run_simulation("arm", "pack",
+                                      {"pack": "astrology", "values": {}})
+        self.assertIn("mechanics", str(caught.exception))
+
+    def test_a_missing_input_is_refused(self):
+        with self.assertRaises(SimulationError) as caught:
+            self.brain.run_simulation("arm", "pack", {
+                "pack": "mechanics", "values": {"mass": "2 kg"}})
+        self.assertIn("gravity", str(caught.exception))
+
+    def test_a_wrong_dimension_is_refused(self):
+        values = dict(self.VALUES, mass="2 m")
+        with self.assertRaises(SimulationError) as caught:
+            self.brain.run_simulation("arm", "pack", {
+                "pack": "mechanics", "values": values})
+        self.assertIn("mass must be a kg quantity", str(caught.exception))
+
+    def test_values_must_be_an_object(self):
+        with self.assertRaises(SimulationError) as caught:
+            self.brain.run_simulation("arm", "pack", {
+                "pack": "mechanics", "values": "mass=2 kg"})
+        self.assertIn("object of quantities", str(caught.exception))
+
+    def test_a_refused_run_is_not_recorded(self):
+        with self.assertRaises(SimulationError):
+            self.brain.run_simulation("arm", "pack",
+                                      {"pack": "astrology", "values": {}})
+        self.assertEqual(self.brain.simulation_runs("arm"), [])
+
+    def test_the_solver_and_the_notebook_agree(self):
+        run = self.brain.run_simulation("arm", "pack", {
+            "pack": "electronics",
+            "values": {"voltage": "12 V", "current": "0.5 A", "time": "2 s"}})
+        notebook = self.brain.calculate_from_pack(
+            "arm", "electronics",
+            {"voltage": "12 V", "current": "0.5 A", "time": "2 s"})
+        stored = {item["name"]: item["as_text"]
+                  for item in notebook["results"]}
+        for key, item in run["outputs"].items():
+            self.assertEqual(item["as_text"], stored[key], key)
+
+
 class SimulationCliTestCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
