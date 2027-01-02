@@ -8,7 +8,7 @@ wrong?" and a text exposition format — so there is no second source of truth.
 from __future__ import annotations
 
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Iterable
 
 TEXT_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
@@ -253,6 +253,104 @@ def overview(brain: Any, project_id: str, *, budget: float | None = None,
         "fitness": fitness,
         "providers": metrics["provider_health"],
         "attention": attention,
+    }
+
+
+def _per_currency(rows: Iterable[dict[str, Any]]) -> dict[str, dict[str, float]]:
+    """Money is summed inside a currency; different currencies never mix."""
+    totals: dict[str, dict[str, float]] = {}
+    for row in rows:
+        for item in row.get("money") or []:
+            code = str(item.get("currency") or "")
+            bucket = totals.setdefault(code, {"revenue": 0.0, "spend": 0.0})
+            bucket["revenue"] = round(
+                bucket["revenue"] + float(item.get("revenue") or 0.0), 2)
+            bucket["spend"] = round(
+                bucket["spend"] + float(item.get("spend_total") or 0.0), 2)
+    return {code: {**bucket, "net": round(bucket["revenue"] - bucket["spend"], 2)}
+            for code, bucket in sorted(totals.items())}
+
+
+def _activity(store: Any, *, days: int, moment: float) -> dict[str, Any]:
+    """How much happened each day, from the append-only log itself."""
+    day = 86400
+    start = moment - days * day
+    buckets: dict[str, dict[str, int]] = {}
+    for event in store.audit_events():
+        stamp = float(event.get("timestamp") or 0.0)
+        if stamp < start:
+            continue
+        key = datetime.fromtimestamp(stamp, timezone.utc).strftime("%Y-%m-%d")
+        bucket = buckets.setdefault(key, {})
+        kind = str(event.get("event_type", ""))
+        bucket[kind] = bucket.get(kind, 0) + 1
+    series = [{"day": key, "count": sum(kinds.values()), "types": kinds}
+              for key, kinds in sorted(buckets.items())]
+    since = datetime.fromtimestamp(start, timezone.utc).strftime("%Y-%m-%d")
+    return {"days": days, "since": since, "series": series,
+            "total": sum(item["count"] for item in series)}
+
+
+def dashboard(brain: Any, projects: Iterable[str] | None = None, *,
+              budget: float | None = None, currency: str = "RUB",
+              days: int = 365, history_days: int = 7,
+              now: float | None = None) -> dict[str, Any]:
+    """The fleet view: every project's condensed state plus the shared history.
+
+    It reads what the modules already own and stores nothing; money is summed
+    inside a currency only, and personal data stays out of the fleet view
+    entirely - a dashboard is the wrong place to read someone's health.
+    """
+    moment = time.time() if now is None else float(now)
+    rows: list[dict[str, Any]] = []
+    attention: list[dict[str, Any]] = []
+    for project_id in _projects(brain, projects):
+        view = overview(brain, project_id, budget=budget, currency=currency,
+                        days=days, now=moment)
+        rows.append({
+            "project_id": project_id,
+            "paused": view["paused"],
+            "queue": view["queue"]["counts"],
+            "tasks_total": view["queue"]["total"],
+            "pending_approvals": view["approvals"]["pending"],
+            "oldest_approval_seconds": view["approvals"]["oldest_pending_sec"],
+            "audit_chain_valid": view["audit"]["chain_valid"],
+            "money": view["money"]["currencies"],
+            "budget_remaining": view["budget"].get("remaining"),
+            "over_budget": bool(view["budget"].get("over_budget")),
+            "ontology_objects": view["ontology"]["objects"],
+            "purgeable_rows": view["retention"]["purgeable_rows"],
+            "attention_count": len(view["attention"]),
+        })
+        attention.extend(view["attention"])
+    totals = {"queued": 0, "running": 0, "failed": 0, "blocked": 0,
+              "done": 0, "total": 0, "pending_approvals": 0,
+              "ontology_objects": 0, "purgeable_rows": 0}
+    for row in rows:
+        for key in ("queued", "running", "failed", "blocked", "done"):
+            totals[key] += int(row["queue"].get(key, 0) or 0)
+        totals["total"] += int(row["tasks_total"])
+        totals["pending_approvals"] += int(row["pending_approvals"])
+        totals["ontology_objects"] += int(row["ontology_objects"])
+        totals["purgeable_rows"] += int(row["purgeable_rows"])
+    return {
+        "generated_at": moment,
+        "projects": rows,
+        "fleet": {
+            "project_count": len(rows),
+            "tasks": totals,
+            "money": _per_currency(rows),
+            "over_budget": [row["project_id"] for row in rows
+                            if row["over_budget"]],
+            "broken_chains": [row["project_id"] for row in rows
+                              if not row["audit_chain_valid"]],
+            "paused": [row["project_id"] for row in rows if row["paused"]],
+        },
+        "history": _activity(brain.store, days=history_days, moment=moment),
+        "attention": attention,
+        "notes": ["персональные данные в обзор флота не попадают:"
+                  " для них есть отдельный согласованный доступ",
+                  "деньги суммируются только внутри одной валюты"],
     }
 
 

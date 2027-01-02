@@ -552,6 +552,30 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(body["archive"]["total"], 1)
         self.assertTrue(Path(body["archive"]["file"]).exists())
 
+    def test_dashboard_covers_the_fleet_and_keeps_currencies_apart(self):
+        for project in ("alpha", "beta"):
+            self.client.post("/projects", headers=HEADERS,
+                             json={"project_id": project, "name": project})
+        self.brain.record_money("alpha", "expense", 50)
+        self.brain.record_money("beta", "expense", 70, currency="USD")
+        response = self.client.get("/dashboard", headers=HEADERS)
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["fleet"]["project_count"], 2)
+        self.assertEqual(body["fleet"]["money"]["RUB"]["spend"], 50.0)
+        self.assertEqual(body["fleet"]["money"]["USD"]["spend"], 70.0)
+        self.assertGreater(body["history"]["total"], 0)
+
+    def test_dashboard_accepts_a_project_subset(self):
+        for project in ("alpha", "beta"):
+            self.client.post("/projects", headers=HEADERS,
+                             json={"project_id": project, "name": project})
+        response = self.client.get("/dashboard", headers=HEADERS,
+                                   params={"projects": "beta"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([row["project_id"] for row in response.json()["projects"]],
+                         ["beta"])
+
     def test_task_export_returns_evidence_for_one_task(self):
         self.client.post("/projects", headers=HEADERS,
                          json={"project_id": "lab", "name": "Lab"})

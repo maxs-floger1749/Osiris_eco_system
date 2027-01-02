@@ -678,6 +678,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--by", default="operator")
     p.add_argument("--evidence", default="")
 
+    p = sub.add_parser("dashboard",
+                       help="the whole fleet: per-project state, history and"
+                            " every attention item in one view")
+    p.add_argument("--projects", default="",
+                   help="comma separated; every registered project by default")
+    p.add_argument("--budget", type=float, default=None)
+    p.add_argument("--currency", default="RUB")
+    p.add_argument("--history-days", type=int, default=7)
     p = sub.add_parser("overview",
                        help="one project's queue, approvals, money, ontology,"
                             " retention and consent in a single view")
@@ -1805,6 +1813,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit({"claims": brain.list_claims(args.project, kind=args.kind
                                                    if args.kind else None),
                        "summary": brain.claim_summary(args.project)})
+        elif args.command == "dashboard":
+            chosen = [item.strip() for item in args.projects.split(",")
+                      if item.strip()] or None
+            _emit(monitoring.dashboard(brain, chosen, budget=args.budget,
+                                       currency=args.currency,
+                                       history_days=args.history_days))
         elif args.command == "overview":
             _emit(monitoring.overview(brain, args.project, budget=args.budget,
                                       currency=args.currency, days=args.days))

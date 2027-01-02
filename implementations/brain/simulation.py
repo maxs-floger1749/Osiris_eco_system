@@ -31,7 +31,7 @@ from .backup import BackupError, create_backup, restore_backup, verify_backup
 from .benchmark import DEFAULT_TASKS, run_benchmark
 from .catalog import ASSESSMENT_WEIGHTS, Capability
 from .companion import CompanionError, MedicalBoundaryError
-from .monitoring import overview
+from .monitoring import dashboard, overview
 from .config import BrainConfig, ProviderSpec
 from .economics import affordable_tasks, compare_providers, estimate_plan, project_budget
 from .orchestrator import BrainCore
@@ -2736,6 +2736,38 @@ def scenario_task_evidence(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_fleet_dashboard(tmp: Path) -> ScenarioResult:
+    """Two projects, one history, and money that refuses to be added up."""
+    result = ScenarioResult("fleet_dashboard")
+    brain = _brain(tmp / "fleet.db")
+    brain.ensure_project("alpha", "Alpha")
+    brain.ensure_project("beta", "Beta")
+    brain.record_money("alpha", "expense", 50)
+    brain.record_money("beta", "expense", 70, currency="USD")
+    brain.store.add_task("alpha", "t-1", "analysis", "One", {})
+    brain.pause("operator check")
+    view = dashboard(brain, budget=10)
+    result.facts["view"] = view
+    result.add("both_projects_are_in_the_fleet",
+               [row["project_id"] for row in view["projects"]]
+               == ["alpha", "beta"])
+    result.add("rubles_and_dollars_are_not_added_together",
+               view["fleet"]["money"]["RUB"]["spend"] == 50.0
+               and view["fleet"]["money"]["USD"]["spend"] == 70.0)
+    result.add("only_the_project_that_overspent_is_named",
+               view["fleet"]["over_budget"] == ["alpha"])
+    result.add("a_paused_brain_is_visible_for_every_project",
+               view["fleet"]["paused"] == ["alpha", "beta"]
+               and "brain_paused" in [item["name"]
+                                      for item in view["attention"]])
+    result.add("the_history_counts_the_events_of_the_period",
+               view["history"]["total"] > 0
+               and view["history"]["series"][0]["count"] > 0)
+    result.add("the_fleet_view_says_personal_data_stays_out",
+               any("персональные данные" in note for note in view["notes"]))
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -2777,6 +2809,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "retention_archive": scenario_retention_archive,
     "system_overview": scenario_system_overview,
     "task_evidence": scenario_task_evidence,
+    "fleet_dashboard": scenario_fleet_dashboard,
 }
 
 

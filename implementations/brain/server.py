@@ -994,6 +994,21 @@ def money_entry(request: MoneyEntryRequest,
         raise _translate(exc) from exc
 
 
+@app.get("/dashboard")
+def dashboard(projects: str = Query(default=""),
+              budget: float | None = Query(default=None, ge=0),
+              currency: str = Query(default="RUB", min_length=1, max_length=8),
+              history_days: int = Query(default=7, ge=1, le=365),
+              brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    chosen = [item.strip() for item in projects.split(",") if item.strip()]
+    try:
+        return monitoring.dashboard(brain, chosen or None, budget=budget,
+                                    currency=currency,
+                                    history_days=history_days)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
 @app.get("/overview")
 def overview(project_id: str = Query(...),
              budget: float | None = Query(default=None, ge=0),
