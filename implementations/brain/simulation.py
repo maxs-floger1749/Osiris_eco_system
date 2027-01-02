@@ -2481,6 +2481,51 @@ def scenario_companion_import(tmp: Path) -> ScenarioResult:
     return result
 
 
+def scenario_money_ledger(tmp: Path) -> ScenarioResult:
+    """Bookkeeping adds what was booked and refuses to add different currencies."""
+    result = ScenarioResult("money_ledger")
+    brain = _brain(tmp / "money.db")
+    brain.ensure_project("shop", "Shop")
+    brain.ensure_project("other", "Other")
+    brain.record_money("shop", "revenue", 1000, occurred="2026-12-01T10:00:00Z")
+    brain.record_money("shop", "expense", 200.5, occurred="2026-12-02T10:00:00Z")
+    brain.record_money("shop", "infrastructure", 49.5,
+                       occurred="2026-12-03T10:00:00Z")
+    brain.record_money("other", "revenue", 5000)
+    statement = brain.money_statement("shop")
+    totals = statement["currencies"][0]
+    result.facts.update({"statement": statement, "totals": totals})
+    result.add("kinds_are_added_separately",
+               totals["expense"] == 200.5 and totals["infrastructure"] == 49.5)
+    result.add("net_is_revenue_minus_spend", totals["net"] == 750.0)
+    result.add("margin_is_reported", totals["margin_percent"] == 75.0)
+    result.add("projects_are_isolated",
+               len(brain.money.entries("shop")) == 3
+               and len(brain.money.entries("other")) == 1)
+    result.add("statement_says_it_is_not_a_payment",
+               "деньги не двигаются" in statement["text"])
+    result.add("measured_spend_stays_separate",
+               "measured_model_spend" in statement
+               and "metered" in statement["measured_model_spend"]["basis"])
+    brain.record_money("shop", "revenue", 10, currency="USD")
+    mixed = brain.money_statement("shop")
+    result.facts["mixed"] = mixed["currencies"]
+    result.add("currencies_are_not_added_together",
+               mixed["currencies_mixed"]
+               and [item["currency"] for item in mixed["currencies"]]
+               == ["RUB", "USD"])
+    rejected = ""
+    try:
+        brain.record_money("shop", "expense", -1)
+    except Exception as exc:
+        rejected = str(exc)
+    result.add("negative_amounts_are_refused", "greater than zero" in rejected)
+    events = [event for event in brain.store.audit_events("shop")
+              if event["event_type"] == "money_recorded"]
+    result.add("bookings_are_in_the_event_log", len(events) == 4)
+    return result
+
+
 SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "greenfield": scenario_greenfield,
     "diamond_parallel": scenario_diamond_parallel,
@@ -2517,6 +2562,7 @@ SCENARIOS: dict[str, Callable[[Path], ScenarioResult]] = {
     "cross_project_delivery": scenario_cross_project_delivery,
     "heat_and_flow": scenario_heat_and_flow,
     "companion_import": scenario_companion_import,
+    "money_ledger": scenario_money_ledger,
 }
 
 

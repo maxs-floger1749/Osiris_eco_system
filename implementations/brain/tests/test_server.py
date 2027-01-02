@@ -532,6 +532,29 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(payload["stale_sources"], [])
         self.assertIn("## Выводы", payload["text"])
 
+    def test_money_entries_are_booked_and_summarised(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "shop", "name": "Shop"})
+        for payload in ({"kind": "revenue", "amount": 1000},
+                        {"kind": "expense", "amount": 250}):
+            response = self.client.post("/money/entries", headers=HEADERS,
+                                        json={"project_id": "shop", **payload})
+            self.assertEqual(response.status_code, 200, response.text)
+        statement = self.client.get("/money/statement", headers=HEADERS,
+                                    params={"project_id": "shop"})
+        self.assertEqual(statement.status_code, 200, statement.text)
+        body = statement.json()
+        self.assertEqual(body["currencies"][0]["net"], 750.0)
+        self.assertIn("деньги не двигаются", body["text"])
+
+    def test_a_negative_amount_is_rejected_over_http(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "shop", "name": "Shop"})
+        response = self.client.post("/money/entries", headers=HEADERS,
+                                    json={"project_id": "shop",
+                                          "kind": "expense", "amount": -5})
+        self.assertEqual(response.status_code, 400, response.text)
+
     def test_retention_plan_lists_what_is_protected(self):
         self.client.post("/projects", headers=HEADERS,
                          json={"project_id": "lab", "name": "Lab"})

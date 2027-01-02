@@ -973,6 +973,35 @@ def eva_import(request: EvaImportRequest,
         raise _translate(exc) from exc
 
 
+class MoneyEntryRequest(BaseModel):
+    project_id: str
+    kind: str
+    amount: float
+    currency: str = "RUB"
+    note: str = ""
+    occurred: str = ""
+
+
+@app.post("/money/entries")
+def money_entry(request: MoneyEntryRequest,
+                brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.record_money(request.project_id, request.kind,
+                                  request.amount, currency=request.currency,
+                                  note=request.note, occurred=request.occurred)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.get("/money/statement")
+def money_statement(project_id: str = Query(...), since: str = Query(default=""),
+                    brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.money_statement(project_id, since=since)
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
 @app.get("/retention/policies")
 def retention_policies(brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
     return brain.retention_policies()

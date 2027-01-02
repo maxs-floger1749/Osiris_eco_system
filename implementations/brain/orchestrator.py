@@ -41,6 +41,7 @@ from .plan import Plan, Planner
 from .report import clarification_questions, deliverable, progress_report
 from .proposals import ProposalDesk
 from .research import ResearchDesk, render_analyst_brief
+from .money import MoneyLedger, render_statement
 from .retention import Retention
 from .sim_scenarios import ScenarioRunner
 from .spec import SpecWorkshop
@@ -169,6 +170,8 @@ class BrainCore:
         self.companion = CompanionDesk(self.config.sqlite_path, store=self.store)
         self.companion.init()
         self.retention = Retention(self.store, companion=self.companion)
+        self.money = MoneyLedger(self.config.sqlite_path)
+        self.money.init()
         self.catalog = Catalog(self.config.sqlite_path)
         self.catalog.init()
         self.tools = ToolRegistry(self.config.sqlite_path)
@@ -902,6 +905,34 @@ class BrainCore:
                 quality=str(observation.get("quality") or ""),
                 note=str(observation.get("note") or ""))
         return self.companion.record_observation(project_id, observation)
+
+    def record_money(self, project_id: str, kind: str, amount: Any, *,
+                     currency: str = "RUB", note: str = "",
+                     occurred: str = "") -> dict[str, Any]:
+        """Book revenue, an expense or an infrastructure cost; no money moves."""
+        self.store.get_project(project_id)
+        entry = self.money.record(project_id, kind, amount, currency=currency,
+                                  note=note, occurred=occurred)
+        self.store.log_event(project_id, "money_recorded",
+                             {"kind": entry["kind"], "currency": entry["currency"],
+                              "amount": entry["amount"]})
+        return entry
+
+    def money_statement(self, project_id: str, *, since: str = "") -> dict[str, Any]:
+        self.store.get_project(project_id)
+        statement = self.money.statement(project_id, since=since)
+        usage = self.store.usage_summary(project_id)
+        statement["measured_model_spend"] = {
+            "requests": usage["requests"], "tokens": usage["tokens"],
+            "cost": round(usage["cost"], 6),
+            "basis": "metered by the router, not entered by hand"}
+        statement["text"] = render_statement(statement)
+        return statement
+
+    def delete_money_entries(self, project_id: str, *,
+                             confirm: bool = False) -> dict[str, Any]:
+        self.store.get_project(project_id)
+        return self.money.delete_project_entries(project_id, confirm=confirm)
 
     def retention_plan(self, project_id: str, days: int = 365) -> dict[str, Any]:
         """Show what may age out and what may never age out."""

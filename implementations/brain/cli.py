@@ -453,6 +453,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--delete", action="store_true")
     p.add_argument("--confirm", action="store_true")
 
+    p = sub.add_parser("money", help="bookkeeping: revenue, expenses, statement")
+    p.add_argument("--project", default="")
+    p.add_argument("--revenue", type=float, default=None)
+    p.add_argument("--expense", type=float, default=None)
+    p.add_argument("--infrastructure", type=float, default=None)
+    p.add_argument("--currency", default="RUB")
+    p.add_argument("--note", default="")
+    p.add_argument("--at", default="", metavar="ISO8601")
+    p.add_argument("--since", default="")
+    p.add_argument("--statement", action="store_true")
+    p.add_argument("--delete", action="store_true")
+    p.add_argument("--confirm", action="store_true")
+
     p = sub.add_parser("retention",
                        help="what may age out, what may never age out")
     p.add_argument("--project", default="")
@@ -1290,6 +1303,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                        "scope": scope.to_dict() if scope else None})
         elif args.command == "resources":
             _emit(brain.resources().to_dict())
+        elif args.command == "money":
+            if not args.project:
+                raise ValueError("--project is required for money")
+            booked = [(kind, getattr(args, kind)) for kind in
+                      ("revenue", "expense", "infrastructure")
+                      if getattr(args, kind) is not None]
+            if args.delete:
+                _emit(brain.delete_money_entries(args.project,
+                                                 confirm=args.confirm))
+            elif booked:
+                _emit({"project_id": args.project, "entries": [
+                    brain.record_money(args.project, kind, amount,
+                                       currency=args.currency, note=args.note,
+                                       occurred=args.at)
+                    for kind, amount in booked]})
+            else:
+                _emit(brain.money_statement(args.project, since=args.since))
         elif args.command == "retention":
             if args.policies:
                 _emit(brain.retention_policies())
