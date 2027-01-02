@@ -1,0 +1,8 @@
+# Runtime dependencies for the HTTP boundary (core/brain/server.py).
+# The core brain modules (store, memory, plan, dispatch, verification, router)
+# use the Python standard library only.
+fastapi>=0.110
+uvicorn>=0.27
+
+# Test-only dependencies (installed separately in CI):
+#   pytest httpx

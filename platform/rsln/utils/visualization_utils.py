@@ -45,7 +45,7 @@ class DataVisualizer:
              plt.figure(figsize=(10, 6))
              if labels:
                 plt.bar(labels, data)
-else:
+             else:
                 plt.bar(range(len(data)), data)
              plt.xlabel("X")
              plt.ylabel("Y")

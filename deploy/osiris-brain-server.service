@@ -1,0 +1,48 @@
+[Unit]
+Description=OSIRIS Brain HTTP server (token-authenticated API)
+Documentation=file:/opt/osiris/deploy/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+# The process reports progress from its loop; a wedged loop is restarted.
+WatchdogSec=120
+User=osiris
+Group=osiris
+WorkingDirectory=/var/lib/osiris
+EnvironmentFile=/etc/osiris/brain.env
+Environment=OSIRIS_HOME=/var/lib/osiris
+# A client that cannot behave is throttled instead of spending the budget.
+Environment=OSIRIS_BRAIN_RATE_LIMIT_PER_MINUTE=600
+ExecStart=/usr/bin/python3 /opt/osiris/osiris-brain.pyz --db /var/lib/osiris/brain.db server --host 127.0.0.1 --port 8090
+Restart=on-failure
+RestartSec=5s
+# A crash loop must not hammer the database forever.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+TimeoutStopSec=30s
+KillSignal=SIGTERM
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/osiris
+# The token comes from EnvironmentFile, never from this unit.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=osiris-brain-server
+
+[Install]
+WantedBy=multi-user.target

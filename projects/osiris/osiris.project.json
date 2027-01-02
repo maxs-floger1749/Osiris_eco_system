@@ -1,0 +1,23 @@
+{
+  "contract_version": 1,
+  "name": "OSIRIS Ecosystem",
+  "domain": "osiris",
+  "repository": "https://github.com/maxs-floger1749/Osiris_eco_system",
+  "default_branch": "main",
+  "owner": "maxs-floger1749",
+  "license": "",
+  "integration": "external",
+  "permission_profile": "branch_write",
+  "allowed_paths": ["**"],
+  "build_commands": [],
+  "test_commands": [
+    "python -m unittest discover -s implementations/brain/tests -t implementations/brain/tests"
+  ],
+  "capabilities": ["brain.coordinate", "sync.entities", "memory.records"],
+  "policy": {
+    "denied_kinds": [],
+    "allowed_paths": ["**"],
+    "notes": "This repository. No LICENSE file is present yet, so the code is all rights reserved by default; adding a licence is an owner decision."
+  },
+  "notes": "Host of the Brain. Agent work happens on feature branches; the protected default branch is never a task target."
+}

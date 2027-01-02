@@ -1,0 +1,469 @@
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+import support  # noqa: E402
+from implementations.brain.simulation_adapters import (  # noqa: E402
+    REALITY_NOTICE, SCHEMA_VERSION, SimulationError, SimulationLab,
+    SimulationResult, UnitsAdapter)
+
+SCHEDULE = [
+    {"id": "design", "hours": 4},
+    {"id": "build", "hours": 6, "depends_on": ["design"]},
+    {"id": "docs", "hours": 2},
+]
+
+
+class SimulationLabTestCase(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "brain.db"
+        self.brain = support.make_brain(self.db)
+        self.brain.store.create_project("robotics", "Robotics")
+        self.brain.store.create_project("other", "Other")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    # ---------------------------------------------------------------- schedule
+    def test_the_critical_path_is_the_longest_chain(self):
+        run = self.brain.run_simulation("robotics", "schedule",
+                                        {"tasks": SCHEDULE, "parallel": 1})
+        self.assertEqual(run["outputs"]["critical_path_hours"], 10.0)
+        self.assertEqual(run["outputs"]["total_work_hours"], 12.0)
+        self.assertEqual(run["outputs"]["wall_clock_hours"], 12.0)
+        self.assertEqual(run["outputs"]["order"][0], "design")
+        self.assertEqual(run["outputs"]["start"]["build"], 4.0)
+
+    def test_two_lanes_shorten_the_wall_clock_to_the_chain(self):
+        serial = self.brain.run_simulation("robotics", "schedule",
+                                           {"tasks": SCHEDULE})
+        parallel = self.brain.run_simulation("robotics", "schedule",
+                                             {"tasks": SCHEDULE, "parallel": 2})
+        self.assertEqual(serial["outputs"]["wall_clock_hours"], 12.0)
+        self.assertEqual(parallel["outputs"]["wall_clock_hours"], 10.0)
+        self.assertLess(parallel["outputs"]["wall_clock_hours"],
+                        serial["outputs"]["wall_clock_hours"])
+        wide = self.brain.run_simulation("robotics", "schedule",
+                                         {"tasks": SCHEDULE, "parallel": 3})
+        self.assertEqual(wide["outputs"]["wall_clock_hours"], 10.0)
+        # The chain, not the lanes, is the limit here.
+        self.assertEqual(wide["outputs"]["critical_path_hours"], 10.0)
+
+    def test_a_dependency_cycle_is_refused(self):
+        cyclic = [{"id": "a", "hours": 1, "depends_on": ["b"]},
+                  {"id": "b", "hours": 1, "depends_on": ["a"]}]
+        with self.assertRaises(SimulationError) as caught:
+            self.brain.run_simulation("robotics", "schedule", {"tasks": cyclic})
+        self.assertIn("cycle", str(caught.exception))
+        self.assertEqual(self.brain.simulation_runs("robotics"), [])
+
+    def test_a_broken_schedule_is_refused(self):
+        cases = (
+            {"tasks": []},
+            {"tasks": [{"hours": 1}]},
+            {"tasks": [{"id": "a", "hours": 1, "depends_on": ["missing"]}]},
+            {"tasks": [{"id": "a", "hours": 1, "depends_on": ["a"]}]},
+            {"tasks": [{"id": "a", "hours": 1}, {"id": "a", "hours": 2}]},
+            {"tasks": [{"id": "a", "hours": -1}]},
+            {"tasks": [{"id": "a", "hours": "soon"}]},
+            {"tasks": [{"id": "a", "hours": 1}], "parallel": 0},
+        )
+        for parameters in cases:
+            with self.assertRaises(SimulationError, msg=str(parameters)):
+                self.brain.run_simulation("robotics", "schedule", parameters)
+
+    # ------------------------------------------------------------------ budget
+    def test_the_budget_model_adds_model_and_labour_cost(self):
+        run = self.brain.run_simulation("robotics", "budget", {
+            "tasks": 10, "tokens_per_task": 2000, "price_per_1k_tokens": 0.5,
+            "hours_per_task": 0.5, "hourly_rate": 40})
+        outputs = run["outputs"]
+        self.assertEqual(outputs["total_tokens"], 20000.0)
+        self.assertAlmostEqual(outputs["model_cost"], 10.0)
+        self.assertAlmostEqual(outputs["labour_cost"], 200.0)
+        self.assertAlmostEqual(outputs["total_cost"], 210.0)
+        self.assertAlmostEqual(outputs["cost_per_task"], 21.0)
+
+    def test_a_negative_budget_parameter_is_refused(self):
+        with self.assertRaises(SimulationError):
+            self.brain.run_simulation("robotics", "budget", {
+                "tasks": -1, "tokens_per_task": 1, "price_per_1k_tokens": 1})
+
+    def test_an_ignored_parameter_is_refused_rather_than_dropped(self):
+        with self.assertRaises(SimulationError) as caught:
+            self.brain.run_simulation("robotics", "budget", {
+                "tasks": 1, "tokens_per_task": 1, "price_per_1k_tokens": 1,
+                "discount": 0.5})
+        self.assertIn("discount", str(caught.exception))
+        with self.assertRaises(SimulationError):
+            self.brain.run_simulation("robotics", "schedule", {})
+
+    def test_an_unknown_adapter_is_refused(self):
+        with self.assertRaises(SimulationError) as caught:
+            self.brain.run_simulation("robotics", "orbital", {})
+        self.assertIn("unknown adapter", str(caught.exception))
+
+    # ------------------------------------------------------------------- units
+    def test_the_units_adapter_recomputes_the_expression(self):
+        run = self.brain.run_simulation("robotics", "units", {
+            "expression": "10 kg * 9.81 m/s^2", "value": "98.1 N"})
+        self.assertAlmostEqual(run["outputs"]["value"], 98.1, places=6)
+        self.assertEqual(run["outputs"]["unit"], "N")
+        with self.assertRaises(SimulationError):
+            self.brain.run_simulation("robotics", "units", {
+                "expression": "1 m + 1 s", "value": "2 m"})
+
+    # ------------------------------------------------------- runs and replay
+    def test_a_run_is_persisted_with_its_model_version_and_limits(self):
+        run = self.brain.run_simulation("robotics", "schedule", {"tasks": SCHEDULE})
+        self.assertTrue(run["run_id"].startswith("run-"))
+        self.assertEqual(run["schema_version"], SCHEMA_VERSION)
+        self.assertEqual(run["notice"], REALITY_NOTICE)
+        self.assertTrue(run["assumptions"])
+        self.assertTrue(run["limitations"])
+        stored = self.brain.store.get_simulation_run("robotics", run["run_id"])
+        self.assertEqual(stored["adapter"], "schedule")
+        self.assertEqual(stored["adapter_version"], "1")
+        self.assertEqual(stored["parameters"]["tasks"], SCHEDULE)
+        self.assertEqual(stored["outputs"], run["outputs"])
+        self.assertEqual(stored["schema_version"], SCHEMA_VERSION)
+
+    def test_a_replay_of_an_unchanged_model_matches(self):
+        run = self.brain.run_simulation("robotics", "schedule", {"tasks": SCHEDULE})
+        replay = self.brain.replay_simulation("robotics", run["run_id"])
+        self.assertTrue(replay["comparable"])
+        self.assertTrue(replay["matches"])
+        self.assertEqual(replay["drift"], [])
+
+    def test_a_replay_against_a_newer_model_is_not_reported_as_a_match(self):
+        run = self.brain.run_simulation("robotics", "schedule", {"tasks": SCHEDULE})
+
+        class ScheduleV2:
+            name = "schedule"
+            version = "2"
+            required = ("tasks",)
+            optional = ("parallel",)
+
+            def run(self, parameters):
+                return SimulationResult(
+                    adapter=self.name, version=self.version,
+                    parameters=parameters, outputs={"wall_clock_hours": 99.0})
+
+        lab = SimulationLab(self.brain.store, adapters=(ScheduleV2(),))
+        self.brain.simlab = lab
+        replay = self.brain.replay_simulation("robotics", run["run_id"])
+        self.assertFalse(replay["comparable"])
+        self.assertFalse(replay["matches"])
+        self.assertEqual(replay["recorded_version"], "1")
+        self.assertEqual(replay["current_version"], "2")
+        self.assertIn("wall_clock_hours", replay["drift"])
+
+    def test_replay_and_runs_are_project_scoped(self):
+        run = self.brain.run_simulation("robotics", "schedule", {"tasks": SCHEDULE})
+        self.assertEqual(self.brain.simulation_runs("other"), [])
+        with self.assertRaises(KeyError):
+            self.brain.store.get_simulation_run("other", run["run_id"])
+        with self.assertRaises(Exception):
+            self.brain.run_simulation("missing", "units", {
+                "expression": "1 m", "value": "1 m"})
+
+    def test_the_summary_counts_runs_per_adapter(self):
+        self.brain.run_simulation("robotics", "schedule", {"tasks": SCHEDULE})
+        self.brain.run_simulation("robotics", "units",
+                                  {"expression": "1 m + 1 m", "value": "2 m"})
+        summary = self.brain.simulation_summary("robotics")
+        self.assertEqual(summary["runs"], 2)
+        self.assertEqual(summary["by_adapter"], {"schedule": 1, "units": 1})
+        self.assertEqual(summary["notice"], REALITY_NOTICE)
+        self.assertIn("units", [item["name"] for item in summary["adapters"]])
+
+    def test_the_run_is_written_to_the_audit_log(self):
+        run = self.brain.run_simulation("robotics", "schedule", {"tasks": SCHEDULE})
+        events = self.brain.store.audit_events("robotics")
+        recorded = [item for item in events
+                    if item["event_type"] == "simulation_run_recorded"]
+        self.assertEqual(len(recorded), 1)
+        self.assertIn(run["run_id"], recorded[0]["payload_json"])
+        self.assertTrue(self.brain.store.verify_audit_chain())
+
+    def test_an_adapter_can_be_added_without_touching_the_lab(self):
+        class Doubling:
+            name = "double"
+            version = "1"
+            required = ("value",)
+            optional = ()
+
+            def run(self, parameters):
+                return SimulationResult(
+                    adapter=self.name, version=self.version,
+                    parameters=parameters,
+                    outputs={"value": float(parameters["value"]) * 2},
+                    limitations=("only doubles",))
+
+        lab = SimulationLab(self.brain.store, adapters=(Doubling(), UnitsAdapter()))
+        run = lab.run("robotics", "double", {"value": 21})
+        self.assertEqual(run["outputs"]["value"], 42.0)
+        self.assertEqual([item["name"] for item in lab.adapters()],
+                         ["double", "units"])
+        with self.assertRaises(SimulationError):
+            lab.run("robotics", "schedule", {"tasks": SCHEDULE})
+
+
+class ModelComparisonTestCase(unittest.TestCase):
+    """Comparing candidates on recorded metrics, with a published rule."""
+
+    CANDIDATES = [
+        {"name": "big", "metrics": {"quality": 0.92, "cost": 0.02, "latency": 9}},
+        {"name": "small", "metrics": {"quality": 0.71, "cost": 0.001, "latency": 2}},
+    ]
+    CRITERIA = [
+        {"metric": "quality", "weight": 3},
+        {"metric": "cost", "weight": 1, "direction": "min"},
+        {"metric": "latency", "weight": 1, "direction": "min"},
+    ]
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.brain = support.make_brain(Path(self.temp.name) / "brain.db")
+        self.brain.ensure_project("p1", "Проект")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _run(self, candidates=None, criteria=None):
+        return self.brain.run_simulation("p1", "compare", {
+            "candidates": candidates or self.CANDIDATES,
+            "criteria": criteria or self.CRITERIA})
+
+    def test_the_ranking_follows_the_weights_and_publishes_the_rule(self):
+        outputs = self._run()["outputs"]
+        self.assertEqual(outputs["winner"], "big")
+        self.assertEqual([item["name"] for item in outputs["ranking"]],
+                         ["big", "small"])
+        self.assertAlmostEqual(outputs["ranking"][0]["score"], 0.6, places=6)
+        self.assertAlmostEqual(outputs["margin"], 0.2, places=6)
+        self.assertEqual(outputs["tied"], [])
+        rule = outputs["rule"]
+        self.assertEqual(rule["normalisation"], "min-max per metric")
+        self.assertEqual([item["metric"] for item in rule["criteria"]],
+                         ["quality", "cost", "latency"])
+        self.assertEqual(rule["criteria"][0]["weight"], 3.0)
+
+    def test_the_same_inputs_give_the_same_ranking(self):
+        first = self._run()["outputs"]
+        second = self._run()["outputs"]
+        self.assertEqual(first["ranking"], second["ranking"])
+
+    def test_a_missing_metric_is_refused_by_name(self):
+        with self.assertRaises(SimulationError) as caught:
+            self._run(candidates=[{"name": "big",
+                                   "metrics": {"quality": 0.9, "cost": 0.02}},
+                                  {"name": "small", "metrics": {"quality": 0.7}}],
+                      criteria=[{"metric": "quality"}, {"metric": "cost",
+                                                        "direction": "min"}])
+        self.assertIn("candidate small has no cost", str(caught.exception))
+
+    def test_a_non_numeric_metric_is_refused(self):
+        with self.assertRaises(SimulationError):
+            self._run(candidates=[
+                {"name": "a", "metrics": {"quality": "высокое", "cost": 1,
+                                          "latency": 1}},
+                {"name": "b", "metrics": {"quality": 0.5, "cost": 2,
+                                          "latency": 2}}])
+
+    def test_a_bad_criterion_is_refused(self):
+        with self.assertRaises(SimulationError):
+            self._run(criteria=[{"metric": "quality", "direction": "sideways"}])
+        with self.assertRaises(SimulationError):
+            self._run(criteria=[{"metric": "quality", "weight": 0}])
+        with self.assertRaises(SimulationError):
+            self._run(criteria=[{"metric": "quality"},
+                                {"metric": "quality", "weight": 2}])
+
+    def test_a_single_candidate_is_not_a_comparison(self):
+        with self.assertRaises(SimulationError):
+            self._run(candidates=[{"name": "only", "metrics": {"quality": 1,
+                                                               "cost": 1,
+                                                               "latency": 1}}])
+
+    def test_a_duplicate_candidate_is_refused(self):
+        with self.assertRaises(SimulationError):
+            self._run(candidates=[{"name": "same",
+                                   "metrics": {"quality": 1, "cost": 1,
+                                               "latency": 1}},
+                                  {"name": "same",
+                                   "metrics": {"quality": 2, "cost": 2,
+                                               "latency": 2}}])
+
+    def test_a_flat_metric_is_reported_as_not_discriminating(self):
+        result = self._run(
+            candidates=[{"name": "a", "metrics": {"quality": 1, "cost": 5}},
+                        {"name": "b", "metrics": {"quality": 0, "cost": 5}}],
+            criteria=[{"metric": "quality"}, {"metric": "cost",
+                                              "direction": "min"}])
+        self.assertTrue(any("no candidate differs on cost" in item
+                            for item in result["limitations"]))
+        self.assertEqual(result["outputs"]["winner"], "a")
+
+    def test_identical_candidates_are_reported_as_tied(self):
+        outputs = self._run(candidates=[
+            {"name": "a", "metrics": {"quality": 1, "cost": 1, "latency": 1}},
+            {"name": "b", "metrics": {"quality": 1, "cost": 1, "latency": 1}}]
+        )["outputs"]
+        self.assertEqual(outputs["tied"], ["a", "b"])
+        self.assertEqual(outputs["margin"], 0.0)
+
+    def test_the_comparison_is_a_stored_run_with_a_replay(self):
+        run = self._run()
+        self.assertEqual(run["adapter"], "compare")
+        self.assertIn("weighted sum", run["outputs"]["rule"]["aggregation"])
+        replayed = self.brain.replay_simulation("p1", run["run_id"])
+        self.assertTrue(replayed["comparable"])
+        self.assertEqual(replayed["outputs"]["winner"], "big")
+
+
+class ModelChoiceTestCase(unittest.TestCase):
+    """Ranking candidates is one step; recording the choice is another."""
+
+    CANDIDATES = [
+        {"name": "big", "metrics": {"quality": 0.92, "cost": 0.02}},
+        {"name": "small", "metrics": {"quality": 0.71, "cost": 0.001}},
+    ]
+    CRITERIA = [{"metric": "quality", "weight": 3},
+                {"metric": "cost", "weight": 1, "direction": "min"}]
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.brain = support.make_brain(Path(self.temp.name) / "brain.db")
+        self.brain.ensure_project("p1", "Проект")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_ranking_alone_records_no_decision(self):
+        result = self.brain.compare_models("p1", self.CANDIDATES, self.CRITERIA)
+        self.assertEqual(result["winner"], "big")
+        self.assertIsNone(result["decision_id"])
+        self.assertEqual(self.brain.memory.list_decisions("p1"), [])
+        self.assertIn("не доказывает", result["note"])
+
+    def test_recording_the_choice_writes_a_decision_with_the_alternatives(self):
+        result = self.brain.compare_models("p1", self.CANDIDATES, self.CRITERIA,
+                                           record=True)
+        self.assertIsNotNone(result["decision_id"])
+        decision = self.brain.memory.list_decisions("p1")[0]
+        self.assertIn("big", decision["decision"])
+        self.assertEqual(decision["alternatives"], "small")
+        self.assertIn("score", decision["rationale"])
+        events = [item["event_type"] for item in self.brain.store.audit_events("p1")]
+        self.assertIn("model_choice_recorded", events)
+        self.assertTrue(self.brain.store.verify_audit_chain())
+
+    def test_the_choice_appears_in_the_document(self):
+        self.brain.compare_models("p1", self.CANDIDATES, self.CRITERIA, record=True)
+        text = self.brain.deliverable("p1")["markdown"]
+        self.assertIn("Выбор модели: big", text)
+        self.assertIn("альтернативы: small", text)
+
+    def test_a_comparison_without_evidence_is_refused(self):
+        with self.assertRaises(SimulationError):
+            self.brain.compare_models("p1", [{"name": "big", "metrics": {}},
+                                             {"name": "small", "metrics": {}}],
+                                      self.CRITERIA)
+
+
+class CostModelTestCase(unittest.TestCase):
+    """The budget model now answers the economic question, not just the cost."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.brain = support.make_brain(Path(self.temp.name) / "brain.db")
+        self.brain.ensure_project("p1", "Проект")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _run(self, **extra):
+        parameters = {"tasks": 10, "tokens_per_task": 1000,
+                      "price_per_1k_tokens": 0.5, "hours_per_task": 0.5,
+                      "hourly_rate": 20}
+        parameters.update(extra)
+        return self.brain.run_simulation("p1", "budget", parameters)
+
+    def test_margin_and_margin_percent_come_from_revenue(self):
+        outputs = self._run(revenue_per_task=40)["outputs"]
+        self.assertEqual(outputs["total_cost"], 105.0)
+        self.assertEqual(outputs["revenue"], 400.0)
+        self.assertEqual(outputs["margin"], 295.0)
+        self.assertAlmostEqual(outputs["margin_percent"], 73.75, places=4)
+        self.assertTrue(outputs["profitable"])
+
+    def test_a_loss_is_reported_as_a_loss(self):
+        outputs = self._run(revenue_per_task=5)["outputs"]
+        self.assertEqual(outputs["margin"], -55.0)
+        self.assertFalse(outputs["profitable"])
+        self.assertLess(outputs["margin_percent"], 0)
+
+    def test_without_revenue_no_profit_is_claimed(self):
+        outputs = self._run()["outputs"]
+        self.assertEqual(outputs["margin"], -105.0)
+        self.assertFalse(outputs["profitable"])
+        self.assertIn("no discount, churn, refund or payment delay is modelled",
+                      self._run()["limitations"])
+
+    def test_negative_revenue_is_refused(self):
+        with self.assertRaises(SimulationError):
+            self._run(revenue_per_task=-1)
+
+
+class SimulationCliTestCase(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "brain.db"
+        support.make_brain(self.db).store.create_project("robotics", "Robotics")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def cli(self, *args):
+        import contextlib
+        import io
+
+        from implementations.brain.cli import main
+
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["--db", str(self.db), "--offline", *args])
+        return code, out.getvalue().strip(), err.getvalue().strip()
+
+    def test_a_model_can_be_run_and_replayed_from_the_shell(self):
+        tasks = json.dumps(SCHEDULE)
+        code, body, err = self.cli("sim", "--project", "robotics",
+                                   "--adapter", "schedule",
+                                   "--param", f"tasks={tasks}",
+                                   "--param", "parallel=2")
+        self.assertEqual(code, 0, err)
+        run = json.loads(body)
+        self.assertEqual(run["outputs"]["critical_path_hours"], 10.0)
+        code, body, err = self.cli("sim", "--project", "robotics",
+                                   "--replay", run["run_id"])
+        self.assertEqual(code, 0, err)
+        self.assertTrue(json.loads(body)["matches"])
+        code, body, err = self.cli("sim", "--project", "robotics", "--summary")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(body)["runs"], 1)
+
+    def test_a_bad_parameter_flag_is_refused(self):
+        code, _body, err = self.cli("sim", "--project", "robotics",
+                                    "--adapter", "budget", "--param", "tasks")
+        self.assertEqual(code, 2, err)
+        self.assertIn("expected key=value", err)
+
+
+if __name__ == "__main__":
+    unittest.main()
