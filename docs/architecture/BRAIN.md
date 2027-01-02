@@ -321,6 +321,14 @@ consent, provenance and limits.
   emergency services; `BrainCore.ask_eva` therefore answers with `model_called: false`.
 - **Disclosure.** A profile whose `ai_disclosure` is false is rejected, and the
   persona prompt states that EVA is an AI system, not a person.
+- **Imports.** `POST /eva/import` (CLI `eva --import FILE [--dry-run]`) takes a
+  read-only export of the shape a provider adapter would emit. It is all-or-nothing:
+  one invalid sample refuses the whole file with its index, a future timestamp or an
+  unknown `source` is refused, a dry run writes nothing, and a sample already stored
+  with the same kind, moment, value, unit and source is skipped - so re-importing the
+  same file changes nothing. The audit line records counts, never values. Real
+  providers still need an approved scope, a device and a storage decision; the
+  fixture path exists so the contract is tested before any of that is granted.
 - **Data control.** `eva_export` returns the profile, the consent list and every
   observation; `eva_delete` removes observations and consent and needs `confirm: true`.
   Audit rows keep the action, the purpose and `kind/source` - never the measured value.

@@ -1,4 +1,6 @@
 """EVA: consent before reading, provenance on every number, no diagnosis."""
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -12,6 +14,7 @@ from implementations.brain.companion import (  # noqa: E402
     DISCLAIMER, TRANSPARENCY, CompanionDesk, CompanionError, CompanionProfile,
     ConsentError, HealthObservation, MedicalBoundaryError, companion_system_prompt,
     medical_boundary, render_summary)
+from implementations.brain.cli import main  # noqa: E402
 from implementations.brain.guard import PERSONAS, persona_hint  # noqa: E402
 
 DEVICE = HealthObservation(kind="resting_hr", value=58, unit="bpm",
@@ -225,6 +228,102 @@ class PersonaRegistryTestCase(unittest.TestCase):
         with self.assertRaises(ValueError) as caught:
             persona_hint("wizard")
         self.assertIn("analytical", str(caught.exception))
+
+
+class ImportSamplesTestCase(unittest.TestCase):
+    """A wearable export is imported whole, or not at all."""
+
+    FIXTURE = Path(__file__).resolve().parent / "fixtures" / "wearable_export.json"
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "brain.db"
+        self.brain = support.make_brain(self.db)
+        self.brain.store.create_project("health", "Health")
+        self.brain.eva_consent("health", "health_reading", grant=True)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def samples(self):
+        data = json.loads(self.FIXTURE.read_text(encoding="utf-8"))
+        return data["observations"]
+
+    def test_a_fixture_export_is_imported_with_its_provenance(self):
+        report = self.brain.import_health_samples("health", self.samples())
+        self.assertEqual(report["received"], 4)
+        self.assertEqual(report["imported"], 4)
+        self.assertEqual(report["skipped_duplicates"], 0)
+        self.assertEqual(report["kinds"], {"resting_hr": 3, "steps": 1})
+        timeline = self.brain.health_timeline("health")["observations"]
+        self.assertEqual({item["source"] for item in timeline},
+                         {"device", "user"})
+        self.assertEqual({item["unit"] for item in timeline}, {"bpm", "count"})
+
+    def test_importing_the_same_export_twice_adds_nothing(self):
+        self.brain.import_health_samples("health", self.samples())
+        again = self.brain.import_health_samples("health", self.samples())
+        self.assertEqual(again["imported"], 0)
+        self.assertEqual(again["skipped_duplicates"], 4)
+        self.assertEqual(len(self.brain.health_timeline("health")["observations"]),
+                         4)
+
+    def test_a_dry_run_writes_nothing(self):
+        report = self.brain.import_health_samples("health", self.samples(),
+                                                  dry_run=True)
+        self.assertTrue(report["dry_run"])
+        self.assertEqual(report["imported"], 4)
+        self.assertEqual(self.brain.health_timeline("health")["observations"], [])
+
+    def test_one_bad_sample_stops_the_whole_import(self):
+        samples = self.samples()
+        samples[2] = dict(samples[2], unit="furlong")
+        with self.assertRaises(CompanionError) as caught:
+            self.brain.import_health_samples("health", samples)
+        self.assertIn("sample 2", str(caught.exception))
+        self.assertEqual(self.brain.health_timeline("health")["observations"], [])
+
+    def test_a_future_timestamp_is_refused(self):
+        samples = self.samples()
+        samples[0] = dict(samples[0], measured_at="2099-01-01T00:00:00Z")
+        with self.assertRaises(CompanionError) as caught:
+            self.brain.import_health_samples("health", samples)
+        self.assertIn("future", str(caught.exception))
+
+    def test_an_unknown_source_is_refused(self):
+        samples = self.samples()
+        samples[0] = dict(samples[0], source="vendor-cloud")
+        with self.assertRaises(CompanionError):
+            self.brain.import_health_samples("health", samples)
+
+    def test_import_without_consent_is_refused(self):
+        self.brain.eva_consent("health", "health_reading", revoke=True)
+        with self.assertRaises(ConsentError):
+            self.brain.import_health_samples("health", self.samples())
+
+    def test_an_empty_export_is_refused(self):
+        with self.assertRaises(CompanionError):
+            self.brain.import_health_samples("health", [])
+
+    def test_the_audit_records_counts_and_no_values(self):
+        self.brain.import_health_samples("health", self.samples())
+        entries = self.brain.eva_audit("health")
+        imported = [item for item in entries
+                    if item["action"] == "observations_imported"]
+        self.assertEqual(len(imported), 1)
+        self.assertIn("4 imported", imported[0]["detail"])
+        for value in ("58", "61", "8400", "bpm"):
+            self.assertNotIn(value, imported[0]["detail"])
+
+    def test_the_cli_imports_a_file(self):
+        argv = ["--db", str(self.db), "--offline", "eva", "--project", "health",
+                "--import", str(self.FIXTURE)]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(argv)
+        self.assertEqual(code, 0, out.getvalue())
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["imported"], 4)
 
 
 class BrainCompanionTestCase(unittest.TestCase):

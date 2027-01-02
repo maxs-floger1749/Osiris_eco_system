@@ -869,6 +869,12 @@ class EvaProfileRequest(BaseModel):
     memory_preference: str | None = Field(default=None, max_length=16)
 
 
+class EvaImportRequest(BaseModel):
+    project_id: str
+    observations: list[dict[str, Any]]
+    dry_run: bool = False
+
+
 class EvaConsentRequest(BaseModel):
     purpose: str = Field(..., min_length=1, max_length=64)
     granted: bool = True
@@ -946,6 +952,17 @@ def eva_observation(req: EvaObservationRequest,
                     brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
     try:
         return brain.record_health_observation(project_id, req.model_dump())
+    except Exception as exc:
+        raise _translate(exc) from exc
+
+
+@app.post("/eva/import")
+def eva_import(request: EvaImportRequest,
+               brain: BrainCore = Depends(require_token)) -> dict[str, Any]:
+    try:
+        return brain.import_health_samples(request.project_id,
+                                           request.observations,
+                                           dry_run=request.dry_run)
     except Exception as exc:
         raise _translate(exc) from exc
 

@@ -1,0 +1,16 @@
+{
+  "export": "simulated-wearable-fixture",
+  "note": "Synthetic samples for the import contract. No real device, no real person.",
+  "observations": [
+    {"kind": "resting_hr", "value": 58, "unit": "bpm",
+     "measured_at": "2026-12-30T07:10:00Z", "source": "device",
+     "quality": "reported by a test fixture"},
+    {"kind": "resting_hr", "value": 61, "unit": "bpm",
+     "measured_at": "2026-12-31T07:12:00Z", "source": "device"},
+    {"kind": "steps", "value": 8400, "unit": "count",
+     "measured_at": "2026-12-31T21:00:00Z", "source": "device"},
+    {"kind": "resting_hr", "value": 60, "unit": "bpm",
+     "measured_at": "2026-12-31T22:00:00Z", "source": "user",
+     "note": "measured by hand"}
+  ]
+}

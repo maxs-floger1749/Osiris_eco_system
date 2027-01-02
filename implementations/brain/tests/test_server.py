@@ -532,6 +532,32 @@ class ServerTestCase(unittest.TestCase):
         self.assertEqual(payload["stale_sources"], [])
         self.assertIn("## Выводы", payload["text"])
 
+    def test_a_wearable_export_is_imported_over_http_once(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "health", "name": "Health"})
+        self.client.post("/eva/consent", headers=HEADERS,
+                         params={"project_id": "health"},
+                         json={"purpose": "health_reading", "granted": True})
+        payload = {"project_id": "health", "observations": [
+            {"kind": "resting_hr", "value": 58, "unit": "bpm",
+             "measured_at": "2026-12-30T07:10:00Z", "source": "device"}]}
+        first = self.client.post("/eva/import", headers=HEADERS, json=payload)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.json()["imported"], 1)
+
+        second = self.client.post("/eva/import", headers=HEADERS, json=payload)
+        self.assertEqual(second.json()["imported"], 0)
+        self.assertEqual(second.json()["skipped_duplicates"], 1)
+
+    def test_eva_import_without_consent_is_forbidden(self):
+        self.client.post("/projects", headers=HEADERS,
+                         json={"project_id": "health", "name": "Health"})
+        response = self.client.post("/eva/import", headers=HEADERS, json={
+            "project_id": "health",
+            "observations": [{"kind": "steps", "value": 100, "unit": "count",
+                              "measured_at": "2026-12-30T07:10:00Z"}]})
+        self.assertEqual(response.status_code, 403, response.text)
+
     def test_eva_refuses_a_health_read_until_consent_is_given(self):
         self.client.post("/projects", headers=HEADERS,
                          json={"project_id": "me", "name": "Me"})

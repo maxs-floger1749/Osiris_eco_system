@@ -25,7 +25,7 @@ import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Iterator
+from typing import Any, Iterator, Mapping, Sequence
 
 from .science import UnitError, parse_unit
 
@@ -40,6 +40,7 @@ PURPOSES = (
 )
 AUDIO_MODES = ("push_to_talk", "wake_word_local", "active_session")
 SOURCES = ("device", "user", "estimated")
+FIXTURE_MAX_SAMPLES = 5000
 DEFAULT_STALE_DAYS = 7
 SPARSE_POINTS = 3
 
@@ -381,6 +382,98 @@ class CompanionDesk:
         return {"observation_id": identifier, "project_id": project_id,
                 "kind": observation.kind.strip(), "value": value, "unit": unit,
                 "source": observation.source, "measured_at": _iso(moment)}
+
+    def import_samples(self, project_id: str,
+                       samples: Sequence[Mapping[str, Any]],
+                       *, dry_run: bool = False) -> dict[str, Any]:
+        """Import a wearable export read-only, refusing to half-import it.
+
+        Real integrations need a provider scope and device credentials nobody has
+        approved yet, so the contract is exercised against fixtures instead: the
+        same shape an adapter would produce. Nothing is written until every sample
+        has passed validation, because a partially imported export is a timeline
+        nobody can trust; a sample already present with the same kind, moment,
+        value, unit and source is skipped, so re-importing a file is a no-op.
+        """
+        self._require(project_id, "health_reading")
+        if isinstance(samples, (str, bytes)) or not isinstance(samples, Sequence):
+            raise CompanionError("import needs a sequence of samples")
+        rows = list(samples)
+        if not rows:
+            raise CompanionError("import needs at least one sample")
+        if len(rows) > FIXTURE_MAX_SAMPLES:
+            raise CompanionError(
+                f"import is limited to {FIXTURE_MAX_SAMPLES} samples per call")
+
+        prepared: list[tuple[HealthObservation, str]] = []
+        for index, item in enumerate(rows):
+            if not isinstance(item, Mapping):
+                raise CompanionError(f"sample {index} is not an object")
+            try:
+                observation = HealthObservation(
+                    kind=str(item.get("kind", "")),
+                    value=item.get("value"),  # type: ignore[arg-type]
+                    unit=str(item.get("unit", "")),
+                    measured_at=item.get("measured_at"),
+                    source=str(item.get("source", "device")),
+                    note=str(item.get("note", "")),
+                    quality=str(item.get("quality", "")))
+                issues = observation.problems()
+                if issues:
+                    raise CompanionError("; ".join(issues))
+                moment = _parse_moment(observation.measured_at)
+            except CompanionError as exc:
+                raise CompanionError(f"sample {index}: {exc}") from None
+            prepared.append((observation, _iso(moment)))
+
+        self.init()
+        imported = 0
+        skipped = 0
+        with self._connect() as db:
+            for observation, moment in prepared:
+                exists = db.execute(
+                    "SELECT 1 FROM eva_observations WHERE project_id=? AND kind=?"
+                    " AND measured_at=? AND value=? AND unit=? AND source=?"
+                    " LIMIT 1",
+                    (project_id, observation.kind.strip(), moment,
+                     float(observation.value), str(observation.unit).strip(),
+                     observation.source)).fetchone()
+                if exists is not None:
+                    skipped += 1
+                    continue
+                if dry_run:
+                    imported += 1
+                    continue
+                db.execute(
+                    "INSERT INTO eva_observations(project_id, kind, value, unit,"
+                    " source, quality, measured_at, note, recorded)"
+                    " VALUES(?,?,?,?,?,?,?,?,?)",
+                    (project_id, observation.kind.strip(),
+                     float(observation.value), str(observation.unit).strip(),
+                     observation.source, observation.quality.strip(), moment,
+                     observation.note.strip()[:500], _iso(_now())))
+                imported += 1
+
+        kinds: dict[str, int] = {}
+        for observation, _ in prepared:
+            kinds[observation.kind.strip()] = kinds.get(observation.kind.strip(),
+                                                        0) + 1
+        moments = sorted(moment for _, moment in prepared)
+        report = {
+            "project_id": project_id,
+            "dry_run": bool(dry_run),
+            "received": len(prepared),
+            "imported": imported,
+            "skipped_duplicates": skipped,
+            "kinds": kinds,
+            "first_measured_at": moments[0],
+            "last_measured_at": moments[-1],
+        }
+        self._audit(project_id, "import_validated" if dry_run
+                    else "observations_imported",
+                    detail=f"{imported} imported, {skipped} duplicates,"
+                           f" {len(prepared)} received")
+        return report
 
     def timeline(self, project_id: str, kind: str | None = None,
                  limit: int = 100) -> list[dict[str, Any]]:

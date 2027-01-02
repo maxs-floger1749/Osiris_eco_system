@@ -106,6 +106,16 @@ def _parse_options(raw: list[str]) -> list[dict[str, str]]:
     return options
 
 
+def _read_export(path: str) -> Any:
+    """Read a wearable export: a list of samples or an object holding one."""
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if isinstance(raw, dict):
+        raw = raw.get("observations", [])
+    if not isinstance(raw, list):
+        raise ValueError("a wearable export must be a list of observations")
+    return raw
+
+
 def _emit(payload: Any) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
 
@@ -434,6 +444,10 @@ def build_parser() -> argparse.ArgumentParser:
                    metavar="KIND")
     p.add_argument("--summary", default=None, metavar="KIND")
     p.add_argument("--ask", default=None, metavar="QUESTION")
+    p.add_argument("--import", dest="import_path", default=None,
+                   metavar="FILE",
+                   help="import a simulated wearable export (JSON)")
+    p.add_argument("--dry-run", action="store_true")
     p.add_argument("--audit", action="store_true")
     p.add_argument("--export", action="store_true")
     p.add_argument("--delete", action="store_true")
@@ -1289,6 +1303,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit(brain.health_summary(args.project, args.summary))
             elif args.ask:
                 _emit(brain.ask_eva(args.project, args.ask))
+            elif args.import_path:
+                _emit(brain.import_health_samples(
+                    args.project, _read_export(args.import_path),
+                    dry_run=args.dry_run))
             elif args.audit:
                 _emit({"project_id": args.project,
                        "audit": brain.eva_audit(args.project)})

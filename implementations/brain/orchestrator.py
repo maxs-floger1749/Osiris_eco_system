@@ -883,6 +883,13 @@ class BrainCore:
                 note=str(observation.get("note") or ""))
         return self.companion.record_observation(project_id, observation)
 
+    def import_health_samples(self, project_id: str, samples: Any, *,
+                              dry_run: bool = False) -> dict[str, Any]:
+        """Import a read-only wearable export; all-or-nothing, deduplicated."""
+        self.store.get_project(project_id)
+        return self.companion.import_samples(project_id, samples,
+                                             dry_run=dry_run)
+
     def health_timeline(self, project_id: str, kind: str | None = None,
                         limit: int = 100) -> dict[str, Any]:
         self.store.get_project(project_id)
